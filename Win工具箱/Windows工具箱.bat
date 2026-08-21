@@ -744,6 +744,8 @@ Maximize    最大化
                 document.getElementById('update-ssh').style.display = "none";
                 document.getElementById('update-sing-box').style.display = "none";
                 document.getElementById('update-throne').style.display = "none";
+                document.getElementById('update-hysteria').style.display = "none";
+                document.getElementById('update-mihomo').style.display = "none";
                 document.getElementById('move4').style.display = "none";
                 document.getElementById('cloudflareST-ip').style.display = "none";
                 document.getElementById('file-move-vbox').style.display = "none";
@@ -1218,4 +1220,3 @@ Maximize    最大化
     <script type="text/javascript" src="Style/crypto-js.js"></script>
 </body>
 </html>
-
