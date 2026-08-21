@@ -1,0 +1,722 @@
+<!doctype html>
+
+<html lang="en">
+<head>
+
+<meta http-equiv="Content-Type" content="text/html">
+	<meta charset="UTF-8">
+	<!-- <meta name="Generator" content="EditPlus"> -->
+	<!-- <meta name="Author" content=""> -->
+	<!-- <meta name="Keywords" content=""> -->
+	<!-- <meta name="Description" content=""> -->
+	<!-- <title>Document</title> -->
+	
+	<HTA:APPLICATION
+		APPLICATIONNAME = "网卡管理器"
+		
+		ID = "NetManger"
+		MAXIMIZEBUTTON="no"
+		MINIMIZEBUTTON="yes"
+		APPLICATION = "yes"
+		VERSION = "1.2"
+		SCROLL = "no"
+		icon="wmic.exe"
+
+	/>
+
+	
+	<style>
+		body{
+			font-size: 14px;
+			color: #222;
+			background-color: #fafafa;
+		} 
+		a{
+			text-decoration: none;
+			color: #0050a0;
+		}
+
+		p{
+			color: #666;
+			margin: 2px;
+			text-align:right;
+			font-style: oblique;
+		}
+		
+		table{
+			text-align:center;
+			border-bottom:1px solid #999;
+			width: 630px;
+			margin: auto;
+		}
+		
+		input{
+			height: 30px;
+			border:1px solid #aaa;
+			margin-right: 5px;
+		}
+
+		.Custom{
+			height:26px;
+			margin-right:0px;
+		}
+		.BtnDisable{
+			color:Red;
+		}
+		.BtnEnable{
+			color:Blue;
+		}
+		
+		.BtnInputDisable{
+			color: #aaa;
+		}
+		.BtnInputEnable{
+			color:#000;
+		}
+		
+		#stateBar{
+			background-color:#eee;
+		}
+
+		th{
+			border-bottom:1px solid #999;
+		}
+		td{
+			border-bottom:1px dashed #999;
+		}
+
+	
+	</style>
+
+</head>
+
+<!-- 在win10中既使用 js 又使用 vbs 所以在定义回调的变量方法不一样，同时导致 传 this 会不同 -->
+<!-- 虽然这个 js 代码没有用到，但因着 下面定义 调用函数已经这样写了，如果删除此 js 还导致 this 不能正常传 -->
+<script language="javascript">
+	function $(tag, index){
+		var elems = document.getElementsByTagName(tag)
+		if (index) {
+			return elems[index]
+		}
+		else{
+			return elems[0]
+		}
+	}
+	
+	count = 0
+	function stateButton(t){
+		if (t.value == "已启用"){
+			t.value = "已禁用"
+		}
+		else{
+			t.value = "已启用"
+		}
+		
+		var bar = document.getElementsByName("stateBar")[0]
+		
+
+	}
+	
+</script>
+
+
+<SCRIPT LANGUAGE="VBScript" use="to move window offscreen so that it should not flicker">
+	X=top.screenleft
+	Y=top.screentop
+	
+	window.moveTo 4096, 4096
+</SCRIPT>
+<SCRIPT Language="VBScript" use="to Run As Administrator And window onload.">
+	If InStr(LCase(NetManger.commandLine), " /elevated") = 0 Then
+		createobject("Shell.Application").ShellExecute "mshta.exe", NetManger.commandLine & " /elevated", "", "runas", 4
+		self.close
+	else
+	
+		 width = 800
+		 height = 300
+		 window.resizeTo width, height
+		 ileft=(window.screen.width-width)/2
+		 itop=(window.screen.height-height)/2
+		window.moveTo ileft,itop
+		'dim a
+	End If
+
+</SCRIPT>
+
+<script language="VBScript">
+
+	' 使用正则对比字符，返回 true false
+	Function ReCompStr(pattern, str)
+		Dim re, res
+		Set re = New RegExp
+		re.Global = True
+		re.Pattern = pattern
+		res = re.Test(str)
+		Set re = Nothing
+		ReCompStr = res
+	End Function
+
+	Sub updateNetWork(dc_name, is_enable)
+		StrComputer="."
+		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\cimv2")
+
+		'取计算机名称
+		st = "select * from win32_NetworkAdapter where NetConnectionID = '" & dc_name & "'"
+		set nic=wmi.execquery(st)
+		
+		For Each n In nic
+			If is_enable Then
+				n.Enable()
+			Else
+				n.Disable()
+			End If
+		Next
+		Set wmi = Nothing
+	End Sub
+	
+	' 查询值是否在数组中
+	Function IndexArray(arr, v)
+		index = -1
+		For i=0 To UBound(arr)
+			if arr(i) = v then
+				index=i
+				Exit For
+			End If
+		Next
+		IndexArray = index
+	End Function
+	
+	Function Sleep(num)
+		set shell = CreateObject("WScript.Shell")
+		'cmd = "ping 127.0.0.1  -n " & num
+		'shell.run cmd, 0 , True
+	End Function
+	
+	' 禁用 或 启用 网卡的按钮
+	Sub onButtonState(this)
+		' 设备名在第几列
+		col = IndexArray(head_datas, "设备名")
+		' 找到父级，索引 第几列就是设备名了
+		dc_name = this.parentNode.parentNode.children(col).innerText
+		
+		If this.value = "已启用" Then
+			updateNetWork dc_name, false
+			'this.value = "已禁用"
+		Else
+			updateNetWork dc_name, true
+			'this.value = "已启用"
+		End If
+		update
+	End Sub
+
+	' 生成随机MAC
+	Function GenRandomMac()
+		Dim max, min
+		combine = ""
+		strarr = "abc678def9012345"
+		o_straar = "26ae"
+		For i=1 To 12
+			Randomize
+			num = (Int(100*Rnd) Mod 16) + 1
+
+			If i=2 Then
+				combine = combine & Mid(o_straar, (num Mod 4)+1, 1)
+			Else
+				combine = combine & Mid(strarr, num, 1)
+			End If
+			
+		Next
+		'window.alert(combine)
+		GenRandomMac = combine
+	End Function
+	
+	Function FormatNum(format, number)
+	' %04d  = 0001 = 0011 = 0111 = 1111 = 11111
+	' 如果大于要格式化的位，直接返回，不然就在前面补0
+		res = CStr(number)
+		If Len(CStr(number)) < format Then
+			res = String(format - Len(CStr(number)), "0") & CStr(number)
+		End If
+		FormatNum = res
+	End Function
+	
+	Sub onButtonMac(this)
+	
+		' 设备名在第几列
+		dc_col = IndexArray(head_datas, "设备名")
+		' 找到父级，索引 第几列就是设备名了
+		state_col = IndexArray(head_datas, "状态")
+		
+		dc_name = this.parentNode.parentNode.children(dc_col).innerText
+		
+		state_btn = this.parentNode.parentNode.children(state_col).children(0).value
+		'window.alert 
+		
+		Set std_wmi = GetObject("winmgmts:\\" & "." & "\root\StandardCimv2")
+		set NetAdapter = std_wmi.execquery("select * from MSFT_NetAdapter where Name like '" & dc_name & "'")
+		
+		is_wireless = True
+		For Each t In NetAdapter
+			If InStr(t.InterfaceName, "thernet") > 0 Then
+				is_wireless = False
+			End If
+		Next
+		Set std_wmi = Nothing
+		
+		If this.value = "固定" Then
+			If this.className = "BtnInputDisable" Then
+				window.alert "要固定的MAC尚未合法，没看到按钮是灰色的吗！"
+				Exit Sub
+			End If
+			mac = this.previousSibling.value
+			
+			If Len(mac) = 17 Then
+				mac = Replace(mac, Mid(mac, 3, 1))
+			End If
+		Else
+			mac = GenRandomMac()
+		End If
+
+		set shell = CreateObject("WScript.Shell")
+		
+		StrComputer="."
+		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\cimv2")
+		set nics= wmi.execquery("select * from win32_NetworkAdapter where NetConnectionID='" & dc_name & "'")
+		For Each n In nics
+			reg_path = "hklm\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\" & FormatNum(4, n.Index)
+			
+			cmd = "reg add " & reg_path & " /v NetworkAddress /t reg_sz /d " & mac & " /f"
+			
+			shell.Run cmd, 0 , True
+		Next
+		' 本身就启用着，就重启生效，禁用着就不重启了
+		If state_btn = "已启用" Then
+			updateNetWork dc_name, false
+			'Sleep 2
+			updateNetWork dc_name, true
+		Else
+			updateNetWork dc_name, true
+			'Sleep 1
+			updateNetWork dc_name, false
+		End If
+		Set wmi = Nothing
+		
+		update
+		
+		' 再验证一下是否真的改成功了，这个不验证其实也可以，验证了会拖慢点时间
+		Set std_wmi = GetObject("winmgmts:\\" & StrComputer & "\root\StandardCimv2")
+		set networks = std_wmi.execquery("select * from MSFT_NetAdapter where Name like '" & dc_name & "'")
+		
+		For Each net In networks
+			If net.NetworkAddresses(0) = net.PermanentAddress Then
+				window.alert "修改失败！现在是原始MAC"
+			Else
+				window.alert "修改完成！新的MAC是：" & mac
+			End If 
+		next
+		Set std_wmi = Nothing
+		
+	End Sub
+	
+	' vm、vbox、链路层拓扑发现响应程序、链路层拓扑发现映射器I/O驱动程序
+	enabledComp = Array("vmware_bridge", "oracle_VBoxNetLwf", "ms_rspndr", "ms_lltdio")	' 桥接设置需要开启的
+	netEnabledComp = Array("ms_tcpip", "ms_rspndr", "ms_lltdio")			' 联网设置需要开启的
+	omittedComp = Array("vmware_bridge", "oracle_VBoxNetLwf", "ms_lltdio")	' 忽略的组件，开不开无所谓的
+	
+	DNSPath = "SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
+	LMHOSTS = "SYSTEM\CurrentControlSet\Services\NetBT\Parameters"
+	TcpipIf = "SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\"
+	NetBT	= "SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\Tcpip_"
+	
+	HKEY_LOCAL_MACHINE = &H80000002
+	
+	Function SetNetBasicSecurity(guid)
+	
+		NetPath = TcpipIf & guid	'{xxxx-xxxxx-xxxxxx}
+		NetBios = NetBT & guid		 '{xxxx-xxxxx-xxxxxx}
+
+		Dim objReg
+
+		Set objReg = GetObject("winmgmts:\\.\root\default:StdRegProv")
+		Dim error_number, content
+		error_number = False
+		
+		' 在DNS中注册此连接的地址
+		If objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, NetPath, "RegistrationEnabled", 0) <> 0 Then
+			error_number = True
+			content = "DNS注册此连接的地址 设置失败" & vbNewLine
+		End If
+		
+		' 设置网卡的DNS
+		objReg.SetStringValue HKEY_LOCAL_MACHINE, NetPath, "NameServer", "8.8.8.8,8.8.4.4"
+		
+		' WINS 下的netbios设置
+		If objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, NetBios, "NetbiosOptions", 2) <> 0 Then
+			error_number = True
+			content = content & "WINS下的netbios设置 设置失败" & vbNewLine
+		End If
+		
+		' DNS 附加主DNS后缀的父后缀
+		call objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, DNSPath, "UseDomainNameDevolution", 0)
+		'禁用 WINS LMHOSTS
+		call objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, LMHOSTS, "EnableLMHOSTS", 0)
+
+		Set objReg=Nothing
+		SetNetBasicSecurity = content
+	End Function
+
+	Function IsNetBasicSecurity(guid)
+	
+		NetPath = TcpipIf & guid	'{xxxx-xxxxx-xxxxxx}
+		NetBios = NetBT & guid		 '{xxxx-xxxxx-xxxxxx}
+
+		Dim objReg
+
+		Set objReg = GetObject("winmgmts:\\.\root\default:StdRegProv")
+		Dim ok, content
+		ok = True
+		
+		' 在DNS中注册此连接的地址
+		call objReg.GetDWORDValue(HKEY_LOCAL_MACHINE, NetPath, "RegistrationEnabled", content)
+
+		If content <> 0 Then
+			ok = False
+		End If
+		
+		' 设置网卡的DNS
+		' objReg.SetStringValue HKEY_LOCAL_MACHINE, NetPath, "NameServer", "8.8.8.8,8.8.4.4"
+		
+		' WINS 下的netbios设置
+		content = Empty
+		call objReg.GetDWORDValue(HKEY_LOCAL_MACHINE, NetBios, "NetbiosOptions", content)
+		If content <> 2 Then ok = False End If
+		
+		' DNS 附加主DNS后缀的父后缀
+		content = Empty
+		call objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, DNSPath, "UseDomainNameDevolution", content)
+		If content <> 0 Then ok = False End If
+		
+		'禁用 WINS LMHOSTS
+		content = Empty
+		call objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, LMHOSTS, "EnableLMHOSTS", content)
+		If content <> 0 Then ok = False End If
+		Set objReg=Nothing
+		IsNetBasicSecurity = ok
+	End Function
+	
+	Sub onButtonEnableLinkNet(this)
+		
+		' 设备名在第几列
+		dc_col = IndexArray(head_datas, "设备名")
+		dc_name = this.parentNode.parentNode.children(dc_col).innerText
+		
+		StrComputer="."
+		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\StandardCimv2")
+		set bind = wmi.execquery("select * from MSFT_NetAdapterBindingSettingData where Name like '" & dc_name & "'")
+		set nic = wmi.execquery("select * from MSFT_NetAdapter where Name like '" & dc_name & "'")
+		
+		For Each n In nic
+			call SetNetBasicSecurity(n.InterfaceGuid)
+		next
+		
+		For Each b In bind
+			If IndexArray(netEnabledComp, b.ComponentID) > -1 Then
+				' 开关IPV4，让设置注册表的内容生效
+				If b.ComponentID = "ms_tcpip" Then
+					b.Disable()
+					b.Enable()
+				End If
+				' 如果关着就开开
+				If Not b.Enabled Then b.Enable() End If
+			Else
+				If b.Enabled Then b.Disable() End If
+			End If
+
+		next
+		
+		Set wmi = Nothing
+		update
+	End Sub
+	
+	Sub onButtonBindSetting(this)
+		' 设备名在第几列
+		dc_col = IndexArray(head_datas, "设备名")
+		dc_name = this.parentNode.parentNode.children(dc_col).innerText
+		
+		StrComputer="."
+		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\StandardCimv2")
+		set bind = wmi.execquery("select * from MSFT_NetAdapterBindingSettingData where Name like '" & dc_name & "'")
+		set nic = wmi.execquery("select * from MSFT_NetAdapter where Name like '" & dc_name & "'")
+		
+		For Each n In nic
+			call SetNetBasicSecurity(n.InterfaceGuid)
+		next
+		
+		For Each b In bind
+			If IndexArray(enabledComp, b.ComponentID) <> -1 Then
+				b.Enable()
+			Else
+				b.Disable()
+			End If 
+		next
+		Set wmi = Nothing
+		update
+	End Sub
+	
+	'验证文本内的MAC是否合法
+	Sub ValidateInput(this)
+		mac = this.value
+		mac = Trim(mac)
+		this.nextSibling.className = "BtnInputDisable"
+		is_standard = True
+		If Len(mac) > 1 Then
+			If Not ( Len(mac)=12 And ReCompStr("[0-9a-fA-F]{12}", mac)) or (Len(mac)=17 And ReCompStr("[0-9a-fA-F]{2}([.:]{1}){5}", mac)) Then
+				ShowInfo.innerText = "目前MAC尚未合法（连续12位，或者以 : 分割）"
+				is_standard = False
+			End If
+		
+			nettype = IndexArray(head_datas, "类型")
+			nettype = this.parentNode.parentNode.children(nettype).innerText
+			
+			pattern = "[02468aceACE]{1}"
+			info = "以太网类型，MAC 第2位 需要是 0 或 偶数"
+			If nettype="1" Then
+				pattern = "[26aeAE]{1}"
+				info = "无线网类型，MAC 第2位需要为 26AE"
+			End If
+			If Not ReCompStr(pattern, Mid(mac, 2, 1)) Then
+				ShowInfo.innerText = info
+				is_standard = False
+			End If
+			
+			If is_standard Then
+				this.nextSibling.className = "BtnInputEnable"
+				ShowInfo.innerText = ""
+			End If
+			
+		End If
+	End Sub
+	
+	Sub update()
+		t_str = Timer
+		StrComputer="."
+		Set st_wmi = GetObject("winmgmts:\\" & StrComputer & "\root\StandardCimv2")
+		set networks = st_wmi.execquery("select * from MSFT_NetAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'" )
+		
+		GUIDs = ""
+		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\cimv2")
+		Set test = wmi.execquery("select * from win32_NetworkAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'")
+		For Each n In test
+			GUIDs = GUIDs & n.GUID
+		Next
+		
+		set tbody = networkTable.getElementsByTagName("tbody")(0)
+		' 删除旧的节点，创建新的
+		For Each c in tbody.children
+			tbody.removeChild c
+		Next
+
+		For Each network In networks
+			'筛选不可用的网卡
+			
+			'window.alert TypeName(test)
+			If InStr(GUIDs, network.InterfaceGuid) Then
+			
+				set tr = document.createElement("tr")
+				tbody.appendChild(tr)
+				
+				set td = document.createElement("td")
+				tr.appendChild(td)
+				td.innerText = network.Name
+				
+				set td = document.createElement("td")
+				tr.appendChild(td)
+				show_mac = network.NetworkAddresses(0)
+				If show_mac = network.PermanentAddress Then
+					show_mac = show_mac & "(原)"
+				End If
+				td.innerText = show_mac
+
+				' 是否启用
+				set td = document.createElement("td")
+				tr.appendChild(td)
+
+				If network.State <> 3 Then
+					show_text = "已启用"
+					btn_class = "class=""BtnEnable"""
+				Else
+					show_text = "已禁用"
+					btn_class = "class=""BtnDisable"""
+				End If
+				
+				'set s = document.createElement("span")
+				's.innerText = show_text
+				's.onclick = "onButtonState"
+				'td.appendChild(s)
+
+				td.innerHTML =  "<input type=""button"" value=""" & show_text & """ onclick='onButtonState(this)' " & btn_class & "/>"
+
+				' 修改MAC
+				set td = document.createElement("td")
+				tr.appendChild(td)
+				
+				td.innerHTML =  "<input type=""button"" value=""随机"" onclick='onButtonMac(this)' />"
+				td.innerHTML = td.innerHTML &  "<input type=""text""  class=""Custom"" onkeyup=""ValidateInput(this)"" onblur=""ValidateInput(this)"" />"
+				td.innerHTML = td.innerHTML &  "<input type=""button"" value=""固定"" class=""BtnInputDisable"" onclick='onButtonMac(this)' />"
+				
+				' 桥接设置状态
+				set binds = st_wmi.execquery("select * from MSFT_NetAdapterBindingSettingData where Name like '" & network.Name & "'")
+
+				enflag = True
+				For Each b In binds
+					If IndexArray(enabledComp, b.ComponentID) = -1 Then
+						'b.DisplayName 显示的名字
+						If b.Enabled Then enflag = false End If
+					End If 
+				next
+				
+				set td = document.createElement("td")
+				tr.appendChild(td)
+				If enflag Then
+					td.innerText = "已设置"
+				Else
+					td.innerHTML =  "<input type=""button"" value=""未设置"" onclick='onButtonBindSetting(this)' />"
+				End If
+				
+				enflag = IsNetBasicSecurity(network.InterfaceGuid)
+				For Each b In binds
+					If IndexArray(netEnabledComp, b.ComponentID) < 0 Then
+						If b.Enabled Then enflag = false End If
+
+					Elseif b.ComponentID <> "ms_lltdio" Then
+						If Not b.Enabled Then enflag = false End If					
+					End If 
+					
+				next
+				
+				' 联网设置（开启IPV4）
+				
+				set td = document.createElement("td")
+				tr.appendChild(td)
+				If enflag Then
+					td.innerText = "已设置"
+				Else
+					td.innerHTML =  "<input type=""button"" value=""未设置"" onclick='onButtonEnableLinkNet(this)' />"
+				End If
+				
+				' 标识网卡类型（不一定准确）
+				'无线网为1， 以太网为 0
+				is_wireless = "1"
+				If InStr(network.InterfaceName, "thernet") > 0 Then
+					is_wireless = "0"
+				End If
+				
+				set td = document.createElement("td")
+				tr.appendChild(td)
+				td.innerText = is_wireless
+				
+			End If
+		Next
+		'window.alert Timer -t_str
+		'MsgBox networkTable.innerHTML
+		Set wmi = Nothing
+		Set st_wmi = Nothing
+		
+		ShowInfo.innerText = ""
+		
+	End Sub
+	
+	' 不清楚为什么设置不了
+	Sub setStateBar(str)
+
+		' 删除旧的节点，创建新的
+		For Each c in stateBar.children
+			stateBar.removeChild c
+		Next
+		
+		set a = document.createElement("li")
+		a.innerText str
+		tbody.appendChild(a)
+		
+	End Sub
+	
+	Function DelTMACReg()
+		sPath = "SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\"
+		Const HKEY_LOCAL_MACHINE = &H80000002
+		Set objReg = GetObject("winmgmts:\\.\root\default:StdRegProv")
+		objReg.EnumKey HKEY_LOCAL_MACHINE, sPath, arrProgID
+		dim t, del_num
+		del_num = 0
+		For Each strProgID In arrProgID
+			' 等于0，证明有此值
+			If objReg.GetStringValue(HKEY_LOCAL_MACHINE, sPath & strProgID, "OriginalNetworkAddress", t) = 0 Then
+				objReg.DeleteValue HKEY_LOCAL_MACHINE, sPath & strProgID, "OriginalNetworkAddress"
+				del_num = del_num + 1
+			End If
+		Next
+		
+		Set objReg = Nothing
+		If del_num <> 0 Then
+			window.alert "删除完成！"
+		Else
+			window.alert "没有TMAC相关的信息！不需要删除"
+		End If
+		
+	End Function
+	
+	Sub Instructions()
+		show_info = "桥接：会把vobx、vm、链路层发现、链路层IO 打勾，其余的去掉勾" & vbNewLine
+		show_info = show_info & "联网：会把 IPV4、链路层发现、链路层IO 打勾，其余的去掉勾" & vbNewLine
+		show_info = show_info & "          主机中不要使用联网，不然主机就有网络了！" & vbNewLine
+		window.alert show_info
+	End Sub
+	
+</script>
+	
+<script language="VBScript">
+	head_datas = Array("设备名", "MAC", "状态", "改MAC", "桥接", "联网", "类型")
+			
+	Sub CreateTabelFrame
+		
+		' 创建表头
+		set thead = document.createElement("thead")
+		networkTable.appendChild(thead)
+		set tr = document.createElement("tr")
+		thead.appendChild(tr)
+		
+		for each h_name in head_datas	
+			set th = document.createElement("th")'
+			tr.appendChild(th)
+			
+			th.innerText = h_name
+		next
+	End Sub
+	
+	' 窗口载入时做的设置
+	Sub Window_OnLoad
+		'window.resizeTo 640, 480
+		document.title = NetManger.APPLICATIONNAME & "-" & NetManger.Version
+		CreateTabelFrame()
+		update()
+	End Sub
+
+</script>
+
+<body>
+	
+	<div id="show_network">
+		<table id="networkTable">
+		</table>
+	</div>
+	
+	<div id="stateBar" >
+		<input type="button" value="刷新" onclick="vbscript:update" />
+		<input type="button" value="删除TMAC信息" onclick="vbscript:DelTMACReg" />
+		<input type="button" value="使用说明" onclick="vbscript:Instructions" />
+		<span id="ShowInfo"></span>
+	</div>
+	
+	<p>注：此工具只运行在win8及以上平台</p>
+	
+</body>
+</html>

@@ -1,0 +1,105 @@
+{
+  "paused": {
+    "7a8b9c0d1e2f4a5b8c9d0e1f2a3b4c8b": {
+      "url": "https://github.com/201853910/VMwareWorkstation/releases/download/17.0/VMware-workstation-full-17.6.4-24832109.exe",
+      "filename": "VMware-workstation-full-17.6.4-24832109.exe",
+      "save_dir": "C:\\Users\\CC\\Downloads\\winbox下载\\VMware 多版本",
+      "progress": 53.3583360271028,
+      "multi_downloads": [
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/17.0/VMware-workstation-full-17.6.4-24832109.exe",
+          "filename": "VMware-workstation-full-17.6.4-24832109.exe",
+          "name": "VMware 17（固定版）"
+        }
+      ],
+      "multi_all_downloads": [
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/26H1/VMware-Workstation-Full-26H1-25388281.exe",
+          "filename": "VMware-Workstation-Full-26H1-25388281.exe",
+          "name": "VMware 最新版（26H1）"
+        },
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/25H2/VMware-Workstation-Full-25H2u1-25219725.exe",
+          "filename": "VMware-Workstation-Full-25H2u1-25219725.exe",
+          "name": "VMware 25H2（固定 25H2u1）"
+        },
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/17.0/VMware-workstation-full-17.6.4-24832109.exe",
+          "filename": "VMware-workstation-full-17.6.4-24832109.exe",
+          "name": "VMware 17（固定版）"
+        },
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/16.0/VMware-workstation-full-16.2.5-20904516.exe",
+          "filename": "VMware-workstation-full-16.2.5-20904516.exe",
+          "name": "VMware 16（固定 16.2.5）"
+        },
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/15.0/VMware-workstation-full-15.5.7-17171714.exe",
+          "filename": "VMware-workstation-full-15.5.7-17171714.exe",
+          "name": "VMware 15（固定 15.5.7）"
+        }
+      ],
+      "multi_download_index": 0,
+      "multi_total": 1,
+      "multi_selected_indexes": [
+        2
+      ],
+      "multi_completed_filenames": [],
+      "multi_selection_is_complete": false
+    }
+  },
+  "active": {
+    "7a8b9c0d1e2f4a5b8c9d0e1f2a3b4c8b": {
+      "url": "https://github.com/201853910/VMwareWorkstation/releases/download/17.0/VMware-workstation-full-17.6.4-24832109.exe",
+      "filename": "VMware-workstation-full-17.6.4-24832109.exe",
+      "save_dir": "C:\\Users\\CC\\Downloads\\winbox下载\\VMware 多版本",
+      "progress": 0.0,
+      "multi_downloads": [
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/17.0/VMware-workstation-full-17.6.4-24832109.exe",
+          "filename": "VMware-workstation-full-17.6.4-24832109.exe",
+          "name": "VMware 17（固定版）"
+        }
+      ],
+      "multi_all_downloads": [
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/26H1/VMware-Workstation-Full-26H1-25388281.exe",
+          "filename": "VMware-Workstation-Full-26H1-25388281.exe",
+          "name": "VMware 最新版（26H1）"
+        },
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/25H2/VMware-Workstation-Full-25H2u1-25219725.exe",
+          "filename": "VMware-Workstation-Full-25H2u1-25219725.exe",
+          "name": "VMware 25H2（固定 25H2u1）"
+        },
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/17.0/VMware-workstation-full-17.6.4-24832109.exe",
+          "filename": "VMware-workstation-full-17.6.4-24832109.exe",
+          "name": "VMware 17（固定版）"
+        },
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/16.0/VMware-workstation-full-16.2.5-20904516.exe",
+          "filename": "VMware-workstation-full-16.2.5-20904516.exe",
+          "name": "VMware 16（固定 16.2.5）"
+        },
+        {
+          "url": "https://github.com/201853910/VMwareWorkstation/releases/download/15.0/VMware-workstation-full-15.5.7-17171714.exe",
+          "filename": "VMware-workstation-full-15.5.7-17171714.exe",
+          "name": "VMware 15（固定 15.5.7）"
+        }
+      ],
+      "multi_download_index": 0,
+      "multi_total": 1,
+      "multi_selected_indexes": [
+        2
+      ],
+      "multi_completed_filenames": [],
+      "multi_selection_is_complete": false
+    },
+    "8e734cc3ad6c405c9f6f54fca516ef03": {
+      "url": "https://launchpad.net/veracrypt/trunk/1.26.29/+download/VeraCrypt%20Setup%201.26.29.exe",
+      "filename": "VeraCrypt_Setup_1.26.29.exe",
+      "save_dir": "C:\\Users\\CC\\Downloads\\winbox下载\\VeraCrypt"
+    }
+  }
+}

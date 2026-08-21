@@ -1,0 +1,119 @@
+"""WinBox 应用进程启动编排。
+
+主要作用：集中创建 QApplication、迁移便携配置、处理单实例和启动 ResidentRuntime。
+本模块不导入 MainWindow；调用方传入窗口工厂，避免后台常驻模式在启动时加载完整界面。
+"""
+
+import platform
+import sys
+
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication
+
+from modules.config_manager import BASE_DIR
+from modules.config_services.config_portability_migration import migrate_portable_config_paths
+from modules.desktop_shell.resident_runtime import ResidentRuntime
+from modules.desktop_shell.single_instance import SingleInstanceController
+from modules.interaction_guards import install_interaction_guards
+
+
+SMOKE_TEST_ARG = "--smoke-test"
+SMOKE_TEST_SETTINGS_ARG = "--smoke-test-settings"
+
+
+def app_icon_path():
+    """返回运行时窗口和任务栏图标路径。
+
+    返回值：存在的 icon.ico 路径；未找到时返回源码根目录候选路径。
+    副作用：无。打包版图标位于 _internal，源码版位于 resources 或项目根目录。
+    """
+
+    candidates = [
+        BASE_DIR / "resources" / "icon.ico",
+        BASE_DIR / "_internal" / "icon.ico",
+        BASE_DIR / "icon.ico",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[-1]
+
+
+def set_windows_app_id():
+    """设置 Windows 任务栏 AppUserModelID。
+
+    返回值：无。副作用：仅在 Windows 调用系统 shell API，使任务栏使用 WinBox 图标。
+    非 Windows 或系统 API 不可用时静默跳过，不影响应用启动。
+    """
+
+    if platform.system().lower() != "windows":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("WinBox.WinBox.0.0.1")
+    except Exception:
+        pass
+
+
+def run_desktop_application(main_window_factory, argv=None, background=False):
+    """启动完整或后台 WinBox 运行时。
+
+    参数：main_window_factory 接收 ResidentRuntime 并返回 MainWindow；argv 是可选命令行；
+    background 为 True 时不立即显示窗口。返回值是 QApplication 事件循环退出码。
+    副作用：迁移随包资源路径、创建单实例服务、托盘和常驻运行时；不在这里导入页面模块。
+    调用限制：每个进程只能调用一次。冒烟参数只构造窗口验证资源，不创建运行时或单实例服务。
+    """
+
+    argv = list(sys.argv if argv is None else argv)
+    set_windows_app_id()
+    # 必须在页面构造前修复跨电脑复制的随包路径，避免首帧仍读取旧电脑资源。
+    migrate_portable_config_paths()
+    app = QApplication(argv)
+    install_interaction_guards(app)
+    app.setWindowIcon(QIcon(str(app_icon_path())))
+
+    if SMOKE_TEST_ARG in argv:
+        return _run_smoke_test(app, main_window_factory, argv)
+
+    runtime = None
+
+    def activate_existing_window():
+        """把第二次启动请求延迟到运行时已完成创建后处理。"""
+
+        if runtime is None:
+            QTimer.singleShot(0, activate_existing_window)
+            return
+        runtime.show_main_window()
+
+    single_instance = SingleInstanceController(activate_existing_window, app)
+    if not single_instance.acquire():
+        return 0
+    app.aboutToQuit.connect(single_instance.close)
+
+    def create_main_window():
+        """由 ResidentRuntime 按需调用窗口工厂，避免后台模式预加载主窗口。"""
+
+        return main_window_factory(runtime)
+
+    runtime = ResidentRuntime(create_main_window, app)
+    runtime.start(background=background)
+    return app.exec()
+
+
+def _run_smoke_test(app, main_window_factory, argv):
+    """执行发布包冷启动检查，不启动托盘、常驻功能或下载引擎。
+
+    参数：app 是已创建的 QApplication；main_window_factory 创建无运行时测试窗口；argv
+    决定是否覆盖设置页延迟导入。返回值为 0 或 1。
+    副作用：创建并立即释放主窗口及可选设置页，不写入用户配置。
+    """
+
+    smoke_window = main_window_factory(None)
+    if SMOKE_TEST_SETTINGS_ARG in argv:
+        smoke_window.setupSettingsPage()
+    app.processEvents()
+    valid = smoke_window.ui is not None and not smoke_window.windowIcon().isNull()
+    smoke_window.close()
+    return 0 if valid else 1

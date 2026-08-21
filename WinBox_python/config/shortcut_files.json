@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "root_order": [
+    "fb19aabc-bbe4-4532-abf8-6d71af34be7a",
+    "b0d4e908-ea1f-42d1-bd74-cd9107f7fbe7",
+    "7d68801b-80a4-4571-b6dd-0c788fe6dc50",
+    "9363124f-33a4-4599-af17-0eba31446ae9",
+    "1c7bebbb-18ad-4b59-af66-80f11043e672"
+  ],
+  "groups": [],
+  "items": [
+    {
+      "id": "fb19aabc-bbe4-4532-abf8-6d71af34be7a",
+      "name": "Downloads",
+      "target_type": "folder",
+      "target_path": "{USER_DOWNLOADS}",
+      "icon_path": "{APP_DIR}\\images\\user_icons\\icons_quick_settings\\System Download.png",
+      "notes": ""
+    },
+    {
+      "id": "b0d4e908-ea1f-42d1-bd74-cd9107f7fbe7",
+      "name": "Desktop",
+      "target_type": "folder",
+      "target_path": "{USER_HOME}\\Desktop",
+      "icon_path": "{APP_DIR}\\images\\user_icons\\icons_quick_settings\\pt_system_tools.png",
+      "notes": ""
+    },
+    {
+      "id": "7d68801b-80a4-4571-b6dd-0c788fe6dc50",
+      "name": "Users",
+      "target_type": "folder",
+      "target_path": "C:\\Users",
+      "icon_path": "",
+      "notes": ""
+    },
+    {
+      "id": "9363124f-33a4-4599-af17-0eba31446ae9",
+      "name": "winbox下载",
+      "target_type": "folder",
+      "target_path": "{USER_DOWNLOADS}\\winbox下载",
+      "icon_path": "{APP_DIR}\\images\\images\\WB_Logo\\WB_Red_40.png",
+      "notes": "winbox软件下载目录"
+    },
+    {
+      "id": "1c7bebbb-18ad-4b59-af66-80f11043e672",
+      "name": "C:\\software",
+      "target_type": "folder",
+      "target_path": "C:\\software",
+      "icon_path": "{APP_DIR}\\images\\user_icons\\icons_quick_settings\\System Folder.png",
+      "notes": "常用软件目录"
+    }
+  ]
+}

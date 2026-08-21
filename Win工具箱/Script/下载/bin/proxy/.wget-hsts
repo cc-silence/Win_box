@@ -1,0 +1,5 @@
+# HSTS 1.0 Known Hosts database for GNU Wget.
+# Edit at your own risk.
+# <hostname>	<port>	<incl. subdomains>	<created>	<max-age>
+www.torproject.org	0	0	1787282947	15768000
+dist.torproject.org	0	0	1787283351	15768000

@@ -1,0 +1,218 @@
+# WinBox 公共控件说明
+
+这个目录放跨窗口、跨功能可复用的公共控件。
+
+新增界面、窗口、页面、弹窗前，先看这里是否已有可用控件。能复用就优先复用，不要在单个页面里重新写一套类似逻辑。
+
+## 使用规则
+
+- 跨窗口可复用的控件放在 `modules/common_widgets`。
+- 只服务某个窗口或某类页面的控件，才放在对应模块目录。
+- 新增公共控件后，必须同步补充本文档。
+- 公共控件要写清楚中文注释，说明用途、调用方式和限制。
+- 如果某种 UI 结构或交互逻辑会出现两次以上，优先考虑提取公共控件。
+- 不为了复用过度抽象；职责清楚、未来还会用的东西才抽出来。
+
+## AutoHideScrollBar
+
+`AutoHideScrollBar` 是自动隐藏的垂直或水平滚动条。
+
+- 平时只保留滚动条占位，不绘制滑块，避免内容区域宽度跳动。
+- 鼠标移入或滚动内容时显示，停止操作后自动隐藏。
+- 适合 `QScrollArea`、`QTreeWidget` 和 `QTableWidget`，通过 `setVerticalScrollBar()` 接入。
+
+## OverflowMarqueeLabel
+
+`OverflowMarqueeLabel` 是按“单行、两行、滚动”逐级展示短文字的标签。
+
+- 适合表格中的版本号、构建号等列宽有限但需要展示完整内容的字段。
+- 单行能放下时居中静止；单行放不下时先拆成两行完整显示；两行仍放不下时才循环向左滚动。
+- 进入滚动模式时通过 tooltip 保留完整原文。
+- 调用方式与普通标签相近，使用 `setText()` 更新内容，使用 `setTextColor()` 设置可选提示色。
+- 控件隐藏时自动停止计时器；不支持富文本、换行和选择复制。
+
+## GroupedLauncherGrid
+
+`GroupedLauncherGrid` 是开始菜单式的一层分组图标网格。
+
+- 适合常用文件、快捷启动器等需要把一个图标拖到另一个图标上建立分组的场景。
+- 支持普通项目内部排序、拖到项目上请求合组、拖到分组上请求加入分组，以及从资源管理器拖入本地路径。
+- 支持可选的整行分隔符节点，适合命令视口；常用文件页面不传入分隔符即可保持纯分组网格。
+- `launcher_tile_metrics()` 允许调用方统一复用图标卡片逻辑，同时按业务传入宽卡片或方形卡片尺寸。
+- 控件只发送 Qt signal，不读写配置、不验证路径、不打开文件；调用页面必须处理 `merge_requested`、`move_requested` 和 `external_paths_dropped`。
+- 只支持一层分组，不适合多层目录树或递归分组。
+
+## ThemedIconButton
+
+`create_themed_icon_button()` 创建下载、更新和常用设置页面共用的图标按钮。
+
+- 统一使用 `downloadToolButton` 的尺寸、边框、圆角和亮暗主题样式。
+- 自动使用当前主题图标，并保存 `iconPath` 供主题切换时重建图标。
+- 调用方只需传入父控件、Qt 资源图标路径和 tooltip，再连接 `clicked` 信号。
+- 适合工具栏中的设置、清空、打开目录等图标操作；不适合状态列中的暂停、取消按钮。
+
+## Tooltip Policy
+
+`tooltip_policy` 是应用级统一鼠标提示策略。
+
+- 应用启动时调用 `install_tooltip_policy(QApplication.instance())` 一次；之后每次 QWidget 的 tooltip 显示事件都会走同一显示路径，不复用上一次富文本的文档边距。
+- `format_tooltip_text()` 会清除富文本自身的 margin/padding；短文本保持自然宽度，超过 72 个字符或带换行的文本按 360px 自动换行。
+- 函数会转义普通文本，避免提示内容被错误解析成 HTML。
+- 不负责颜色、边框、内边距等视觉样式；这些由各主题中的同一套 `QToolTip` 规则控制。
+
+## FloatingFeedback
+
+`FloatingFeedback` 是主窗口右下角的短暂操作结果文字。
+
+- 适合“设置已保存”“已取消更改”等已经完成的低频操作反馈。
+- `show_feedback(text, kind, scale_manager)` 会以无背景文字显示，并上浮、淡出；`kind` 只允许 `success` 和 `cancel`。
+- 必须挂在稳定的主窗口内容容器上，不能挂在会被切换或销毁的设置子页面上。
+- 只能在业务真正完成后触发，例如 `QDialog.accepted` 或 `QDialog.rejected`；字段校验失败、普通按钮点击和后台任务开始时不能显示成功反馈。
+- 连续调用会覆盖旧动画，只显示最新结果，不会堆积多条消息。
+- `show_mode_transition(title, detail, scale_manager)` 用于主机模式等会改变可用功能范围的切换：顶部居中显示 2.4 秒横幅，带轻微下滑淡入和停留后的淡出；不适合普通保存提示。
+
+## SettingsNavPanel
+
+`SettingsNavPanel` 是带分组标题、图标和文字的设置侧边栏导航面板。
+
+- 适合设置窗口、偏好设置页等需要左侧分类导航、右侧内容堆栈的场景。
+- 使用 `add_title("设置")` 添加一级标题，使用 `add_section("分组名称")` 添加灰色小标题，再使用 `add_button("名称", "图标资源路径")` 添加导航按钮。
+- `buttons` 保存所有分类按钮；调用方可按顺序连接 `clicked` 信号，再使用 `set_checked()` 或 `uncheck_all()` 控制选中状态。
+- 亮暗主题切换后，调用方必须调用 `set_light_theme(is_light)`，使图标在亮色主题显示深灰、暗色主题显示浅色。
+- 视觉样式由 `settingsCategoryPanel`、`settingsCategorySectionTitle` 和 `settingsCategoryButton` 三个 QSS 选择器控制；调用窗口需要加载设置窗口主题 QSS。
+
+## PathListEditor
+
+`PathListEditor` 是“多行路径列表编辑器”。
+
+适合场景：
+
+- 需要用户填写多个文件路径。
+- 需要用户填写多个文件夹路径。
+- 需要用户一行一个维护路径列表。
+- 需要通过按钮批量添加多个文件，或添加文件夹。
+
+主要能力：
+
+- 内部包含 `QTextEdit` 多行输入框。
+- 右下角带“添加”按钮。
+- 支持添加多个文件。
+- 支持添加文件夹。
+- 追加时自动去重。
+- 保持现有文本不丢失。
+- “添加”按钮使用 `settingsToolbarButton` 语义样式；调用方需要加载设置窗口 QSS，才能获得统一按钮外观。
+
+常用模式：
+
+- `PathListEditor.FILES_AND_DIRS`：允许添加文件和文件夹。
+- `PathListEditor.FILES_ONLY`：只允许添加文件。
+- `PathListEditor.DIRS_ONLY`：只允许添加文件夹。
+
+调用约定：
+
+- 用 `setPlainText()` 回显保存过的内容。
+- 用 `toPlainText()` 获取用户最终填写内容。
+- 保存时仍按一行一条解析，不改变原有配置结构。
+
+限制：
+
+- 文件夹选择受 Qt 原生对话框限制，通常一次只能选择一个文件夹。
+- 复制规则这类复杂格式只帮用户添加源路径，不自动猜目标路径。
+
+## CenteredComboBox
+
+`CenteredComboBox` 是文本居中的下拉框。
+
+适合场景：在 `QTableWidget` 等网格布局中使用 `QComboBox` 时，原生 `QComboBox` 文字左对齐，视觉不统一。
+
+调用方式：直接替换 `QComboBox` 即可，无需额外设置。
+
+限制：仅影响绘制时的文字对齐，不影响弹出列表的行为。
+
+## ComboAlignedLabel
+
+`ComboAlignedLabel` 是与 `CenteredComboBox` 文字位置一致的固定标签。
+
+- 适合表格列中“可选项只有一个”的情况：不显示无意义的下拉箭头，但文字仍和相邻可切换下拉框对齐。
+- 调用方式：传入文字和父控件后，按普通 `QLabel` 设置 `objectName`、tooltip 和尺寸策略即可。
+- 限制：它只处理文字绘制位置；背景、文字颜色仍需由已有 QSS objectName 提供。
+
+## MultiFileSelector
+
+`MultiFileSelector` 是带三态“全选”复选框的多文件选择列表。
+
+- 适合下载脚本一次解析出多个文件、用户需要选择任意子集的场景。
+- 调用方式：传入下载条目列表和初始索引集合；通过 `selected_indexes()` 读取选择，并监听 `selectionChanged` 同步调用方状态。
+- “全选”在全部未选、部分选中、全部选中时分别显示未选、半选和勾选状态；不保存配置或执行下载。
+
+## RenameRuleEditor
+
+`RenameRuleEditor` 是“更新后重命名规则编辑器”。
+
+适合场景：需要维护多条 `源文件路径 => 新文件名` 规则，并支持通过“添加”按钮选择文件后填写新名称。
+
+调用约定：
+
+- 用 `set_rules()` 回显保存过的规则列表。
+- 用 `get_rules()` 获取用户最终填写的规则列表。
+- 如果要启用“添加”按钮，调用方必须传入 `text_input_dialog_cls`，例如设置页传入 `TextInputDialog`。
+
+限制：公共控件本身不 import `settings_pages`，避免公共组件反向依赖具体业务页面或弹窗。
+
+## BounceScrollArea
+
+`BounceScrollArea` 是带边缘回弹效果的滚动区域。
+
+适合场景：设置页、较长弹窗、说明面板等需要纵向滚动的页面骨架。
+
+调用约定：按普通 `QScrollArea` 使用，设置页优先通过 `settings_widgets.create_settings_scroll_page()` 创建，避免每个页面重复写滚动区结构。
+
+限制：只适用于滚动区域本身；`QTreeWidget`、`QTableWidget` 这类自带 viewport 的控件不能直接套用，需要单独封装对应控件。
+
+## SweepButton
+
+`SweepButton` 是带扫光/引导态效果的按钮。
+
+适合场景：下载页、更新页顶部操作按钮，以及状态列里需要强调的可点击动作。
+
+调用约定：创建后根据当前主题调用 `set_light_theme(is_light)`；如果只是普通按钮，可调用 `set_hover_sweep(False)` 关闭悬停扫光。
+
+限制：视觉效果依赖项目 QSS 和主题状态；不要在按钮上再叠大量内联 `setStyleSheet()`，否则容易破坏明暗主题一致性。
+
+## LeftResizeHeaderView
+
+`LeftResizeHeaderView` 是支持从指定列左侧分隔线调整宽度的表头控件。
+
+适合场景：
+
+- 目标列位于表格最右侧，但用户需要从该列左边调整宽度。
+- 目标列宽度变化时，其他 `Stretch` 列自动重新分配剩余空间。
+
+调用方式：创建表格后将水平表头替换为 `LeftResizeHeaderView(Qt.Horizontal, 状态列号, table)`，并保留目标列的 `Interactive` 模式。
+
+限制：控件只改变指定列的宽度，不改变列顺序；其他列仍使用 Qt 原生表头行为。
+
+## DiscreteTickSlider
+
+`DiscreteTickSlider` 是带离散刻度和拖动吸附行为的水平滑条。
+
+适合场景：界面缩放、字体尺寸、列表密度等只能按固定档位调整的设置项。
+
+调用方式：设置 `setRange()` 和 `setSingleStep()` 后，调用 `set_tick_configuration(全部档位)`；主题切换时调用 `set_light_theme(is_light)`。
+
+限制：当前只支持水平滑条。控件只绘制视觉刻度，当前值应由调用方配合右侧输入框或标签展示，数值保存仍由调用方处理。
+
+## ToggleSwitch
+
+`ToggleSwitch` 是带滑动动画的滑动开关按钮。
+
+适合场景：设置页、弹窗中需要开关切换的选项，如启用/禁用某功能。
+
+调用方式：直接替换 `QCheckBox` 或 `QPushButton` 即可。创建后可调用 `set_light_theme(is_light)` 适配主题；调用 `sync_knob()` 使拨纽立即对齐到当前开关状态（例如程序设置初始值后）。
+
+限制：固定尺寸 40×22，不支持自定义大小。
+
+### HoverRevealSlider
+
+默认隐藏轨道和滑块，鼠标悬停或键盘聚焦时显示，适合设置页中不希望持续抢视觉注意力的数值滑条。
+`DiscreteTickSlider` 已继承此组件，新增滑条也应优先继承它；控件仍保留原尺寸和操作区域。

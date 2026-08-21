@@ -1,0 +1,17 @@
+https://launchpad.net/veracrypt/trunk/1.26.29/+download/VeraCrypt%20Setup%201.26.29.exe	
+ gid=bb7a25f1ee035e25
+ timeout=60
+ connect-timeout=10
+ max-tries=3
+ dir=C:\Users\CC\Downloads\winbox下载\VeraCrypt
+ out=VeraCrypt_Setup_1.26.29.exe
+ split=8
+ file-allocation=prealloc
+ allow-overwrite=false
+ continue=true
+ auto-file-renaming=false
+ max-connection-per-server=8
+ retry-wait=5
+ http-proxy=http://127.0.0.1:1081/
+ https-proxy=http://127.0.0.1:1081/
+ proxy-method=tunnel

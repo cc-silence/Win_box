@@ -1,0 +1,2 @@
+from .software_download_page import SoftwareDownloadPage
+from .software_update_page import SoftwareUpdatePage

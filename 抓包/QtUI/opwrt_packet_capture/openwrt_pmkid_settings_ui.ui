@@ -1,0 +1,448 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>OpenwrtPmkidSettings</class>
+ <widget class="QWidget" name="OpenwrtPmkidSettings">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>756</width>
+    <height>663</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Form</string>
+  </property>
+  <layout class="QGridLayout" name="grid_layout">
+   <property name="leftMargin">
+    <number>0</number>
+   </property>
+   <property name="topMargin">
+    <number>0</number>
+   </property>
+   <property name="rightMargin">
+    <number>0</number>
+   </property>
+   <property name="bottomMargin">
+    <number>0</number>
+   </property>
+   <item row="0" column="2">
+    <widget class="Console" name="console">
+     <property name="frameShape">
+      <enum>QFrame::StyledPanel</enum>
+     </property>
+     <property name="frameShadow">
+      <enum>QFrame::Raised</enum>
+     </property>
+    </widget>
+   </item>
+   <item row="0" column="0">
+    <widget class="QScrollArea" name="container">
+     <property name="widgetResizable">
+      <bool>true</bool>
+     </property>
+     <widget class="QWidget" name="contents_widget">
+      <property name="geometry">
+       <rect>
+        <x>0</x>
+        <y>0</y>
+        <width>738</width>
+        <height>661</height>
+       </rect>
+      </property>
+      <layout class="QVBoxLayout" name="layout_setting">
+       <item>
+        <widget class="OpenwrtSSHSettingGroupBox" name="ssh_setting_group">
+         <property name="title">
+          <string>SSH设置</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="group_install">
+         <property name="title">
+          <string>抓包依赖安装</string>
+         </property>
+         <layout class="QVBoxLayout" name="layout_install">
+          <item>
+           <layout class="QGridLayout" name="gridLayout">
+            <property name="topMargin">
+             <number>0</number>
+            </property>
+            <property name="bottomMargin">
+             <number>0</number>
+            </property>
+            <item row="2" column="1">
+             <widget class="QLabel" name="reaver_version">
+              <property name="text">
+               <string>未安装</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="0">
+             <widget class="QCheckBox" name="pmkid_checkbox">
+              <property name="text">
+               <string>Pmkid</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QLabel" name="pmkid_version">
+              <property name="text">
+               <string>未安装</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="QCheckBox" name="tcpdump_checkbox">
+              <property name="text">
+               <string>常规抓包</string>
+              </property>
+             </widget>
+            </item>
+            <item row="5" column="0" colspan="2">
+             <layout class="QHBoxLayout" name="horizontalLayout_2">
+              <item>
+               <widget class="QLabel" name="proxy_ip_label">
+                <property name="text">
+                 <string>http代理：</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QLineEdit" name="proxy_ip">
+                <property name="toolTip">
+                 <string>http代理的IP</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QLabel" name="proxy_port_label">
+                <property name="text">
+                 <string>端口设置：</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QSpinBox" name="proxy_port">
+                <property name="toolTip">
+                 <string>http代理的端口</string>
+                </property>
+                <property name="maximum">
+                 <number>32767</number>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item row="2" column="0">
+             <widget class="QCheckBox" name="reaver_checkbox">
+              <property name="text">
+               <string>秒Pin</string>
+              </property>
+             </widget>
+            </item>
+            <item row="3" column="0">
+             <widget class="QCheckBox" name="nfs_checkbox">
+              <property name="toolTip">
+               <string>网络文件系统共享虚拟机的储存空间给路由器
+来解决抓包时路由器储存过小的问题</string>
+              </property>
+              <property name="text">
+               <string>NFS共享</string>
+              </property>
+             </widget>
+            </item>
+            <item row="4" column="0" colspan="2">
+             <widget class="DirSelectWidget" name="install_package_path" native="true">
+              <property name="toolTip">
+               <string>Pmkid安装包的存储与下载路径，下载或安装时必须设置该路径！</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="QLabel" name="tcpdump_version">
+              <property name="text">
+               <string>未安装</string>
+              </property>
+             </widget>
+            </item>
+            <item row="3" column="1">
+             <widget class="QLabel" name="nfs_version">
+              <property name="text">
+               <string>未安装</string>
+              </property>
+             </widget>
+            </item>
+            <item row="6" column="0" colspan="2">
+             <layout class="QHBoxLayout" name="horizontalLayout_3">
+              <item>
+               <widget class="QPushButton" name="start_download_btn">
+                <property name="text">
+                 <string>开始下载</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="stop_download_btn">
+                <property name="text">
+                 <string>停止下载</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="start_install_btn">
+                <property name="text">
+                 <string>开始安装</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="stop_install_btn">
+                <property name="text">
+                 <string>停止安装</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+           </layout>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="group_packet_capture">
+         <property name="title">
+          <string>抓包设置</string>
+         </property>
+         <layout class="QVBoxLayout" name="layout_packet_capture">
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayout_4">
+            <item>
+             <widget class="QLabel" name="os_ver_label">
+              <property name="text">
+               <string>系统版本：</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QLabel" name="os_ver">
+              <property name="text">
+               <string>未知</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <spacer name="horizontalSpacer">
+              <property name="orientation">
+               <enum>Qt::Horizontal</enum>
+              </property>
+              <property name="sizeHint" stdset="0">
+               <size>
+                <width>40</width>
+                <height>20</height>
+               </size>
+              </property>
+             </spacer>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayout_5">
+            <item>
+             <widget class="QLabel" name="frequency_band_text_label">
+              <property name="text">
+               <string>路由器频段：</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QLabel" name="frequency_band_text">
+              <property name="text">
+               <string>未知</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <spacer name="horizontalSpacer_2">
+              <property name="orientation">
+               <enum>Qt::Horizontal</enum>
+              </property>
+              <property name="sizeHint" stdset="0">
+               <size>
+                <width>40</width>
+                <height>20</height>
+               </size>
+              </property>
+             </spacer>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="DirSelectWidget" name="save_path" native="true">
+            <property name="toolTip">
+             <string>抓到包之后的默认储存路径，必须设置，否则软件不会进行抓包。</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayout_6">
+            <item>
+             <widget class="QLabel" name="signal_scan_time_label">
+              <property name="text">
+               <string>信号扫描时间：</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QSpinBox" name="signal_scan_time">
+              <property name="toolTip">
+               <string>信号扫描时长，
+扫描信号时会扫描设置的时长，
+范围是:5-120</string>
+              </property>
+              <property name="suffix">
+               <string>秒</string>
+              </property>
+              <property name="minimum">
+               <number>5</number>
+              </property>
+              <property name="maximum">
+               <number>120</number>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayout_7">
+            <item>
+             <widget class="QLabel" name="interface_update_interval_label">
+              <property name="text">
+               <string>界面刷新间隔：</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QSpinBox" name="interface_update_interval">
+              <property name="toolTip">
+               <string>界面刷新的间隔时间，
+抓包时会根据该时间自动检测是否抓到包并显示到界面
+范围时1-60秒</string>
+              </property>
+              <property name="suffix">
+               <string>秒</string>
+              </property>
+              <property name="minimum">
+               <number>1</number>
+              </property>
+              <property name="maximum">
+               <number>60</number>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="horizontalLayout_8">
+            <item>
+             <widget class="QLabel" name="auto_open_dir_label">
+              <property name="text">
+               <string>自动打开目录：</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QCheckBox" name="auto_open_dir">
+              <property name="toolTip">
+               <string>抓包结束后自动打开保存目录</string>
+              </property>
+              <property name="text">
+               <string/>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="crack_password">
+         <property name="title">
+          <string>猜密码设置</string>
+         </property>
+         <property name="checkable">
+          <bool>false</bool>
+         </property>
+         <layout class="QGridLayout" name="gridLayout_2">
+          <item row="2" column="2">
+           <widget class="QPushButton" name="select_password">
+            <property name="text">
+             <string>选择密码文件</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="1">
+           <widget class="QLineEdit" name="password_path"/>
+          </item>
+          <item row="2" column="0">
+           <widget class="QLabel" name="label">
+            <property name="text">
+             <string>密码路径：</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="password_num">
+            <property name="text">
+             <string>密码数量：</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="verticalSpacer">
+         <property name="orientation">
+          <enum>Qt::Vertical</enum>
+         </property>
+         <property name="sizeHint" stdset="0">
+          <size>
+           <width>20</width>
+           <height>40</height>
+          </size>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>Console</class>
+   <extends>QFrame</extends>
+   <header>QtPlus.MyFrame.h</header>
+   <container>1</container>
+  </customwidget>
+  <customwidget>
+   <class>OpenwrtSSHSettingGroupBox</class>
+   <extends>QGroupBox</extends>
+   <header>QtPlus.MyQGroupBox.h</header>
+   <container>1</container>
+  </customwidget>
+  <customwidget>
+   <class>DirSelectWidget</class>
+   <extends>QWidget</extends>
+   <header>QtPlus.MyWidget.h</header>
+   <container>1</container>
+  </customwidget>
+ </customwidgets>
+ <resources/>
+ <connections/>
+</ui>

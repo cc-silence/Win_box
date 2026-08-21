@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "package_scan": {
+    "custom_extensions": [
+      ".tar",
+      ".gz",
+      ".cab",
+      ".msu"
+    ]
+  },
+  "display_positions": {
+    "items": [
+      {
+        "id": "host",
+        "name": "主机更新",
+        "enabled": true
+      },
+      {
+        "id": "vm",
+        "name": "虚拟机更新",
+        "enabled": true
+      }
+    ],
+    "default_id": "vm"
+  }
+}

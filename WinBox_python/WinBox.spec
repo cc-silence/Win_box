@@ -1,0 +1,210 @@
+# -*- mode: python ; coding: utf-8 -*-
+
+"""WinBox PyInstaller 打包配置。
+
+本配置生成两个可执行文件：
+- WinBox.exe：主 GUI 程序，windowed 模式，不显示控制台。
+- WinBoxScriptHost.exe：Python 用户脚本宿主，console 模式，负责在无 Python
+  环境下执行 user_scripts 里的 .py 脚本并输出 JSON。
+
+资源目录先由 PyInstaller 放入 _internal，打包完成后由命令移动到 exe 同级，
+方便用户编辑 config、images、themes、bin、user_scripts。
+"""
+
+
+import ast
+
+from pathlib import Path
+
+from PyInstaller.utils.win32.versioninfo import (
+    FixedFileInfo,
+    StringFileInfo,
+    StringStruct,
+    StringTable,
+    VarFileInfo,
+    VarStruct,
+    VSVersionInfo,
+)
+
+# 版本号唯一真相源是 main.py 顶部的 APP_VERSION 常量。
+# spec 加载时用 ast 直接读源码（不 import，避免拉起 PySide6/Qt），
+# 用 PyInstaller 自带的 VSVersionInfo 构建对象，直接交给 EXE(version=...)。
+# SPECPATH 是 PyInstaller 提供的 spec 所在目录（spec 命名空间无 __file__），
+# 据此定位 main.py，与调用时的 cwd 无关。
+SPEC_DIR = Path(SPECPATH)
+_tree = ast.parse((SPEC_DIR / "main.py").read_text(encoding="utf-8"))
+APP_VERSION = next(
+    node.value.value
+    for node in _tree.body
+    if isinstance(node, ast.Assign)
+    and getattr(node.targets[0], "id", "") == "APP_VERSION"
+)
+
+_parts = APP_VERSION.split(".")
+while len(_parts) < 4:
+    _parts.append("0")
+_file_version = ".".join(_parts)
+VERSION_INFO = VSVersionInfo(
+    ffi=FixedFileInfo(
+        filevers=tuple(int(p) for p in _parts[:4]),
+        prodvers=tuple(int(p) for p in _parts[:4]),
+        mask=0x3F,
+        flags=0x0,
+        OS=0x40004,
+        fileType=0x1,
+        subtype=0x0,
+        date=(0, 0),
+    ),
+    kids=[
+        StringFileInfo(
+            [
+                StringTable(
+                    "080404b0",
+                    [
+                        StringStruct("CompanyName", "WinBox"),
+                        StringStruct("FileDescription", "WinBox Toolbox"),
+                        StringStruct("FileVersion", _file_version),
+                        StringStruct("InternalName", "WinBox"),
+                        StringStruct("OriginalFilename", "WinBox.exe"),
+                        StringStruct("ProductName", "WinBox"),
+                        StringStruct("ProductVersion", _file_version),
+                    ],
+                )
+            ]
+        ),
+        VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+    ],
+)
+
+datas = [
+    ('images', 'images'),
+    ('config', 'config'),
+    ('themes', 'themes'),
+    ('bin', 'bin'),
+    ('user_scripts', 'user_scripts'),
+    ('icon.ico', '.'),
+]
+
+excludes = [
+    'tkinter',
+    'matplotlib',
+    'numpy',
+    'pandas',
+    'pytest',
+]
+
+# 用户脚本在运行时通过 runpy 执行，PyInstaller 无法静态分析这些脚本。
+# 这里列出内置示例脚本和常见用户脚本需要的标准库，保证无 Python 环境也能执行。
+script_host_hiddenimports = [
+    'json',
+    're',
+    'ssl',
+    'platform',
+    'urllib',
+    'urllib.request',
+    'urllib.error',
+    'urllib.parse',
+    'http',
+    'http.client',
+    'html',
+    'html.parser',
+    'requests',
+    'datetime',
+    'time',
+    'os',
+    'pathlib',
+    'subprocess',
+    'zipfile',
+    'shutil',
+    'typing',
+    'argparse',
+    'tempfile',
+    'base64',
+    'struct',
+    'zlib',
+    'sys',
+]
+
+
+gui_a = Analysis(
+    ['main.py'],
+    pathex=[],
+    binaries=[],
+    datas=datas,
+    hiddenimports=['py7zr'],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=excludes,
+    noarchive=False,
+    optimize=0,
+)
+gui_pyz = PYZ(gui_a.pure)
+gui_exe = EXE(
+    gui_pyz,
+    gui_a.scripts,
+    [],
+    exclude_binaries=True,
+    name='WinBox',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=False,
+    version=VERSION_INFO,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon='icon.ico',
+    contents_directory='resources',
+)
+
+host_a = Analysis(
+    ['scripts/script_host_main.py'],
+    pathex=[],
+    binaries=[],
+    datas=[],
+    hiddenimports=script_host_hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=excludes,
+    noarchive=False,
+    optimize=0,
+)
+host_pyz = PYZ(host_a.pure)
+host_exe = EXE(
+    host_pyz,
+    host_a.scripts,
+    host_a.binaries,
+    host_a.datas,
+    [],
+    exclude_binaries=False,
+    name='WinBoxScriptHost',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=True,
+    version=VERSION_INFO,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon='icon.ico',
+    contents_directory='resources',
+)
+
+coll = COLLECT(
+    gui_exe,
+    host_exe,
+    gui_a.binaries,
+    gui_a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name='WinBox',
+)

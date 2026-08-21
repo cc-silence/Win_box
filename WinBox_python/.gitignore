@@ -1,0 +1,7 @@
+__pycache__/
+.git/
+.pyc
+修改说明/
+Win工具箱/
+dist/
+build/

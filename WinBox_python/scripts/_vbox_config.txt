@@ -1,0 +1,77 @@
+{
+  "type": "software",
+  "id": "29fd192dcf4245eabe838a67bbf080d2",
+  "name": "VirtualBox",
+  "icon": "C:\\Users\\CC\\Desktop\\work\\Win_box\\WinBox_python\\images\\user_icons\\icons_software\\virtualbox.png",
+  "script": "C:/Users/CC/Desktop/work/Win_box/WinBox_python/user_scripts/download_link/bat/下载VirtualBox.bat",
+  "script_type": "bat",
+  "download_mode": "direct",
+  "enabled": true,
+  "allow_powershell_network_for_bat": false,
+  "invert_icon_dark_theme": false,
+  "notes": "Oracle VirtualBox 虚拟机软件，官网直链下载。",
+  "architectures": {
+    "x64": true,
+    "x86": false,
+    "default": "x64"
+  },
+  "update": {
+    "strategy": "run_installer",
+    "update_targets": [
+      "host"
+    ],
+    "display_position_id": "host",
+    "display_position_ids": [
+      "host"
+    ],
+    "installer_args": "--silent --no-desktop-icon --no-start-menu --no-update",
+    "install_dir": "",
+    "target_dir": "",
+    "target_dirs": [],
+    "extract_mode": "flatten_top_folder",
+    "update_script": "",
+    "update_script_type": "",
+    "check_process": true,
+    "process_names": "VirtualBoxVM.exe",
+    "backup_enabled": false,
+    "config_keep_paths": [],
+    "pre_delete_enabled": false,
+    "pre_delete_paths": [],
+    "post_delete_enabled": false,
+    "post_delete_paths": [],
+    "restore_backup": false,
+    "delete_old_dir": false,
+    "auto_create_dirs": false,
+    "copy_extra_files": false,
+    "extra_copy_rules": [],
+    "extra_copy_auto_create": true,
+    "add_firewall_rules": false,
+    "firewall_rule_paths": [],
+    "require_admin": true,
+    "run_post_script": false,
+    "post_script": "",
+    "post_script_type": "",
+    "restart_exe": "",
+    "create_shortcut": false,
+    "shortcut_exe": "",
+    "shortcut_name": "",
+    "cleanup_archive": false,
+    "verify_signature": true,
+    "signature_publisher": "Oracle Corporation",
+    "rename_enabled": false,
+    "rename_rules": []
+  },
+  "version_check": {
+    "method": "exe",
+    "manual_version": "",
+    "exe_path": "C:\\Program Files\\Oracle\\VirtualBox\\VBoxManage.exe",
+    "exe_paths": [
+      "C:\\Program Files\\Oracle\\VirtualBox\\VBoxManage.exe"
+    ],
+    "version_file": "",
+    "version_pattern": "",
+    "version_script": "",
+    "version_script_type": "",
+    "allow_cli_fallback": true
+  }
+}

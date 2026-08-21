@@ -1,0 +1,213 @@
+{
+  "main": {
+    "id": "508f5bbd866dcf50",
+    "type": "split",
+    "children": [
+      {
+        "id": "493903ff04187c2e",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "ed4dfa89832d911f",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "修改说明/修改方案.md",
+                "mode": "source",
+                "source": false
+              },
+              "icon": "lucide-file",
+              "title": "修改方案"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "vertical"
+  },
+  "left": {
+    "id": "0f7daf7c4fb15f85",
+    "type": "split",
+    "children": [
+      {
+        "id": "6a151e5f02884252",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "6427d0d2e0cb049f",
+            "type": "leaf",
+            "state": {
+              "type": "file-explorer",
+              "state": {
+                "sortOrder": "alphabetical",
+                "autoReveal": false
+              },
+              "icon": "lucide-folder-closed",
+              "title": "文件列表"
+            }
+          },
+          {
+            "id": "6f20151fcdd08bf7",
+            "type": "leaf",
+            "state": {
+              "type": "search",
+              "state": {
+                "query": "",
+                "matchingCase": false,
+                "explainSearch": false,
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical"
+              },
+              "icon": "lucide-search",
+              "title": "搜索"
+            }
+          },
+          {
+            "id": "685efc21c02ad802",
+            "type": "leaf",
+            "state": {
+              "type": "bookmarks",
+              "state": {},
+              "icon": "lucide-bookmark",
+              "title": "书签"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 200
+  },
+  "right": {
+    "id": "c607a65513e74a65",
+    "type": "split",
+    "children": [
+      {
+        "id": "9659198cacd74377",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "5b565d5f388f0062",
+            "type": "leaf",
+            "state": {
+              "type": "outline",
+              "state": {
+                "file": "修改说明/修改方案.md",
+                "followCursor": false,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-list",
+              "title": "修改方案 的大纲"
+            }
+          },
+          {
+            "id": "63f57cb9f0bd89e5",
+            "type": "leaf",
+            "state": {
+              "type": "backlink",
+              "state": {
+                "file": "修改说明/规则.md",
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical",
+                "showSearch": false,
+                "searchQuery": "",
+                "backlinkCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-coming-in",
+              "title": "规则 的反向链接列表"
+            }
+          },
+          {
+            "id": "e30852516fb585f9",
+            "type": "leaf",
+            "state": {
+              "type": "outgoing-link",
+              "state": {
+                "file": "修改说明/规则.md",
+                "linksCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-going-out",
+              "title": "规则 的出链列表"
+            }
+          },
+          {
+            "id": "a238c3cc464df378",
+            "type": "leaf",
+            "state": {
+              "type": "tag",
+              "state": {
+                "sortOrder": "frequency",
+                "useHierarchy": true,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-tags",
+              "title": "标签"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300
+  },
+  "left-ribbon": {
+    "hiddenItems": {
+      "bases:新建数据库": false,
+      "switcher:打开快速切换": false,
+      "graph:查看关系图谱": false,
+      "canvas:新建白板": false,
+      "daily-notes:打开/创建今天的日记": false,
+      "templates:插入模板": false,
+      "command-palette:打开命令面板": false
+    }
+  },
+  "active": "ed4dfa89832d911f",
+  "lastOpenFiles": [
+    "修改说明/image-1.png",
+    "修改说明/修改方案.md",
+    "修改说明/image.png",
+    "修改说明/data/Pasted image 20260617202338.png",
+    "修改说明/data/Pasted image 20260616173733.png",
+    "修改说明/data/Pasted image 20260616173703.png",
+    "修改说明/data/Pasted image 20260616162113.png",
+    "功能讨论/软件更新界面.md",
+    "参考图片/软件下载界面参考/05_MacUpdater_设置界面参考.png",
+    "参考图片/软件下载界面参考/04_MacUpdater_软件详情信息.png",
+    "参考图片/软件下载界面参考/03_MacUpdater_菜单栏更新列表.png",
+    "参考图片/软件下载界面参考/02_MacUpdater_快速更新窗口.png",
+    "参考图片/软件下载界面参考/01_MacUpdater_软件版本列表.png",
+    "参考图片/软件下载界面参考",
+    "参考图片",
+    "winbox工具箱_结构说明/widgets/custom_grips/说明.md",
+    "winbox工具箱_结构说明/功能讨论/软件下载.md",
+    "winbox工具箱_结构说明/功能讨论/主界面风格.md",
+    "winbox工具箱_结构说明/功能讨论/未命名.md",
+    "winbox工具箱_结构说明/modules/ui_main.py.md",
+    "winbox工具箱_结构说明/modules/ui_functions.py.md",
+    "winbox工具箱_结构说明/modules/app_settings.py.md",
+    "winbox工具箱_结构说明/modules/app_functions.py.md",
+    "winbox工具箱_结构说明/widgets/custom_grips",
+    "winbox工具箱_结构说明/功能讨论",
+    "winbox工具箱_结构说明/modules",
+    "winbox工具箱_结构说明/widgets",
+    "winbox工具箱_结构说明/main.py.md",
+    "winbox工具箱_结构说明/2026-06-14 08.07.38.excalidraw.md",
+    "winbox工具箱_结构说明",
+    "修改说明/规则.md",
+    "功能讨论/软件下载.md",
+    "修改说明/注意事项：.md",
+    "功能讨论/未命名.md",
+    "功能讨论/主界面风格.md",
+    "功能讨论",
+    "修改说明/data",
+    "修改说明/修改01.md",
+    "修改说明/0"
+  ]
+}
