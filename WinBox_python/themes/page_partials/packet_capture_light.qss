@@ -1,0 +1,92 @@
+/* 抓包页面亮色主题，由 CapturePageStyleManager 加载。 */
+QFrame#packetCapturePage { background-color: #f3f6fb; background-image: none; }
+QTabWidget#captureModeTabs::pane { border: none; background: transparent; }
+QFrame#captureCard { background: #ffffff; border: 1px solid #cbd5e3; border-radius: 7px; }
+QLabel#captureGroupTitle { color: #172033; font: __HEADER_PT__pt "__FONT_FAMILY__"; border: none; background: transparent; }
+QLabel#captureDescription, QLabel#captureFormLabel { color: #52627a; font: __BODY_PT__pt "__FONT_FAMILY__"; border: none; background: transparent; }
+QLabel#captureNotice { color: #725100; background: #fff5d6; border: 1px solid #e7c96c; border-radius: 5px; padding: 8px; }
+QLabel#captureStatusValue { color: #344258; background: transparent; border: none; }
+QLabel#captureStatusValue[captureStatus="ready"] { color: #177746; }
+QLabel#captureStatusValue[captureStatus="blocked"] { color: #b52d2d; }
+QLineEdit#captureLineEdit, QSpinBox#captureSpinBox, QDoubleSpinBox#captureSpinBox, QComboBox#captureComboBox { background: #ffffff; color: #172033; border: 1px solid #b9c5d6; border-radius: 5px; min-height: 28px; padding: 2px 8px; }
+QLineEdit#captureLineEdit:focus, QSpinBox#captureSpinBox:focus, QDoubleSpinBox#captureSpinBox:focus, QComboBox#captureComboBox:focus { border-color: #1687e0; }
+QSpinBox#captureSpinBox, QDoubleSpinBox#captureSpinBox { padding-right: 22px; }
+QSpinBox#captureSpinBox::up-button, QDoubleSpinBox#captureSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 20px;
+    border-left: 1px solid #b8d9ff;
+    border-bottom: 1px solid #b8d9ff;
+    background-color: #eef6ff;
+    border-top-right-radius: 3px;
+}
+QSpinBox#captureSpinBox::down-button, QDoubleSpinBox#captureSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 20px;
+    border-left: 1px solid #b8d9ff;
+    border-top: 1px solid #b8d9ff;
+    background-color: #eef6ff;
+    border-bottom-right-radius: 3px;
+}
+QSpinBox#captureSpinBox::up-button:hover, QSpinBox#captureSpinBox::down-button:hover,
+QDoubleSpinBox#captureSpinBox::up-button:hover, QDoubleSpinBox#captureSpinBox::down-button:hover {
+    background-color: #dff0ff;
+    border-left-color: #4aa3ff;
+}
+QSpinBox#captureSpinBox::up-arrow, QDoubleSpinBox#captureSpinBox::up-arrow {
+    image: url(:/icons/images/icons/cil-caret-top.png);
+    width: 10px;
+    height: 10px;
+}
+QSpinBox#captureSpinBox::down-arrow, QDoubleSpinBox#captureSpinBox::down-arrow {
+    image: url(:/icons/images/icons/cil-caret-bottom.png);
+    width: 10px;
+    height: 10px;
+}
+QCheckBox#captureCheckBox, QCheckBox#captureRiskCheckBox { color: #344258; spacing: 8px; }
+QCheckBox#captureRiskCheckBox { color: #8a5d00; }
+QScrollArea#captureScrollArea, QWidget#openwrtCaptureContent { background: transparent; border: none; }
+/* 外层平台导航：蓝灰色块强调一级层级，选中后仍保持深色文字。 */
+QTabWidget#captureModeTabs QTabBar::tab { background: #eef3f8; color: #42526b; border: none; border-radius: 5px; margin: 3px 3px; padding: 3px 0; min-width: 40px; font: __BODY_PT__pt "__FONT_FAMILY__"; }
+QTabWidget#captureModeTabs QTabBar::tab:selected { color: #24405c; background: #c9dff3; }
+QTabWidget#captureModeTabs QTabBar::tab:hover:!selected { color: #24405c; background: #dce9f5; }
+QTabWidget#openwrtCaptureTabs::pane { border: none; background: transparent; top: -1px; }
+/* 内层功能导航：中性浅灰高亮，和外层蓝色平台导航形成层级差。 */
+QTabWidget#openwrtCaptureTabs QTabBar::tab { background: transparent; color: #52627a; border: none; border-radius: 4px; margin: 3px 2px; padding: 6px 12px; font: __BODY_PT__pt "__FONT_FAMILY__"; }
+QTabWidget#openwrtCaptureTabs QTabBar::tab:selected { color: #344258; background: #e1e6ed; }
+QTabWidget#openwrtCaptureTabs QTabBar::tab:hover:!selected { color: #344258; background: #edf0f4; }
+QTableWidget#captureAccessPointTable { background: #edf2f8; alternate-background-color: #e7edf6; border: none; color: #172033; selection-background-color: #b8d4f0; selection-color: #172033; }
+QTableWidget#captureAccessPointTable::item { padding: 5px; border: none; }
+QLabel#captureProgressTitle { color: #172033; font: __BODY_PT__pt "__FONT_FAMILY__"; }
+QProgressBar#captureProgressBar { min-height: 22px; background: #e2e8f2; border: 1px solid #c5cfde; border-radius: 5px; color: #172033; text-align: center; }
+QProgressBar#captureProgressBar::chunk { background: #5ba0e0; border-radius: 4px; }
+QFrame#downloadInfoZoomOverlay { background: rgba(238, 246, 255, 235); border: 1px solid #b8d9ff; border-radius: 6px; }
+QFrame#downloadInfoZoomOverlay QLabel#downloadInfoZoomLabel { background: transparent; border: none; color: #44546a; }
+QFrame#downloadInfoZoomOverlay QToolButton#downloadInfoZoomButton { background: transparent; border: none; border-radius: 4px; min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; padding: 0; margin: 0; }
+QFrame#downloadInfoZoomOverlay QToolButton#downloadInfoZoomButton:hover { background: #dff0ff; }
+QFrame#downloadInfoZoomOverlay QToolButton#downloadInfoZoomButton:pressed { background: #c8e7ff; }
+QPlainTextEdit#downloadInfoBox[floatingZoomControls="true"] { padding-bottom: 0; }
+QGroupBox#captureToolGroup { background: transparent; border: 1px solid #c1ccd9; border-radius: 6px; margin-top: 8px; color: #344258; font: __BODY_PT__pt "__FONT_FAMILY__"; }
+QGroupBox#captureToolGroup::title { subcontrol-origin: margin; subcontrol-position: top center; padding: 0 4px; color: #344258; background: #edf2f8; }
+QLabel#captureToolFieldLabel { color: #738196; background: transparent; border: none; padding: 1px 1px 0 1px; }
+QLabel#captureToolSubsectionLabel { color: #637187; background: transparent; border: none; padding: 3px 1px 1px 1px; }
+QLabel#captureToolSubsectionLabel[risk="true"] { color: #8b650f; }
+QSplitter#captureContentSplitter::handle { background: #c7d2e1; border-radius: 2px; }
+QSplitter#captureContentSplitter::handle:hover { background: #1687e0; }
+QWidget#captureToolPanel QLineEdit#captureLineEdit, QWidget#captureToolPanel QSpinBox#captureSpinBox, QWidget#captureToolPanel QComboBox#captureComboBox { min-height: 25px; padding-left: 4px; padding-right: 4px; }
+QWidget#captureToolPanel QPushButton#downloadActionButton {
+    min-height: 20px;
+    max-height: 20px;
+    padding: 1px 3px;
+}
+QWidget#captureToolPanel QPushButton#downloadActionButton[riskAction="true"] { color: #755300; border-color: #d2b56b; background: #fff8e3; }
+QWidget#captureToolPanel QPushButton#downloadActionButton[riskAction="true"]:hover { background: #ffefbf; border-color: #b8902e; }
+QFrame#captureDependencyRow { background: transparent; }
+QPushButton#captureSecondaryButton { background: #eef6ff; color: #172033; border: 1px solid #b8d9ff; border-radius: 5px; min-height: 28px; padding: 4px 10px; }
+QPushButton#captureSecondaryButton:hover { background: #dff0ff; border-color: #1687e0; }
+QPushButton#captureSecondaryButton[connectionActionState="login"] { background: #d4e9fa; border-color: #65a9df; color: #17466d; }
+QPushButton#captureSecondaryButton[connectionActionState="login"]:hover { background: #c2dff5; border-color: #358dcc; }
+QPushButton#captureSecondaryButton[connectionActionState="logout"] { background: #fff1d6; border-color: #d5a24f; color: #704b0e; }
+QPushButton#captureSecondaryButton[connectionActionState="logout"]:hover { background: #ffe5b7; border-color: #b98229; }
+QPushButton#captureSecondaryButton[connectionActionState="busy"] { background: #e2e7ee; border-color: #c5cfde; color: #7b8798; }

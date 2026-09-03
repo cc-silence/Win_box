@@ -1,0 +1,70 @@
+"""OpenWrt 远程短命令执行边界。"""
+
+from dataclasses import dataclass
+import time
+
+from paramiko.ssh_exception import SSHException
+
+
+@dataclass(frozen=True)
+class RemoteCommandResult:
+    """远程命令的结构化结果，避免页面解析 Paramiko 对象。"""
+
+    command_name: str
+    exit_code: int
+    stdout: str = ""
+    stderr: str = ""
+    timed_out: bool = False
+    cancelled: bool = False
+
+
+class OpenWrtCommandRunner:
+    """后续所有短命令的统一超时、取消和输出边界。
+
+    当前架构阶段只保存 SSH 客户端引用，不执行命令。实现阶段必须使用参数构建器，
+    且不得把密码、SSID 或用户路径写入日志。
+    """
+
+    def __init__(self, ssh_client):
+        self.ssh_client = ssh_client
+
+    def run(self, command_name, command, timeout, cancel_event=None):
+        """执行短命令，按超时或取消关闭 channel 并返回结构化结果。
+
+        参数：command_name 仅用于日志和 UI；command 必须由 command_builder 生成；timeout
+        为秒；cancel_event 可选。副作用：会在已连接 OpenWrt 上执行 command。
+        """
+
+        if timeout <= 0:
+            raise ValueError("远程命令超时必须大于 0 秒。")
+        stdin, stdout, stderr, channel = self.ssh_client.exec_command(command, timeout=timeout)
+        del stdin
+        out_chunks = []
+        err_chunks = []
+        deadline = time.monotonic() + timeout
+        try:
+            while not channel.exit_status_ready():
+                if cancel_event is not None and cancel_event.is_set():
+                    channel.close()
+                    return RemoteCommandResult(command_name, -1, "".join(out_chunks), "".join(err_chunks), cancelled=True)
+                if time.monotonic() >= deadline:
+                    channel.close()
+                    return RemoteCommandResult(command_name, -1, "".join(out_chunks), "".join(err_chunks), timed_out=True)
+                if channel.recv_ready():
+                    out_chunks.append(channel.recv(65536).decode("utf-8", errors="replace"))
+                if channel.recv_stderr_ready():
+                    err_chunks.append(channel.recv_stderr(65536).decode("utf-8", errors="replace"))
+                time.sleep(0.05)
+            while channel.recv_ready():
+                out_chunks.append(channel.recv(65536).decode("utf-8", errors="replace"))
+            while channel.recv_stderr_ready():
+                err_chunks.append(channel.recv_stderr(65536).decode("utf-8", errors="replace"))
+            return RemoteCommandResult(
+                command_name,
+                channel.recv_exit_status(),
+                "".join(out_chunks),
+                "".join(err_chunks),
+            )
+        except (OSError, SSHException) as exc:
+            channel.close()
+            return RemoteCommandResult(command_name, -1, "".join(out_chunks), f"{type(exc).__name__}: {exc}")

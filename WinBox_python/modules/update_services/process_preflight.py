@@ -7,6 +7,7 @@
 
 import os
 import time
+import zipfile
 from pathlib import Path
 
 from modules.config_manager import resolve_portable_path
@@ -30,6 +31,7 @@ _RESTARTABLE_SYSTEM_PROCS = {
     "runtimebroker.exe",
 }
 _WINDOWS_ROOT = "c:\\windows"
+_PROCESS_SETTLE_SECONDS = 0.2
 
 
 def build_process_close_plan(config):
@@ -66,13 +68,15 @@ def close_confirmed_processes(config, pids):
     """
 
     close_processes_by_pids(pids, graceful_wait=5)
-    time.sleep(1)
+    # taskkill/WM_CLOSE 返回后给 Windows 很短的时间释放映像和文件句柄；最终是否
+    # 可以更新仍由下面的完整重检决定，不再无条件等待整整一秒。
+    time.sleep(_PROCESS_SETTLE_SECONDS)
     remaining = build_process_close_plan(config)
     if remaining["all_pids"]:
         # 所有 PID 都来自已确认的配置进程或文件持有者；一次 UAC 批量处理，
         # 不会按每个进程重复弹系统权限窗口。
         kill_processes_by_pids_elevated(remaining["all_pids"])
-        time.sleep(1)
+        time.sleep(_PROCESS_SETTLE_SECONDS)
         remaining = build_process_close_plan(config)
 
     return not remaining["all_pids"] and not remaining["system_names"], remaining
@@ -165,7 +169,7 @@ def collect_locked_target_files(config):
     if config.get("target_dir"):
         raw_dirs.append(config["target_dir"])
 
-    locked = []
+    target_dirs = []
     for raw in raw_dirs:
         text = str(raw or "").strip()
         if not text:
@@ -174,8 +178,135 @@ def collect_locked_target_files(config):
             directory = resolve_portable_path(text)
         except Exception:
             continue
-        locked.extend(find_locked_files(directory))
+        target_dirs.append(Path(directory))
+
+    candidate_files = archive_target_files(config, target_dirs)
+    if candidate_files is None:
+        locked = []
+        for directory in target_dirs:
+            locked.extend(find_locked_files(directory))
+        return locked
+
+    locked = []
+    for file_path in candidate_files:
+        locked_item = find_locked_file(file_path)
+        if locked_item:
+            locked.append(locked_item)
     return locked
+
+
+def archive_target_files(config, target_dirs):
+    """返回解压类更新真正会覆盖、删除或恢复的现有文件集合。
+
+    参数：config 是本次运行配置，target_dirs 是已解析目标目录。返回值：可安全
+    精确分析时返回 Path 集合；其他策略、非 ZIP、整目录替换或解析异常时返回 None，
+    调用方必须退回完整目录扫描。副作用：只读取 ZIP 中央目录和文件系统元数据。
+
+    这里只优化 merge 型 ``extract_copy``。任何不确定情况都保守回退，确保速度优化
+    不会漏掉整目录删除、自定义脚本或未知归档格式可能占用的文件。
+    """
+
+    if config.get("strategy") != "extract_copy" or config.get("delete_old_dir"):
+        return None
+    package_text = str(config.get("_preflight_package_path", "") or "").strip()
+    package_path = Path(package_text)
+    if package_path.suffix.lower() != ".zip" or not package_path.is_file():
+        return None
+    if not target_dirs:
+        return set()
+
+    try:
+        with zipfile.ZipFile(package_path, "r") as archive:
+            all_infos = archive.infolist()
+            if any(not _safe_archive_member(info.filename) for info in all_infos):
+                return None
+            safe_infos = all_infos
+            members = [
+                Path(info.filename.replace("\\", "/"))
+                for info in safe_infos
+                if not info.is_dir()
+            ]
+    except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile, ValueError):
+        return None
+
+    mode = str(config.get("extract_mode", "") or "flatten_top_folder")
+    if mode == "flatten_all_files":
+        relative_files = [Path(member.name) for member in members]
+    elif mode == "flatten_top_folder":
+        archive_paths = [Path(info.filename.replace("\\", "/")) for info in safe_infos]
+        first_parts = {path.parts[0].casefold() for path in archive_paths if path.parts}
+        strip_top = (
+            bool(members)
+            and len(first_parts) == 1
+            and all(len(member.parts) > 1 for member in members)
+        )
+        relative_files = [Path(*member.parts[1:]) if strip_top else member for member in members]
+    else:
+        relative_files = members
+
+    candidates = {
+        target / relative
+        for target in target_dirs
+        for relative in relative_files
+        if relative.parts
+    }
+    candidates.update(_configured_existing_files(config, target_dirs))
+    return {path for path in candidates if path.is_file()}
+
+
+def _safe_archive_member(member_name):
+    """判断 ZIP 成员是否为可映射到目标目录的普通相对路径。"""
+
+    normalized = str(member_name or "").replace("\\", "/")
+    if not normalized or normalized.startswith("/"):
+        return False
+    path = Path(normalized)
+    return not path.is_absolute() and ".." not in path.parts
+
+
+def _configured_existing_files(config, target_dirs):
+    """收集显式删除、配置恢复和重命名步骤会操作的现有文件。"""
+
+    files = set()
+    for key in ("pre_delete_paths", "post_delete_paths", "config_keep_paths"):
+        for raw in config.get(key, []) or []:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            resolved = resolve_portable_path(text)
+            paths = [resolved] if resolved.is_absolute() else [target / text for target in target_dirs]
+            for path in paths:
+                if path.is_file():
+                    files.add(path)
+                elif path.is_dir():
+                    files.update(item for item in path.rglob("*") if item.is_file())
+
+    for rule in config.get("rename_rules", []) or []:
+        source = str(rule.get("source", "") or "").strip() if isinstance(rule, dict) else ""
+        if not source:
+            continue
+        source_path = resolve_portable_path(source)
+        if source_path.is_file():
+            files.add(source_path)
+        new_name = str(rule.get("name", "") or "").strip()
+        if new_name:
+            target_path = source_path.with_name(new_name)
+            if target_path.is_file():
+                files.add(target_path)
+
+    if config.get("copy_extra_files"):
+        for rule in config.get("extra_copy_rules", []) or []:
+            text = str(rule or "")
+            if "=>" not in text:
+                continue
+            _, target_raw = text.split("=>", 1)
+            target_text = target_raw.strip()
+            if not target_text:
+                continue
+            resolved = resolve_portable_path(target_text)
+            paths = [resolved] if resolved.is_absolute() else [target / target_text for target in target_dirs]
+            files.update(path for path in paths if path.is_file())
+    return files
 
 
 def find_locked_files(directory):
@@ -193,10 +324,22 @@ def find_locked_files(directory):
     for item in directory.rglob("*"):
         if not item.is_file():
             continue
-        try:
-            with open(item, "r+b"):
-                pass
-        except OSError:
-            holders = find_processes_holding_file(str(item))
-            locked.append((str(item), holders))
+        locked_item = find_locked_file(item)
+        if locked_item:
+            locked.append(locked_item)
     return locked
+
+
+def find_locked_file(file_path):
+    """探测一个现有文件是否无法读写打开，失败时返回占用者信息。"""
+
+    file_path = Path(file_path)
+    if not file_path.is_file():
+        return None
+    try:
+        with open(file_path, "r+b"):
+            pass
+    except OSError:
+        holders = find_processes_holding_file(str(file_path))
+        return str(file_path), holders
+    return None

@@ -23,6 +23,7 @@ from pathlib import Path
 from scripts.python_script_host import SCRIPT_HOST_ARG, run_python_script_from_cli
 
 BACKGROUND_ARG = "--background"
+SSH_DEPENDENCY_SMOKE_ARG = "--smoke-test-ssh-dependencies"
 LOCAL_GPO_FIREWALL_ARG = "--local-gpo-firewall"
 KILL_PROCESSES_ARG = "--kill-processes"
 CLOSE_ACTION_ASK = "ask"
@@ -33,6 +34,20 @@ if SCRIPT_HOST_ARG in sys.argv:
     # 打包后执行用户 .py 脚本时走这个隐藏入口，不创建 QApplication 和主窗口。
     # 这样用户电脑不需要安装 Python，也不会把 WinBox.exe 当解释器再次打开 GUI。
     raise SystemExit(run_python_script_from_cli(sys.argv))
+
+if SSH_DEPENDENCY_SMOKE_ARG in sys.argv:
+    # 发布构建只验证 SSH 依赖可以导入，不创建 Qt、不联网、不读取任何路由器配置。
+    try:
+        import bcrypt  # noqa: F401
+        import cffi  # noqa: F401
+        import cryptography  # noqa: F401
+        import invoke  # noqa: F401
+        import nacl  # noqa: F401
+        import paramiko  # noqa: F401
+    except Exception as exc:
+        print(f"OpenWrt SSH dependency import failed: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+    raise SystemExit(0)
 
 if LOCAL_GPO_FIREWALL_ARG in sys.argv:
     # UAC 提升后的隐藏入口只执行 LocalGPO 操作，不加载 Qt 或创建主窗口。
@@ -131,6 +146,9 @@ class MainWindow(QMainWindow):
         self.settings_window = None
         self.settings_page = None
         self.quick_settings_page = None
+        self.packet_capture_page = None
+        # 抓包服务在首次进入抓包页时才创建；后台模式或从未使用抓包的会话不加载该业务域。
+        self.capture_service = None
         self._settings_page_idle_releasable = False
         self._theme_switching = False
         self.scale_manager = UiScaleManager(self.currentUiScale(), self.currentFontFamily(), self.currentFontSize())
@@ -185,6 +203,7 @@ class MainWindow(QMainWindow):
         self._sidebar_icon_specs = {
             "btn_software_download": (":/icons/images/icons/cil-cloud-download.png", 18),
             "btn_software_update": (":/icons/images/icons/cil-reload.png", 18),
+            "btn_packet_capture": (str(BASE_DIR / "images" / "icons" / "cil-wifi-signal-4.png"), 18),
             "btn_new": (":/icons/images/icons/cil-settings.png", 18),
             "quickCommandBtn": (str(BASE_DIR / "images" / "icons" / "lucide-zap.svg"), 18),
             "settingBtn": (":/icons/images/icons/icon_settings.png", 18),
@@ -201,6 +220,7 @@ class MainWindow(QMainWindow):
             self.setupSoftwareDownloadPage()
         self._setup_quick_launcher_shell()
         self.setupQuickLauncherButton()
+        self.setupPacketCaptureButton()
         self.setupMainMenuText()
         self._setup_sidebar_text_labels()
         self._apply_host_mode_navigation()
@@ -213,6 +233,7 @@ class MainWindow(QMainWindow):
         # 左侧菜单
         widgets.btn_software_download.clicked.connect(self.buttonClick)
         widgets.btn_software_update.clicked.connect(self.buttonClick)
+        self.packet_capture_btn.clicked.connect(self.buttonClick)
         widgets.btn_new.clicked.connect(self.buttonClick)
 
         widgets.settingBtn.clicked.connect(self.buttonClick)
@@ -266,7 +287,7 @@ class MainWindow(QMainWindow):
         if btnName == "btn_software_download" and not self.feature_policy.allows(CAPABILITY_NETWORK_DOWNLOAD):
             return
 
-        if btnName in {"btn_software_download", "btn_software_update", "btn_new"}:
+        if btnName in {"btn_software_download", "btn_software_update", "btn_packet_capture", "btn_new"}:
             if self.settings_page is not None:
                 self.settings_page.clear_category_selection()
             # settingBtn 位于 bottomMenu，不在 UIFunctions.resetStyle() 遍历的 topMenu 内；
@@ -293,6 +314,15 @@ class MainWindow(QMainWindow):
             # 更新页是延迟创建的，必须在加入当前堆栈后应用实际运行主题。
             self.applyPageTheme()
             self._update_sidebar_selection(widgets.btn_software_update)
+
+        # 抓包页是运行时加入 stackedWidget 的独立堆栈页面，不修改生成的 ui_main.py。
+        if btnName == "btn_packet_capture":
+            if self.packet_capture_page is None:
+                self.setupPacketCapturePage()
+            self._prepare_page_switch(self.packet_capture_page)
+            UIFunctions.fade_switch_stack(widgets.stackedWidget, self.packet_capture_page)
+            self.applyPageTheme()
+            self._update_sidebar_selection(self.packet_capture_btn)
 
         # 显示新页面
         if btnName == "btn_new":
@@ -551,6 +581,7 @@ class MainWindow(QMainWindow):
         return_button = {
             widgets.home: widgets.btn_software_download,
             getattr(self, "software_update_page", None): widgets.btn_software_update,
+            getattr(self, "packet_capture_page", None): getattr(self, "packet_capture_btn", None),
             getattr(self, "quick_settings_page", None): widgets.btn_new,
         }.get(
             target,
@@ -582,6 +613,8 @@ class MainWindow(QMainWindow):
             return "settings"
         if page is self.quick_settings_page:
             return "quick_settings"
+        if page is self.packet_capture_page:
+            return "packet_capture"
         if page is getattr(widgets, "software_update_page", None):
             return "software_update"
         return ""
@@ -623,6 +656,13 @@ class MainWindow(QMainWindow):
                 self.quick_settings_page is not None
                 and current is not self.quick_settings_page
                 and self._settings_return_page is not self.quick_settings_page
+            )
+        if key == "packet_capture":
+            return bool(
+                self.packet_capture_page is not None
+                and current is not self.packet_capture_page
+                and self._settings_return_page is not self.packet_capture_page
+                and not self.packet_capture_page.has_background_activity()
             )
         return False
 
@@ -668,6 +708,15 @@ class MainWindow(QMainWindow):
             page.setParent(None)
             page.deleteLater()
             self.quick_settings_page = None
+            return
+        if key == "packet_capture":
+            page = self.packet_capture_page
+            page.dispose()
+            widgets.stackedWidget.removeWidget(page)
+            page.hide()
+            page.setParent(None)
+            page.deleteLater()
+            self.packet_capture_page = None
 
     def _show_settings_feedback(self, text, kind):
         """显示设置操作的真实结果反馈。
@@ -822,6 +871,9 @@ class MainWindow(QMainWindow):
         if self.quick_settings_page is not None:
             self.quick_settings_page.scale_manager = self.scale_manager
             self.quick_settings_page.apply_scale()
+        if self.packet_capture_page is not None:
+            self.packet_capture_page.scale_manager = self.scale_manager
+            self.packet_capture_page.apply_scale()
         # 快捷命令是独立顶层窗口，不继承主窗口的 QSS；字体或缩放变更后需要单独重套样式。
         if self.runtime:
             self.runtime.apply_quick_launcher_theme(self.current_theme_name)
@@ -1000,6 +1052,34 @@ class MainWindow(QMainWindow):
         widgets.stackedWidget.addWidget(self.quick_settings_page)
         self.quick_settings_page.hide()
 
+    def setupPacketCapturePage(self):
+        """首次进入时创建并加入主窗口堆栈中的抓包页面。
+
+        返回值：无。副作用：按需创建常驻抓包服务和 PacketCapturePage，读取独立抓包配置。
+        调用限制：可重复调用但只创建一次；禁止在这里执行 SSH 或实际抓包。
+        """
+        if self.packet_capture_page is not None:
+            return
+        if self.capture_service is None:
+            if self.runtime is not None:
+                self.capture_service = self.runtime.capture_service
+            else:
+                from modules.capture_services.capture_service import CaptureService
+                self.capture_service = CaptureService(self)
+        from modules.main_pages.packet_capture_page import PacketCapturePage
+        self.packet_capture_page = PacketCapturePage(
+            self.capture_service,
+            widgets.pagesContainer,
+            scale_manager=self.scale_manager,
+        )
+        widgets.stackedWidget.addWidget(self.packet_capture_page)
+        self.packet_capture_page.hide()
+        self.packet_capture_page.set_light_theme(
+            is_light_theme(self.current_theme_name),
+            force=True,
+        )
+        self.packet_capture_page.apply_scale()
+
     def refreshSoftwareDownloadPage(self):
         """在设置保存完成后异步刷新软件下载列表。
 
@@ -1101,6 +1181,20 @@ class MainWindow(QMainWindow):
         self._style_quick_command_button()
         widgets.verticalLayout_9.insertWidget(0, self.quick_command_btn)
 
+    def setupPacketCaptureButton(self):
+        """在左侧主菜单运行时添加“抓包”按钮，并由统一侧栏系统绘制图标和文字。"""
+        self.packet_capture_btn = QPushButton(widgets.topMenu)
+        self.packet_capture_btn.setObjectName("btn_packet_capture")
+        self.packet_capture_btn.setMinimumSize(0, 45)
+        self.packet_capture_btn.setCursor(Qt.PointingHandCursor)
+        self.packet_capture_btn.setProperty("_menuText", "抓包")
+        self.packet_capture_btn.setText("抓包")
+        self.packet_capture_btn.setIcon(QIcon())
+        self.packet_capture_btn.setStyleSheet("")
+        self.ui.btn_packet_capture = self.packet_capture_btn
+        # 放在软件更新之后、常用设置之前，保持网络相关功能相邻。
+        widgets.verticalLayout_8.insertWidget(2, self.packet_capture_btn)
+
     def _style_quick_command_button(self):
         """清理快捷命令按钮的模板样式，图标由 refreshSidebarIcons() 统一设置。"""
         self.quick_command_btn.setIcon(QIcon())
@@ -1174,6 +1268,7 @@ class MainWindow(QMainWindow):
         texts = {
             "btn_software_download": "软件下载",
             "btn_software_update": "软件更新",
+            "btn_packet_capture": "抓包",
             "btn_new": "常用设置",
             "quickCommandBtn": "快捷命令",
             "settingBtn": "设置",
@@ -1374,6 +1469,8 @@ class MainWindow(QMainWindow):
             self.software_update_page.set_light_theme(light, force=force)
         if self.quick_settings_page is not None and (force or current_page is self.quick_settings_page):
             self.quick_settings_page.set_light_theme(light, force=force)
+        if self.packet_capture_page is not None and (force or current_page is self.packet_capture_page):
+            self.packet_capture_page.set_light_theme(light, force=force)
 
     def _refresh_theme_widgets(self):
         """强制 Qt 重新 polish 已创建控件及下拉弹出视图。
@@ -1438,6 +1535,7 @@ class MainWindow(QMainWindow):
         active_button = {
             widgets.home: widgets.btn_software_download,
             widgets.software_update_page: widgets.btn_software_update,
+            self.packet_capture_page: getattr(self, "packet_capture_btn", None),
             self.quick_settings_page: widgets.btn_new,
             self.settings_page: widgets.settingBtn,
         }.get(current_page)
@@ -1627,6 +1725,8 @@ class MainWindow(QMainWindow):
             blockers.append("软件更新任务仍在运行")
         if pending_downloads:
             blockers.append("下载等待队列仍有任务")
+        if self.runtime is None and self.capture_service is not None and self.capture_service.is_busy:
+            blockers.append("抓包任务或环境检测仍在运行")
         return blockers
 
     def prepare_for_runtime_dispose(self):
@@ -1647,6 +1747,8 @@ class MainWindow(QMainWindow):
         self.settings_page = None
         self.settings_window = None
         self.quick_settings_page = None
+        self.packet_capture_page = None
+        self.packet_capture_btn = None
         self.ui = None
 
     # 鼠标点击事件

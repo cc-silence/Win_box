@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import re
 import tempfile
+import time
+
 UPDATE_LOG_DIR_NAME = "update-logs"
 UPDATE_LOG_MAX_AGE_DAYS = 90
 UPDATE_LOG_MAX_TOTAL_BYTES = 5 * 1024 * 1024
@@ -61,6 +64,24 @@ def write_update_log(config: dict, message: str) -> None:
             log_file.write(f"[{timestamp}] {message}\n")
     except OSError:
         pass
+
+
+@contextmanager
+def timed_update_step(config: dict, step_name: str):
+    """记录一个安装步骤的单调时钟耗时。
+
+    参数：config 是本次运行配置；step_name 是日志中的步骤名称。返回值：上下文
+    管理器。副作用：步骤结束（包括异常或提前返回）时追加一条耗时日志；日志写入
+    失败不影响更新。调用方应只包住真正执行的工作，避免把用户确认等待混入 I/O
+    性能数据。
+    """
+
+    started_at = time.monotonic()
+    try:
+        yield
+    finally:
+        elapsed = time.monotonic() - started_at
+        write_update_log(config, f"阶段耗时：{step_name}={elapsed:.3f} 秒")
 
 
 def get_update_log_path(config: dict) -> Path | None:

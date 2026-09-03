@@ -1,0 +1,58 @@
+{
+  "version": 2,
+  "last_tab": "openwrt",
+  "windows": {
+    "interface": "",
+    "channel": 0,
+    "output_dir": "{USER_DOWNLOADS}\\winbox抓包",
+    "auto_open_dir": true
+  },
+  "openwrt": {
+    "last_tab": "settings",
+    "host": "192.168.11.1",
+    "port": 22,
+    "user": "root",
+    "remember_password": true,
+    "auth_method": "password",
+    "private_key_path": "",
+    "trusted_host_fingerprints": {
+      "192.168.11.1:22": "SHA256:gEhAKAEAT/KSBzHxzDIYdfcESyndfck9MFaJIaUT1aQ"
+    },
+    "mode": "filter",
+    "band": "2.4G",
+    "scan_seconds": 24,
+    "refresh_seconds": 10,
+    "idle_timeout_seconds": 180,
+    "remote_work_root": "/tmp/winbox-capture",
+    "output_dir": "{USER_DOWNLOADS}\\winbox抓包",
+    "auto_open_dir": true,
+    "keep_raw_capture": true,
+    "generate_22000": true,
+    "active_deauth": false,
+    "online_dependency_install": true,
+    "memory_warning_mb": 32,
+    "memory_stop_mb": 5,
+    "enabled_features": {
+      "scan": true,
+      "handshake": true,
+      "pmkid": true,
+      "wps": true,
+      "password": true
+    },
+    "wps_defaults": {
+      "pin_speed": 1.0,
+      "pin_timeout": 5.0,
+      "attack_seconds": 60,
+      "attack_rounds": 1,
+      "additional_args": "-S -N -l 30",
+      "spoof_mac_enabled": false,
+      "spoof_mac": "",
+      "pin_order": "0123456789",
+      "random_order": false,
+      "partial_pin": "",
+      "resume_file": "",
+      "mode": "normal"
+    },
+    "password_dictionary": ""
+  }
+}

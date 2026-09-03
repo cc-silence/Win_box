@@ -68,7 +68,7 @@ Maximize    最大化
         showInTaskbar="yes"
         singleInstance="yes"
         sysMenu="yes"
-        version="4.1"
+        version="4.2"
         windowState="normal"
     >
     <style>
@@ -588,15 +588,15 @@ Maximize    最大化
             <button type="button" class="button" id="calculate-crypt" onclick="calculateCrypt()">校验文件</button>
         </div>
         <div id="section5">
-            <button type="button" class="button" onclick="commandRunAsAdmin('secpol.msc')">本地安全策略</button>
-            <button type="button" class="button" onclick="commandRunAsAdmin('WF.msc')">Windows防火墙</button>
-            <button type="button" class="button" onclick="commandRunAsAdmin('regedit.exe')">注册表编辑器</button>
-            <button type="button" class="button" onclick="commandRunAsAdmin('gpedit.msc')">本地组策略</button>
-            <button type="button" class="button" onclick="commandRunAsAdmin('compmgmt')">计算机管理</button>
-            <button type="button" class="button" onclick="commandRunAsAdmin('certlm.msc')">证书管理</button>
-            <button type="button" class="button" onclick="commandRunAsAdmin('Netplwiz.exe')">用户账户</button>
+            <button type="button" class="button" onclick="commandElevated('secpol.msc')">本地安全策略</button>
+            <button type="button" class="button" onclick="commandElevated('WF.msc')">Windows防火墙</button>
+            <button type="button" class="button" onclick="commandElevated('regedit.exe')">注册表编辑器</button>
+            <button type="button" class="button" onclick="commandElevated('gpedit.msc')">本地组策略</button>
+            <button type="button" class="button" onclick="commandElevated('compmgmt.msc')">计算机管理</button>
+            <button type="button" class="button" onclick="commandElevated('certlm.msc')">证书管理</button>
+            <button type="button" class="button" onclick="commandElevated('netplwiz.exe')">用户账户</button>
             <button type="button" class="button" onclick="command('appwiz.cpl')">程序和功能</button>
-            <button type="button" class="button" onclick="commandRunAsAdmin('services.msc')">服务</button>
+            <button type="button" class="button" onclick="commandElevated('services.msc')">服务</button>
             <button type="button" class="button" onclick="command('ncpa.cpl')">网络连接</button>
             <button type="button" class="button" onclick="command('SnippingTool.exe')">截图</button>
             <button type="button" class="button" onclick="command('control')">控制面板</button>
@@ -796,37 +796,77 @@ Maximize    最大化
             
         }
 
-        //创建桌面快捷方式
-        //获取当前用户桌面路径
-        var desktopPath = cmd.SpecialFolders("Desktop");
-        //检测当前用户桌面是否有Windows工具箱快捷方式
-        var lnk = fso.FileExists(desktopPath + '/Windows工具箱.lnk');
-        //如果当前用户桌面没有Windows工具箱快捷方式就会创建快捷方式
-        if (lnk === false) {
-            //在当前目录下创建vbs文件并写入三行内容，最后必须关闭文件流
-            var vbs = fso.CreateTextFile(directoryPath + '/Windows工具箱.vbs', true);
-            vbs.WriteLine("Set objShell = CreateObject(\"WScript.Shell\")");
-            vbs.WriteLine("objShell.Run \"Windows工具箱.bat\", 0, True");
-            vbs.WriteLine("Set objShell = Nothing");
-            vbs.Close();
-            //设置快捷方式完整路径，快捷文件以.lnk或.url结尾
-            var shortcut = cmd.CreateShortcut(desktopPath + "/Windows工具箱.lnk");
-            //设置目标
-            shortcut.TargetPath = directoryPath + "/Windows工具箱.vbs";
-            //设置快捷方式图标
-            shortcut.IconLocation = "C:/Windows/System32/WSCollect.exe";
-            //设置起始位置
-            shortcut.WorkingDirectory = directoryPath;
-            shortcut.Save();
-        //Arguments 目标程序参数
-        //Description 快捷方式备注
-        //FullName 返回快捷方式完整路径
-        //Hotkey 快捷方式快捷键
-        //IconLocation 快捷方式图标，不设则使用默认图标
-        //TargetPath 目标
-        //WindowStyle 窗口启动状态
-        //WorkingDirectory 起始位置
+        // 创建或修复桌面快捷方式。普通运行写当前用户桌面；管理员运行写公共桌面，
+        // 避免使用另一管理员账户提权后把快捷方式留在管理员自己的桌面。
+        function normalizeWindowsPath(path) {
+            return String(path || "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
         }
+
+        function shortcutMatches(shortcutPath, targetPath, workingDirectory) {
+            if (!fso.FileExists(shortcutPath)) return false;
+            try {
+                var existing = cmd.CreateShortcut(shortcutPath);
+                return normalizeWindowsPath(existing.TargetPath) === normalizeWindowsPath(targetPath) &&
+                    normalizeWindowsPath(existing.WorkingDirectory) === normalizeWindowsPath(workingDirectory) &&
+                    String(existing.Arguments || "") === "";
+            } catch (error) {
+                return false;
+            }
+        }
+
+        function ensureDesktopShortcut() {
+            var launcherPath = decodeURIComponent(window.location.href).replace(/^file:\/\/\//i, "").replace(/\//g, "\\");
+            if (/^\\[A-Za-z]:/.test(launcherPath)) launcherPath = launcherPath.substring(1);
+            var toolDirectory = fso.GetParentFolderName(launcherPath);
+            var targetPath = fso.BuildPath(toolDirectory, "Windows工具箱.vbs");
+            if (!fso.FileExists(targetPath)) {
+                alert("无法创建桌面快捷方式，启动文件不存在：\n" + targetPath + "\n请重新解压完整的工具箱文件。");
+                return;
+            }
+
+            var comSpec = cmd.ExpandEnvironmentStrings("%ComSpec%");
+            var fltmcPath = fso.BuildPath(fso.GetParentFolderName(comSpec), "fltmc.exe");
+            var elevationCheck = String.fromCharCode(34) + comSpec + String.fromCharCode(34) + " /d /c " +
+                String.fromCharCode(34) + fltmcPath + String.fromCharCode(34) + " >nul 2>nul";
+            var elevated = cmd.Run(elevationCheck, 0, true) === 0;
+            var userDesktop = cmd.SpecialFolders("Desktop");
+            var publicDesktop = "";
+            try { publicDesktop = cmd.SpecialFolders("AllUsersDesktop"); } catch (error) { }
+            if (!publicDesktop) publicDesktop = cmd.ExpandEnvironmentStrings("%PUBLIC%\\Desktop");
+
+            var desktopPath = elevated ? publicDesktop : userDesktop;
+            var shortcutPath = fso.BuildPath(desktopPath, "Windows工具箱.lnk");
+            var publicShortcutPath = fso.BuildPath(publicDesktop, "Windows工具箱.lnk");
+
+            // 公共桌面已有正确快捷方式时，删除个人桌面的同名副本，避免用户看到两个入口。
+            if (!elevated && shortcutMatches(publicShortcutPath, targetPath, toolDirectory)) {
+                try {
+                    if (fso.FileExists(shortcutPath)) fso.DeleteFile(shortcutPath, true);
+                } catch (error) {
+                    var duplicateReason = error.description || error.message || String(error);
+                    alert("公共桌面快捷方式已经可用，但无法删除个人桌面的重复快捷方式：\n" + shortcutPath + "\n原因：" + duplicateReason);
+                }
+                return;
+            }
+            if (shortcutMatches(shortcutPath, targetPath, toolDirectory)) return;
+
+            try {
+                if (!fso.FolderExists(desktopPath)) throw new Error("桌面目录不存在：" + desktopPath);
+                var shortcut = cmd.CreateShortcut(shortcutPath);
+                shortcut.TargetPath = targetPath;
+                shortcut.Arguments = "";
+                shortcut.IconLocation = cmd.ExpandEnvironmentStrings("%SystemRoot%\\System32\\WSCollect.exe");
+                shortcut.WorkingDirectory = toolDirectory;
+                shortcut.Description = "Windows工具箱";
+                shortcut.Save();
+                if (!shortcutMatches(shortcutPath, targetPath, toolDirectory)) throw new Error("保存后校验失败");
+            } catch (error) {
+                var reason = error.description || error.message || String(error);
+                alert("创建桌面快捷方式失败。\n目标位置：" + shortcutPath + "\n原因：" + reason + "\n建议以普通方式启动一次；如果仍失败，请检查桌面目录权限。");
+            }
+        }
+
+        ensureDesktopShortcut();
 
         //检测是否安装7z
         var z7 = fso.FileExists("C:/Program Files/7-Zip/7z.exe");
@@ -1125,9 +1165,35 @@ Maximize    最大化
         }
 
 
-        function commandRunAsAdmin(command) {
-            var response = cmd.run("cmd.exe /c start " + command, 1, true);
-            return response;
+        function commandElevated(command) {
+            var toolName = String(command || "").toLowerCase();
+            var isSnapIn = toolName === "secpol.msc" || toolName === "wf.msc" || toolName === "gpedit.msc" ||
+                toolName === "compmgmt.msc" || toolName === "certlm.msc" || toolName === "services.msc";
+            var isExecutable = toolName === "regedit.exe" || toolName === "netplwiz.exe";
+            if (!isSnapIn && !isExecutable) {
+                alert("不允许以管理员权限启动未登记的系统工具：" + command);
+                return 2;
+            }
+
+            var windowsDirectory = cmd.ExpandEnvironmentStrings("%SystemRoot%");
+            var systemDirectory = fso.BuildPath(windowsDirectory, "System32");
+            var toolPath = toolName === "regedit.exe" ? fso.BuildPath(windowsDirectory, toolName) : fso.BuildPath(systemDirectory, toolName);
+            var executablePath = isSnapIn ? fso.BuildPath(systemDirectory, "mmc.exe") : toolPath;
+            var arguments = isSnapIn ? String.fromCharCode(34) + toolPath + String.fromCharCode(34) : "";
+            if (!fso.FileExists(executablePath) || !fso.FileExists(toolPath)) {
+                alert("找不到系统管理工具：" + toolPath + "\n当前 Windows 版本可能不包含该管理工具。");
+                return 2;
+            }
+
+            try {
+                var shellApplication = new ActiveXObject("Shell.Application");
+                shellApplication.ShellExecute(executablePath, arguments, systemDirectory, "runas", 1);
+                return 0;
+            } catch (error) {
+                var reason = error.description || error.message || String(error);
+                alert("未能以管理员权限打开系统管理工具。\n工具：" + toolPath + "\n原因：" + reason + "\n请确认 UAC 提示并使用管理员账户授权。");
+                return 1;
+            }
         }
 
         function command(command) {

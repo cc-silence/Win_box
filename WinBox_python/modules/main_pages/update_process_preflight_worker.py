@@ -22,10 +22,19 @@ class UpdateProcessPreflightWorker(QObject):
     finished = Signal(str, bool, object)
     scan_finished = Signal(str, object)
 
-    def __init__(self, software_id, config, pids=None):
+    def __init__(self, software_id, config, pids=None, package_path=None):
+        """保存本轮预检参数，不修改页面持有的软件配置。
+
+        参数：software_id 是更新行标识；config 是标准化运行配置；pids 为 None
+        表示只扫描，否则关闭并重检；package_path 仅供 ZIP 清单精确锁扫描使用。
+        返回值：无。副作用：只复制内存配置，不执行进程或文件操作。
+        """
+
         super().__init__()
         self._software_id = str(software_id or "")
         self._config = dict(config)
+        if package_path:
+            self._config["_preflight_package_path"] = str(package_path)
         self._pids = None if pids is None else list(pids)
 
     @Slot()

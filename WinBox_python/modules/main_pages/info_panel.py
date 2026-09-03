@@ -6,7 +6,7 @@
 主要作用：消除下载页和更新页之间信息面板的重复布局和样式代码。
 """
 
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
@@ -39,13 +39,15 @@ class InfoPanel(QFrame):
     def __init__(self, parent=None, placeholder_text="", default_text="",
                  zoom_out_tooltip="缩小文字", zoom_in_tooltip="放大文字",
                  light_theme=False, scale_manager=None,
-                 initial_font_delta=0, save_font_delta_callback=None):
+                 initial_font_delta=0, save_font_delta_callback=None,
+                 floating_zoom_controls=False):
         super().__init__(parent)
         self.setObjectName("downloadInfoPanel")
         self._light_theme = light_theme
         self._scale_manager = scale_manager
         self._save_font_delta_callback = save_font_delta_callback
         self._info_font_delta = initial_font_delta
+        self._floating_zoom_controls = bool(floating_zoom_controls)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -57,33 +59,67 @@ class InfoPanel(QFrame):
         self.info_box.setAttribute(Qt.WA_StyledBackground, True)
         self.info_box.setReadOnly(True)
         self.info_box.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self.info_box))
-        self.info_box.setHorizontalScrollBar(AutoHideScrollBar(Qt.Horizontal, self.info_box))
+        # 抓包信息按窗口宽度自动换行，横向滚动条没有实际用途，因此不创建也不预留槽位。
+        # 下载和更新页继续使用原有横向自动隐藏滚动条，避免改变既有日志布局。
+        if self._floating_zoom_controls:
+            self.info_box.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+            self.info_box.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        else:
+            self.info_box.setHorizontalScrollBar(AutoHideScrollBar(Qt.Horizontal, self.info_box))
+        self.info_box.setProperty("floatingZoomControls", self._floating_zoom_controls)
         self.info_box.setPlaceholderText(placeholder_text)
         self.info_box.setPlainText(default_text)
         layout.addWidget(self.info_box, 1)
 
-        # 底部文字缩放行：左撑开 + 标签 + 缩小按钮 + 放大按钮
-        zoom_row = QHBoxLayout()
-        zoom_row.setContentsMargins(8, 4, 8, 6)
-        zoom_row.setSpacing(4)
-
-        zoom_label = QLabel("文字缩放", self)
-        zoom_label.setObjectName("downloadInfoZoomLabel")
+        # 抓包页可使用悬浮小面板，避免底部整行工具栏压缩信息文本；下载和更新页
+        # 默认继续使用原来的底部工具行，保持既有界面不变。
+        # 悬浮控件直接挂在信息框本体，而不是 viewport。QPlainTextEdit 的 viewport 会因
+        # 8px 文本内边距向内收缩，挂在 viewport 上会在控件下方留下明显空隙。
+        zoom_parent = self.info_box if self._floating_zoom_controls else self
+        self.zoom_label = QLabel("文字缩放", zoom_parent)
+        self.zoom_label.setObjectName("downloadInfoZoomLabel")
 
         self.zoom_out_btn = _create_zoom_button(
-            self, ":/icons/images/icons/cil-zoom-out.png", zoom_out_tooltip,
+            zoom_parent, ":/icons/images/icons/cil-zoom-out.png", zoom_out_tooltip,
             self._light_theme,
         )
         self.zoom_in_btn = _create_zoom_button(
-            self, ":/icons/images/icons/cil-zoom-in.png", zoom_in_tooltip,
+            zoom_parent, ":/icons/images/icons/cil-zoom-in.png", zoom_in_tooltip,
             self._light_theme,
         )
 
-        zoom_row.addStretch(1)
-        zoom_row.addWidget(zoom_label)
-        zoom_row.addWidget(self.zoom_out_btn)
-        zoom_row.addWidget(self.zoom_in_btn)
-        layout.addLayout(zoom_row)
+        if self._floating_zoom_controls:
+            self.zoom_overlay = QFrame(self.info_box)
+            self.zoom_overlay.setObjectName("downloadInfoZoomOverlay")
+            self.zoom_overlay.setAttribute(Qt.WA_StyledBackground, True)
+            self.zoom_label.setParent(self.zoom_overlay)
+            self.zoom_out_btn.setParent(self.zoom_overlay)
+            self.zoom_in_btn.setParent(self.zoom_overlay)
+            zoom_row = QHBoxLayout(self.zoom_overlay)
+            zoom_row.setContentsMargins(3, 1, 3, 1)
+            zoom_row.setSpacing(1)
+            self.zoom_out_btn.setFixedSize(26, 26)
+            self.zoom_in_btn.setFixedSize(26, 26)
+            self.zoom_out_btn.setObjectName("downloadInfoZoomButton")
+            self.zoom_in_btn.setObjectName("downloadInfoZoomButton")
+            self.zoom_out_btn.setIconSize(QSize(15, 15))
+            self.zoom_in_btn.setIconSize(QSize(15, 15))
+            zoom_row.addWidget(self.zoom_label)
+            zoom_row.addWidget(self.zoom_out_btn)
+            zoom_row.addWidget(self.zoom_in_btn)
+            self.zoom_overlay.adjustSize()
+            self.zoom_overlay.raise_()
+            QTimer.singleShot(0, self._position_zoom_overlay)
+        else:
+            self.zoom_overlay = None
+            zoom_row = QHBoxLayout()
+            zoom_row.setContentsMargins(8, 4, 8, 6)
+            zoom_row.setSpacing(4)
+            zoom_row.addStretch(1)
+            zoom_row.addWidget(self.zoom_label)
+            zoom_row.addWidget(self.zoom_out_btn)
+            zoom_row.addWidget(self.zoom_in_btn)
+            layout.addLayout(zoom_row)
 
         self.zoom_out_btn.clicked.connect(lambda: self._change_font_size(-1))
         self.zoom_in_btn.clicked.connect(lambda: self._change_font_size(1))
@@ -156,6 +192,24 @@ class InfoPanel(QFrame):
             icon_path = btn.property("iconPath")
             if icon_path:
                 btn.setIcon(get_theme_icon(icon_path, self._light_theme))
+
+    def _position_zoom_overlay(self):
+        """将缩放小面板悬浮在信息框右下角，不占用文本布局高度。"""
+
+        if self.zoom_overlay is None:
+            return
+        self.zoom_overlay.adjustSize()
+        # 与信息框右、下内边缘直接对齐，不受文本 viewport 内边距影响。
+        x = max(0, self.info_box.width() - self.zoom_overlay.width())
+        y = max(0, self.info_box.height() - self.zoom_overlay.height())
+        self.zoom_overlay.move(x, y)
+        self.zoom_overlay.raise_()
+
+    def resizeEvent(self, event):
+        """信息面板尺寸变化后保持悬浮控件贴在右下角。"""
+
+        super().resizeEvent(event)
+        self._position_zoom_overlay()
 
 def _create_zoom_button(parent, icon_path, tooltip, light_theme):
     """创建信息面板文字缩放按钮。"""

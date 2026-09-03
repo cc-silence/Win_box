@@ -7,6 +7,8 @@
 调用限制：所有 Qt 弹窗和 continuation 必须在主线程运行；耗时的进程关闭在 QThread 中运行。
 """
 
+import time
+
 from PySide6.QtCore import QObject, QThread, Slot
 
 from modules.main_pages.update_confirmations import (
@@ -59,6 +61,7 @@ class UpdatePreflightController(QObject):
 
         update_config.pop("_process_preflight_failure", None)
         update_config.pop("_process_preflight_completed", None)
+        update_config["_timing_preflight_started_at"] = time.monotonic()
         self._start_process_plan_scan(
             row_data,
             package_path,
@@ -81,7 +84,9 @@ class UpdatePreflightController(QObject):
         software_id = str(row_data.get("id", ""))
         software_name = row_data.get("name", "")
         thread = QThread(page)
-        worker = UpdateProcessPreflightWorker(software_id, update_config)
+        worker = UpdateProcessPreflightWorker(
+            software_id, update_config, package_path=package_path
+        )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.scan_finished.connect(self._on_process_plan_scanned)
@@ -101,6 +106,7 @@ class UpdatePreflightController(QObject):
         page._preflight_threads[software_id] = thread
         page._set_rows_status(software_id, "checking_processes")
         page._append_info(f"{software_name}：正在检查更新前进程和文件占用，请稍候。")
+        update_config["_timing_process_scan_started_at"] = time.monotonic()
         thread.start()
 
     @Slot(str, object)
@@ -120,6 +126,9 @@ class UpdatePreflightController(QObject):
 
         row_data, package_path, update_config, strategy, continuation, stylesheet = context
         software_name = row_data.get("name", "")
+        scan_started = update_config.pop("_timing_process_scan_started_at", None)
+        if scan_started is not None:
+            update_config["_timing_process_scan_seconds"] = max(0.0, time.monotonic() - scan_started)
         error = str(process_plan.get("error", "") or "").strip()
         if error:
             self._pending_process_preflights.pop(software_id, None)
@@ -167,7 +176,12 @@ class UpdatePreflightController(QObject):
         software_id = str(row_data.get("id", ""))
         software_name = row_data.get("name", "")
         thread = QThread(page)
-        worker = UpdateProcessPreflightWorker(software_id, update_config, process_plan["all_pids"])
+        worker = UpdateProcessPreflightWorker(
+            software_id,
+            update_config,
+            process_plan["all_pids"],
+            package_path,
+        )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.finished.connect(self._on_process_close_finished)
@@ -187,6 +201,7 @@ class UpdatePreflightController(QObject):
         page._preflight_threads[software_id] = thread
         page._set_rows_status(software_id, "preparing")
         page._append_info(f"{software_name}：正在关闭更新前进程，请稍候。")
+        update_config["_timing_process_close_started_at"] = time.monotonic()
         thread.start()
 
     @Slot(str, bool, object)
@@ -206,6 +221,9 @@ class UpdatePreflightController(QObject):
 
         row_data, package_path, update_config, strategy, continuation, stylesheet = context
         software_name = row_data.get("name", "")
+        close_started = update_config.pop("_timing_process_close_started_at", None)
+        if close_started is not None:
+            update_config["_timing_process_close_seconds"] = max(0.0, time.monotonic() - close_started)
         if not success:
             error = str(final_plan.get("error", "") or "").strip()
             message = error or _remaining_processes_message(
@@ -258,6 +276,10 @@ class UpdatePreflightController(QObject):
             update_config["add_firewall_rules"] = False
             sync_preflight_update_config(row_data, update_config)
 
+        preflight_started = update_config.pop("_timing_preflight_started_at", None)
+        if preflight_started is not None:
+            update_config["_timing_preflight_seconds"] = max(0.0, time.monotonic() - preflight_started)
+        sync_preflight_update_config(row_data, update_config)
         continuation(row_data, update_config, strategy)
 
     def _confirm_target_dirs(self, row_data, update_config, strategy, stylesheet):

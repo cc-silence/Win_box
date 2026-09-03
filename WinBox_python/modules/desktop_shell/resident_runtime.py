@@ -61,6 +61,8 @@ class ResidentRuntime(QObject):
         # 下载和版本检测只服务完整主界面；纯快捷命令后台模式不应为它们加载对象和缓存。
         self._download_service = None
         self._version_checker = None
+        # 抓包页面可以被待机释放，但抓包会话必须继续存在，因此服务由运行时按需持有。
+        self._capture_service = None
         # 防火墙审计属于进程级后台任务，不应由会被待机释放的 MainWindow 持有。
         self._startup_firewall_controller = StartupFirewallController(self)
         self._startup_firewall_controller.activity_changed.connect(self.notify_activity_changed)
@@ -86,6 +88,14 @@ class ResidentRuntime(QObject):
             self._version_checker = VersionChecker(self.config_manager, self)
             self._version_checker.activityChanged.connect(self.notify_activity_changed)
         return self._version_checker
+    @property
+    def capture_service(self):
+        """按需创建抓包常驻服务，页面销毁或托盘隐藏不会结束抓包会话。"""
+        if self._capture_service is None:
+            from modules.capture_services.capture_service import CaptureService
+            self._capture_service = CaptureService(self)
+            self._capture_service.activityChanged.connect(self.notify_activity_changed)
+        return self._capture_service
     def start(self, background=False):
         self._background_mode = background; self.apply_settings()
         if background and not self.has_features(): QTimer.singleShot(0, QApplication.instance().quit)
@@ -169,7 +179,10 @@ class ResidentRuntime(QObject):
     def request_hide_main_window(self, window):
         if window is not self.main_window or self._exiting: return
         window.hide()
-        if not self.has_features(): self.exit_application(); return
+        # 用户可能关闭了快捷命令常驻，但抓包会话仍需在托盘后台继续。只有既没有
+        # 常驻功能、也没有抓包活动时才直接退出，不能因隐藏主窗口中断抓包。
+        capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
+        if not self.has_features() and not capture_busy: self.exit_application(); return
         self.notify_activity_finished()
     def notify_activity_finished(self):
         if not self._memory_optimization_enabled():
@@ -180,6 +193,12 @@ class ResidentRuntime(QObject):
             return
         if self.main_window.isVisible():
             self._timer.stop()
+            return
+        capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
+        if not self.has_features() and not capture_busy:
+            # 抓包是唯一临时后台活动时，任务结束后应恢复“无常驻功能则退出”的约定，
+            # 不能留下用户无法从任务状态理解的空托盘进程。
+            self.exit_application()
             return
         blockers = self.idle_blockers()
         if blockers:
@@ -237,6 +256,8 @@ class ResidentRuntime(QObject):
             blockers.append("版本检测仍在运行")
         if self._startup_firewall_controller.active:
             blockers.append("启动防火墙审计仍在运行")
+        if self._capture_service is not None and self._capture_service.is_busy:
+            blockers.append("抓包任务或环境检测仍在运行")
         if self.main_window is not None:
             detailed = getattr(self.main_window, "memory_cleanup_blockers", None)
             if callable(detailed):
@@ -275,6 +296,8 @@ class ResidentRuntime(QObject):
         for feature in self._features: feature.stop()
         if self._download_service is not None:
             self._download_service.stop()
+        if self._capture_service is not None:
+            self._capture_service.shutdown()
         self.tray_controller.close()
         if self.main_window: self.main_window.prepare_for_runtime_dispose(); self.main_window.deleteLater(); self.main_window = None
         QApplication.instance().quit()

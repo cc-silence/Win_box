@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+import time
 
 from PySide6.QtCore import QObject, Signal
 
@@ -46,6 +47,7 @@ class UpdateWorker(QObject):
         self.config_manager = config_manager
 
     def run(self):
+        worker_started_at = time.monotonic()
         update_config = None
         log_path = None
         name = ""
@@ -63,6 +65,7 @@ class UpdateWorker(QObject):
             target_dir_raw = update_config.get("target_dir", "")
             target_dir = self.config_manager.resolve_path(target_dir_raw) if target_dir_raw else None
             log_path = create_update_log(update_config, name, strategy, package_path)
+            self._write_preflight_timings(update_config)
             if strategy == "custom_script" or update_config.get("run_post_script"):
                 ensure_update_workspace(update_config, name)
             success, message = StrategyExecutor.execute(
@@ -101,6 +104,8 @@ class UpdateWorker(QObject):
                     write_update_log(update_config, f"删除下载包失败：{exc}")
                     message += f"；删除下载包失败：{exc}"
 
+            elapsed = time.monotonic() - worker_started_at
+            write_update_log(update_config, f"安装 worker 总耗时：{elapsed:.3f} 秒")
             write_update_log(update_config, f"最终结果：{'成功' if success else '失败'}；{message}")
             if success:
                 cleanup_update_workspace(update_config)
@@ -110,10 +115,30 @@ class UpdateWorker(QObject):
         except Exception as exc:
             message = f"更新异常：{exc}"
             if update_config is not None:
+                elapsed = time.monotonic() - worker_started_at
+                write_update_log(update_config, f"安装 worker 总耗时：{elapsed:.3f} 秒")
                 write_update_log(update_config, f"最终结果：失败；{message}")
             if log_path:
                 message += f"；更新日志：{log_path}"
             self.finished.emit(self.row_data.get("id", ""), False, message, str(log_path or ""), [])
+
+    @staticmethod
+    def _write_preflight_timings(update_config):
+        """把主线程预检阶段暂存的耗时写入本次更新日志。
+
+        参数 update_config 是本次运行配置。返回值：无。副作用：仅追加更新日志；
+        私有耗时字段只存在内存，不会写回 software_items.json。
+        """
+
+        timing_fields = (
+            ("进程与文件占用扫描", "_timing_process_scan_seconds"),
+            ("关闭进程并最终重检", "_timing_process_close_seconds"),
+            ("全部安装预检（含用户确认）", "_timing_preflight_seconds"),
+        )
+        for label, key in timing_fields:
+            value = update_config.get(key)
+            if isinstance(value, (int, float)):
+                write_update_log(update_config, f"阶段耗时：{label}={value:.3f} 秒")
 
     @staticmethod
     def _is_vmware_update(update_config):

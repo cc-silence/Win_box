@@ -19,6 +19,7 @@ from modules.interaction_guards import install_interaction_guards
 
 
 SMOKE_TEST_ARG = "--smoke-test"
+SMOKE_TEST_CAPTURE_ARG = "--smoke-test-capture"
 SMOKE_TEST_SETTINGS_ARG = "--smoke-test-settings"
 
 
@@ -113,7 +114,11 @@ def _run_smoke_test(app, main_window_factory, argv):
     smoke_window = main_window_factory(None)
     if SMOKE_TEST_SETTINGS_ARG in argv:
         smoke_window.setupSettingsPage()
+    if SMOKE_TEST_CAPTURE_ARG in argv:
+        smoke_window.setupPacketCapturePage()
     app.processEvents()
     valid = smoke_window.ui is not None and not smoke_window.windowIcon().isNull()
+    if SMOKE_TEST_CAPTURE_ARG in argv:
+        valid = valid and smoke_window.packet_capture_page is not None
     smoke_window.close()
     return 0 if valid else 1

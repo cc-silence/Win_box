@@ -1,0 +1,196 @@
+"""OpenWrt 抓包页面和后端共享的不可变数据模型。"""
+
+from dataclasses import dataclass, field, replace
+from enum import Enum
+from typing import Tuple
+
+
+class CaptureTaskType(str, Enum):
+    """OpenWrt 后端支持的互斥任务类型。"""
+
+    NONE = "none"
+    CONNECT = "connect"
+    DEVICE_PROBE = "device_probe"
+    DEPENDENCY_CHECK = "dependency_check"
+    DEPENDENCY_INSTALL = "dependency_install"
+    WIFI_SCAN = "wifi_scan"
+    PMKID_GLOBAL = "pmkid_global"
+    PMKID_FILTER = "pmkid_filter"
+    HANDSHAKE = "handshake"
+    WPS = "wps"
+    PASSWORD_VERIFY = "password_verify"
+    RECOVERY = "recovery"
+
+
+class OpenWrtConnectionState(str, Enum):
+    """SSH 会话状态。"""
+
+    DISCONNECTED = "disconnected"
+    CONNECTING = "connecting"
+    FINGERPRINT_REQUIRED = "fingerprint_required"
+    CONNECTED = "connected"
+    DISCONNECTING = "disconnecting"
+    FAILED = "failed"
+
+
+class DependencyState(str, Enum):
+    """单项路由器依赖状态。"""
+
+    UNKNOWN = "unknown"
+    CHECKING = "checking"
+    READY = "ready"
+    MISSING = "missing"
+    UNSUPPORTED = "unsupported"
+    DISABLED = "disabled"
+
+
+class AccessPointCaptureState(str, Enum):
+    """AP 在当前会话中的抓获状态。"""
+
+    PENDING = "pending"
+    PARTIAL = "partial"
+    CAPTURED = "captured"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class ClientInfo:
+    """扫描到的单个 Wi-Fi 客户端摘要。"""
+
+    mac: str
+    power: int | None = None
+
+
+@dataclass(frozen=True)
+class AccessPointInfo:
+    """页面共享的单个 AP 数据，不包含密码或原始数据包正文。"""
+
+    bssid: str
+    ssid: str = ""
+    power: int | None = None
+    clients: Tuple[ClientInfo, ...] = field(default_factory=tuple)
+    wps_supported: bool = False
+    wps_locked: bool = False
+    channel: int = 0
+    band: str = "2.4G"
+    encryption: str = ""
+    selected: bool = False
+    capture_state: AccessPointCaptureState = AccessPointCaptureState.PENDING
+
+    def with_selected(self, selected):
+        """返回仅改变选择状态的新对象，避免页面直接修改后端模型。"""
+
+        return replace(self, selected=bool(selected))
+
+
+@dataclass(frozen=True)
+class OpenWrtRadioInfo:
+    """OpenWrt 单个 radio 的能力摘要。"""
+
+    name: str
+    interface: str = ""
+    driver: str = ""
+    bands: Tuple[str, ...] = field(default_factory=tuple)
+    monitor_supported: bool | None = None
+
+
+@dataclass(frozen=True)
+class OpenWrtDeviceInfo:
+    """登录后探测到的路由器信息。"""
+
+    hostname: str = ""
+    version: str = ""
+    revision: str = ""
+    target: str = ""
+    architecture: str = ""
+    package_architecture: str = ""
+    package_manager: str = ""
+    kernel_version: str = ""
+    memory_mb: int | None = None
+    free_memory_mb: int | None = None
+    free_storage_mb: int | None = None
+    sftp_available: bool | None = None
+    radios: Tuple[OpenWrtRadioInfo, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class DependencyInfo:
+    """一个功能或外部命令的可用状态。"""
+
+    key: str
+    display_name: str
+    state: DependencyState = DependencyState.UNKNOWN
+    missing_packages: Tuple[str, ...] = field(default_factory=tuple)
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class CaptureProgress:
+    """当前任务的通用进度模型。"""
+
+    title: str = ""
+    current: int = 0
+    total: int = 0
+    detail: str = ""
+    indeterminate: bool = False
+
+
+@dataclass(frozen=True)
+class CaptureArtifact:
+    """一次任务产生的原始包、22000、WPS 或诊断文件。"""
+
+    kind: str
+    path: str
+    bssid: str = ""
+    ssid: str = ""
+    verified: bool = False
+
+
+@dataclass(frozen=True)
+class OpenWrtConnectionResult:
+    """后台 SSH 连接和只读探测的结构化结果。
+
+    status 为 connected 或 fingerprint_required；首次指纹确认不作为普通失败，页面可在
+    主线程确认后使用同一指纹重新发起连接。
+    """
+
+    status: str
+    detail: str = ""
+    fingerprint: str = ""
+    key_type: str = ""
+    device: OpenWrtDeviceInfo = field(default_factory=OpenWrtDeviceInfo)
+    dependencies: Tuple[DependencyInfo, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class OpenWrtSessionSnapshot:
+    """页面销毁后仍由 CaptureService 保存的完整可显示状态。"""
+
+    connection_state: OpenWrtConnectionState = OpenWrtConnectionState.DISCONNECTED
+    connection_detail: str = "未连接"
+    host_fingerprint: str = ""
+    device: OpenWrtDeviceInfo = field(default_factory=OpenWrtDeviceInfo)
+    dependencies: Tuple[DependencyInfo, ...] = field(default_factory=tuple)
+    access_points: Tuple[AccessPointInfo, ...] = field(default_factory=tuple)
+    task_type: CaptureTaskType = CaptureTaskType.NONE
+    task_state: str = "idle"
+    session_id: str = ""
+    progress: CaptureProgress = field(default_factory=CaptureProgress)
+    artifacts: Tuple[CaptureArtifact, ...] = field(default_factory=tuple)
+    last_error: str = ""
+
+    @classmethod
+    def initial(cls):
+        """返回包含全部功能依赖占位项的初始快照。"""
+
+        return cls(
+            dependencies=(
+                DependencyInfo("scan", "信号扫描"),
+                DependencyInfo("handshake", "常规抓包"),
+                DependencyInfo("pmkid", "PMKID"),
+                DependencyInfo("wps", "秒 Pin"),
+                DependencyInfo("password", "猜密码"),
+                DependencyInfo("sftp", "SFTP 同步"),
+                DependencyInfo("converter", "结果转换"),
+            )
+        )

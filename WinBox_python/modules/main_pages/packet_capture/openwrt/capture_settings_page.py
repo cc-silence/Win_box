@@ -1,0 +1,248 @@
+"""OpenWrt 抓包设置页。"""
+
+from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit, QSpinBox, QVBoxLayout, QWidget
+
+from modules.main_pages.page_action_buttons import create_page_icon_button
+from modules.main_pages.packet_capture.ui_helpers import create_capture_card, create_form_row, create_path_row
+from .connection_section import ConnectionSection
+from .dependency_section import DependencySection
+from .device_status_panel import DeviceStatusPanel
+from .resource_picker import OpenWrtResourcePicker
+
+
+class CaptureSettingsPage(QWidget):
+    """按职责展示 SSH、设备、依赖、抓包和猜密码设置。
+
+    参数：service 是业务服务；settings 是标准化 OpenWrt 配置；action_callback 接收
+    普通动作名。页面只收集设置，不执行 SSH、opkg、UCI 或无线命令。
+    """
+
+    settingsChanged = Signal()
+    actionRequested = Signal(str)
+
+    def __init__(self, service, settings, info_panel=None, parent=None):
+        super().__init__(parent)
+        self.service = service
+        self.resource_picker = OpenWrtResourcePicker(self)
+        self.setObjectName("openwrtCaptureSettingsPage")
+        self.setFocusPolicy(Qt.StrongFocus)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
+        from modules.common_widgets.bounce_scroll_area import BounceScrollArea
+        self.scroll_area = BounceScrollArea(self)
+        self.scroll_area.setObjectName("captureScrollArea")
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(BounceScrollArea.NoFrame)
+        content = QWidget(self.scroll_area)
+        content.setObjectName("openwrtCaptureSettingsContent")
+        root = QVBoxLayout(content)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(8)
+        self.scroll_area.setWidget(content)
+        outer.addWidget(self.scroll_area, 3)
+        self.info_panel = info_panel
+        if self.info_panel is not None:
+            self.info_panel.setMinimumWidth(220)
+            self.info_panel.setMaximumWidth(360)
+            outer.addWidget(self.info_panel, 1)
+
+        self.connection = ConnectionSection(
+            content,
+            settings,
+            self._request,
+            password_callback=self.service.set_openwrt_password,
+            remember_callback=self._sync_saved_password,
+            identity_callback=self._reload_saved_password_for_identity,
+        )
+        # 页面可能在托盘待机释放后重建；仅从常驻服务内存恢复本次进程的密码，
+        # 不读取配置文件。登出、失败或拒绝指纹后快照会触发清空。
+        self._load_saved_password()
+        self.connection.private_key_button.clicked.connect(
+            lambda: self.resource_picker.choose_private_key(self.connection.private_key)
+        )
+        self.connection.private_key.editingFinished.connect(self.settingsChanged)
+        self.connection.auth_method.currentIndexChanged.connect(
+            lambda _index: self.settingsChanged.emit()
+        )
+        root.addWidget(self.connection.card)
+        device_card, device_layout = create_capture_card(content, "设备信息", "SSH 登录完成后显示 OpenWrt 版本、架构、无线 radio、内存、存储和 SFTP 状态。")
+        self.device_status = DeviceStatusPanel(device_card)
+        device_layout.addWidget(self.device_status)
+        root.addWidget(device_card)
+        self.dependencies = DependencySection(content, settings, self._request)
+        root.addWidget(self.dependencies.card)
+        self._build_capture_options(content, root, settings)
+        self._build_password_options(content, root, settings)
+        root.addStretch(1)
+
+        service.openwrtSnapshotChanged.connect(self._apply_snapshot)
+        self._apply_snapshot(service.openwrt_snapshot)
+
+    def _build_capture_options(self, parent, root, settings):
+        """创建抓包保存、轮询、超时和安全开关设置。"""
+
+        card, layout = create_capture_card(parent, "抓包设置", "这些设置同时供扫描、PMKID和定向握手任务使用。原始 PCAPNG 默认保留。")
+        self.output_dir = QLineEdit(card)
+        self.output_dir.setObjectName("captureLineEdit")
+        self.output_dir_button = create_page_icon_button(
+            card,
+            ":/icons/images/icons/cil-folder-open.png",
+            "选择 Windows 本地抓包结果目录。",
+        )
+        self.remote_root = QLineEdit(card)
+        self.remote_root.setObjectName("captureLineEdit")
+        self.refresh_seconds = QSpinBox(card)
+        self.refresh_seconds.setObjectName("captureSpinBox")
+        self.refresh_seconds.setRange(1, 60)
+        self.refresh_seconds.setSuffix(" 秒")
+        self.keep_raw = QCheckBox("保留原始 PCAPNG", card)
+        self.keep_raw.setObjectName("captureCheckBox")
+        self.generate_22000 = QCheckBox("生成 Hashcat 22000", card)
+        self.generate_22000.setObjectName("captureCheckBox")
+        self.auto_open = QCheckBox("任务完成后打开结果目录", card)
+        self.auto_open.setObjectName("captureCheckBox")
+        layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "界面显示 Windows 绝对路径；配置文件保存为 {USER_DOWNLOADS} 等便携路径。"))
+        layout.addLayout(create_form_row(card, "远端工作目录", self.remote_root, "OpenWrt 上的 POSIX 目录，只允许使用绝对路径。"))
+        layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "同步远端 CSV/PCAPNG 的间隔，范围 1-60 秒。"))
+        layout.addWidget(self.keep_raw)
+        layout.addWidget(self.generate_22000)
+        layout.addWidget(self.auto_open)
+        root.addWidget(card)
+        self.output_dir.setText(self._display_local_path(settings.get("output_dir", "")))
+        self.remote_root.setText(str(settings.get("remote_work_root", "/tmp/winbox-capture")))
+        self.refresh_seconds.setValue(int(settings.get("refresh_seconds", 10)))
+        self.keep_raw.setChecked(bool(settings.get("keep_raw_capture", True)))
+        self.generate_22000.setChecked(bool(settings.get("generate_22000", True)))
+        self.auto_open.setChecked(bool(settings.get("auto_open_dir", True)))
+        for control in (self.output_dir, self.remote_root):
+            control.editingFinished.connect(self.settingsChanged)
+        self.output_dir_button.clicked.connect(lambda: self.resource_picker.choose_output_dir(self.output_dir))
+        self.refresh_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
+        for control in (self.keep_raw, self.generate_22000, self.auto_open):
+            control.toggled.connect(lambda _checked: self.settingsChanged.emit())
+
+    def _build_password_options(self, parent, root, settings):
+        """创建在线密码验证的独立设置分组；这里只保存字典路径，不运行验证。"""
+
+        card, layout = create_capture_card(parent, "猜密码设置", "这是会修改路由器无线/网络配置的高风险功能。字典路径只保存位置，执行前必须再次确认并完成备份。")
+        self.password_dictionary = QLineEdit(card)
+        self.password_dictionary.setObjectName("captureLineEdit")
+        self.password_dictionary.setPlaceholderText("选择密码字典文件")
+        self.password_dictionary_button = create_page_icon_button(
+            card,
+            ":/icons/images/icons/cil-file.png",
+            "选择 Windows 本地密码字典文件。",
+        )
+        layout.addLayout(create_path_row(card, "字典路径", self.password_dictionary, self.password_dictionary_button, "每行一个候选密码；不会写入普通日志。"))
+        root.addWidget(card)
+        self.password_dictionary.setText(self._display_local_path(settings.get("password_dictionary", "")))
+        self.password_dictionary.editingFinished.connect(self.settingsChanged)
+        self.password_dictionary_button.clicked.connect(
+            lambda: self.resource_picker.choose_password_dictionary(self.password_dictionary)
+        )
+
+    def _request(self, action):
+        """把设置分组动作转发给页面主线程协调器。"""
+
+        self.actionRequested.emit(action)
+
+    def _credential_settings(self):
+        """返回 Windows 凭据键所需的非敏感连接字段。"""
+
+        return {
+            "host": self.connection.host.text().strip(),
+            "port": self.connection.port.value(),
+            "user": self.connection.user.text().strip(),
+            "remember_password": self.connection.remember_password.isChecked(),
+        }
+
+    def _load_saved_password(self):
+        """按当前地址加载 Windows 凭据；失败时保留空密码并显示原因。"""
+
+        try:
+            password = self.service.load_saved_openwrt_password(
+                self._credential_settings()
+            )
+        except OSError as exc:
+            password = ""
+            if self.info_panel is not None:
+                self.info_panel.append_info(f"读取 Windows 保存的路由器密码失败：{exc}", "error")
+        self.connection.password.setText(password)
+
+    def _sync_saved_password(self):
+        """记住密码开关或设备身份变化后更新 Windows 凭据。"""
+
+        settings = self._credential_settings()
+        try:
+            if settings["remember_password"]:
+                if not self.connection.password.text():
+                    self._load_saved_password()
+                self.service.save_openwrt_password_preference(settings)
+            else:
+                self.service.forget_saved_openwrt_password(settings)
+        except OSError as exc:
+            if self.info_panel is not None:
+                self.info_panel.append_info(f"更新 Windows 路由器密码凭据失败：{exc}", "error")
+        self.settingsChanged.emit()
+
+    def _reload_saved_password_for_identity(self):
+        """地址、端口或用户变化时只加载对应凭据，不能复制旧设备密码。"""
+
+        self.connection.password.clear()
+        self.service.set_openwrt_password("")
+        if self.connection.remember_password.isChecked():
+            self._load_saved_password()
+        self.settingsChanged.emit()
+
+    def _display_local_path(self, value):
+        """将配置中的便携本地路径解析为界面绝对路径；空值保持为空。"""
+
+        if not str(value or "").strip():
+            return ""
+        return str(self.resource_picker.settings_manager.resolve_path(value))
+
+    def collect_settings(self):
+        """返回当前页面可落盘设置，明确不包含密码。"""
+
+        result = self.connection.collect()
+        result.update({
+            "output_dir": self.output_dir.text().strip(),
+            "remote_work_root": self.remote_root.text().strip(),
+            "refresh_seconds": self.refresh_seconds.value(),
+            "keep_raw_capture": self.keep_raw.isChecked(),
+            "generate_22000": self.generate_22000.isChecked(),
+            "auto_open_dir": self.auto_open.isChecked(),
+            "password_dictionary": self.password_dictionary.text().strip(),
+            "enabled_features": self.dependencies.enabled_features(),
+        })
+        return result
+
+    def apply_snapshot(self, snapshot):
+        """刷新连接、设备和依赖显示。"""
+
+        scroll_bar = self.scroll_area.verticalScrollBar()
+        scroll_position = scroll_bar.value()
+        connected = snapshot.connection_state.value == "connected"
+        self.connection.set_connection_state(snapshot.connection_state.value)
+        if (
+            snapshot.connection_state.value in {"disconnected", "failed"}
+        ):
+            if self.connection.remember_password.isChecked():
+                self._load_saved_password()
+            else:
+                self.connection.password.clear()
+        self.dependencies.set_connected(connected)
+        self.device_status.apply_snapshot(snapshot)
+        self.dependencies.apply_snapshot(snapshot)
+        # 控件启用状态和设备信息会触发布局重算；下一轮事件循环恢复用户原滚动位置。
+        QTimer.singleShot(
+            0,
+            lambda value=scroll_position, bar=scroll_bar: bar.setValue(value),
+        )
+
+    def _apply_snapshot(self, snapshot):
+        """服务信号适配槽，保持 Qt 回调名称清晰。"""
+
+        self.apply_snapshot(snapshot)

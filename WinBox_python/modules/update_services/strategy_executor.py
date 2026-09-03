@@ -40,7 +40,7 @@ from modules.update_services.backup_manager import (
     restore_keep_paths,
 )
 from modules.update_services.update_workspace import ensure_update_workspace
-from modules.update_services.update_logging import write_update_log
+from modules.update_services.update_logging import timed_update_step, write_update_log
 from modules.update_services.strategy_dispatcher import UpdateStrategyDispatcher
 
 
@@ -420,7 +420,8 @@ class StrategyExecutor:
         # ========== PRE ==========
         if config.get("verify_signature"):
             write_update_log(config, "预处理：验证下载包数字签名")
-            ok, msg = StrategyExecutor._verify_signature(download_path, config, name)
+            with timed_update_step(config, "数字签名验证"):
+                ok, msg = StrategyExecutor._verify_signature(download_path, config, name)
             if not ok:
                 return False, msg
 
@@ -430,30 +431,34 @@ class StrategyExecutor:
             write_update_log(config, "预处理：进程已由主线程预检关闭并重检，跳过重复关闭")
         else:
             write_update_log(config, "预处理：检查并关闭配置的运行进程")
-            kill_configured_processes(config)
-            # 兼容没有经页面预检的调用方：普通权限失败时仍可提权重试。
-            kill_configured_processes_elevated(config)
+            with timed_update_step(config, "兼容调用方进程关闭"):
+                kill_configured_processes(config)
+                # 兼容没有经页面预检的调用方：普通权限失败时仍可提权重试。
+                kill_configured_processes_elevated(config)
 
         targets = StrategyExecutor._resolve_pipeline_targets(strategy, config)
 
         # 备份配置（在任何破坏性操作之前执行，确保更新失败时可恢复）
         write_update_log(config, "预处理：备份用户保留的配置路径")
-        backup_context = backup_keep_paths(config)
+        with timed_update_step(config, "配置备份"):
+            backup_context = backup_keep_paths(config)
 
         # 更新前删除：非解压类策略在此执行（下载包已验证且确认可用）
         # 解压类策略（extract_copy）在 _extract_copy 内部解压成功后执行，
         # 避免解压失败时已删除文件导致数据丢失
         if strategy != "extract_copy":
-            for target in targets:
-                ok, msg = apply_delete_paths(config, target, "pre")
-                if not ok:
-                    return False, msg
+            with timed_update_step(config, "更新前删除"):
+                for target in targets:
+                    ok, msg = apply_delete_paths(config, target, "pre")
+                    if not ok:
+                        return False, msg
 
         # ========== CORE ==========
         write_update_log(config, f"核心步骤：执行 {strategy}")
-        success, message = StrategyExecutor._run_core_strategy(
-            strategy, config, download_path, name, parent, targets
-        )
+        with timed_update_step(config, f"核心策略 {strategy}"):
+            success, message = StrategyExecutor._run_core_strategy(
+                strategy, config, download_path, name, parent, targets
+            )
         if not success:
             # 核心执行失败：恢复备份再清理，避免数据丢失
             # 注意：此 return 在 try 之前，finally 不会执行，需要手动处理备份
@@ -467,20 +472,22 @@ class StrategyExecutor:
         restored_backup = False
         post_messages = []
         try:
-            for target in targets:
-                ok, msg = apply_delete_paths(config, target, "post")
-                if not ok:
-                    return False, msg
-                if config.get("copy_extra_files"):
-                    copy_warnings = apply_extra_copy_rules(config, target)
-                    if copy_warnings:
-                        post_messages.extend(copy_warnings)
+            with timed_update_step(config, "更新后删除与额外复制"):
+                for target in targets:
+                    ok, msg = apply_delete_paths(config, target, "post")
+                    if not ok:
+                        return False, msg
+                    if config.get("copy_extra_files"):
+                        copy_warnings = apply_extra_copy_rules(config, target)
+                        if copy_warnings:
+                            post_messages.extend(copy_warnings)
 
-            post_messages.extend(apply_rename_rules(config))
+            with timed_update_step(config, "重命名与快捷方式"):
+                post_messages.extend(apply_rename_rules(config))
+                create_desktop_shortcut(config)
 
-            create_desktop_shortcut(config)
-
-            firewall_success, firewall_messages = apply_firewall_rules(config, targets, software_id)
+            with timed_update_step(config, "LocalGPO 防火墙"):
+                firewall_success, firewall_messages = apply_firewall_rules(config, targets, software_id)
             post_messages.extend(firewall_messages)
             if not firewall_success:
                 detail = "；".join(firewall_messages) or "防火墙规则创建失败"
@@ -488,7 +495,8 @@ class StrategyExecutor:
                 return False, f"{message}；程序文件已更新，但防火墙规则未完成：{detail}"
 
             if backup_context:
-                ok, msg = restore_keep_paths(backup_context)
+                with timed_update_step(config, "配置恢复"):
+                    ok, msg = restore_keep_paths(backup_context)
                 restored_backup = True
                 if not ok:
                     return False, msg
@@ -600,14 +608,17 @@ class StrategyExecutor:
         workspace = ensure_update_workspace(config, name)
         temp_dir = workspace / f"__extract_{safe_base}__"
         try:
-            if not extract_archive(download_path, temp_dir):
+            with timed_update_step(config, "压缩包临时解压"):
+                extracted = extract_archive(download_path, temp_dir)
+            if not extracted:
                 suffix = download_path.suffix.lower()
                 if suffix not in (".zip", ".tar", ".gz", ".tgz") and not resolve_7zip_executable():
                     return False, required_7zip_message(name)
                 return False, f"{name} 解压失败"
 
             # 解压后检查所有文件是否可读（杀毒软件可能在解压后拦截隔离 exe/dll）
-            ok, msg = verify_extracted_files_readable(temp_dir)
+            with timed_update_step(config, "解压文件可读性检查"):
+                ok, msg = verify_extracted_files_readable(temp_dir)
             if not ok:
                 rmtree(temp_dir, ignore_errors=True)
                 return False, msg
@@ -617,10 +628,11 @@ class StrategyExecutor:
             target_existed_before = {}
             for target in targets:
                 target_existed_before[str(target)] = target.exists()
-            for target in targets:
-                ok, msg = apply_delete_paths(config, target, "pre")
-                if not ok:
-                    return False, msg
+            with timed_update_step(config, "解压策略更新前删除"):
+                for target in targets:
+                    ok, msg = apply_delete_paths(config, target, "pre")
+                    if not ok:
+                        return False, msg
 
             success_count = 0
             errors = []
@@ -654,7 +666,8 @@ class StrategyExecutor:
                     rmtree(target)
                 target.mkdir(parents=True, exist_ok=True)
                 try:
-                    copy_extracted_contents(temp_dir, target, config.get("extract_mode"))
+                    with timed_update_step(config, f"复制到目标 {target}"):
+                        copy_extracted_contents(temp_dir, target, config.get("extract_mode"))
                     success_count += 1
                 except PermissionError as exc:
                     errors.append(_permission_failure_message(target, exc))

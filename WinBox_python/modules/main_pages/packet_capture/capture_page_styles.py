@@ -1,0 +1,97 @@
+"""抓包页面主题和缩放样式管理器。"""
+
+from pathlib import Path
+
+from modules.config_manager import BASE_DIR, THEMES_DIR
+from modules.dialog_theme import replace_light_theme_qss_icons
+from modules.icon_utils import generate_dark_icon_file
+from modules.main_pages.base_page_styles import (
+    dark_base_page_stylesheet,
+    font_family,
+    font_points,
+    inject_font_points,
+    light_base_page_stylesheet,
+)
+
+
+_DARK_FALLBACK = """
+QFrame#packetCapturePage { background-color: #14171a; background-image: none; }
+QFrame#captureCard { background: #1d2126; border: 1px solid #303741; border-radius: 7px; }
+QLabel#captureGroupTitle { color: #f4f6f8; font: __HEADER_PT__pt \"__FONT_FAMILY__\"; }
+QLabel#captureDescription, QLabel#captureFormLabel { color: #aeb8c6; }
+"""
+_LIGHT_FALLBACK = """
+QFrame#packetCapturePage { background-color: #f3f6fb; background-image: none; }
+QFrame#captureCard { background: #ffffff; border: 1px solid #cbd5e3; border-radius: 7px; }
+QLabel#captureGroupTitle { color: #172033; font: __HEADER_PT__pt \"__FONT_FAMILY__\"; }
+QLabel#captureDescription, QLabel#captureFormLabel { color: #52627a; }
+"""
+
+
+class CapturePageStyleManager:
+    """只负责 PacketCapturePage 的两套 QSS、标签页样式和缩放尺寸。"""
+
+    _template_cache = {}
+
+    def __init__(self, page):
+        self.page = page
+
+    def set_light_theme(self, enabled):
+        """切换亮暗主题并刷新页面样式、信息面板和扫光按钮。"""
+
+        page = self.page
+        page.light_theme = bool(enabled)
+        self._apply_styles()
+        for panel in (page.info_panel, page.settings_info_panel):
+            panel.set_light_theme(enabled)
+        from modules.common_widgets.sweep_button import SweepButton
+        for button in page.findChildren(SweepButton):
+            button.set_light_theme(page.light_theme)
+
+    def apply_scale(self):
+        """按全局缩放更新右侧面板和 QSS 字号。"""
+
+        self._apply_styles()
+
+    def _load_template(self, filename):
+        template = self._template_cache.get(filename)
+        if template is None:
+            try:
+                template = (THEMES_DIR / "page_partials" / filename).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                # themes 是发布后的可编辑目录。局部文件被误删或改坏时使用内置最小样式，
+                # 页面仍可打开并提示环境状态，不能让导航按钮槽直接抛异常。
+                template = _LIGHT_FALLBACK if "light" in filename else _DARK_FALLBACK
+            self._template_cache[filename] = template
+        return template
+
+    def _capture_stylesheet(self, light):
+        title_pt, header_pt, body_pt = font_points(self.page.scale_manager)
+        filename = "packet_capture_light.qss" if light else "packet_capture_dark.qss"
+        return inject_font_points(
+            self._load_template(filename),
+            title_pt,
+            header_pt,
+            body_pt,
+            self.page.scale_manager,
+        ).replace("__FONT_FAMILY__", font_family(self.page.scale_manager))
+
+    def _apply_styles(self):
+        page = self.page
+        if page.light_theme:
+            dark_arrow_path = generate_dark_icon_file(
+                ":/icons/images/icons/cil-arrow-bottom.png",
+                BASE_DIR / "images" / "icons" / "dark",
+            )
+            arrow_url = str(Path(dark_arrow_path).resolve()).replace("\\", "/")
+            base = light_base_page_stylesheet(arrow_url, page.scale_manager)
+        else:
+            base = dark_base_page_stylesheet(page.scale_manager)
+        stylesheet = base + self._capture_stylesheet(page.light_theme)
+        if page.light_theme:
+            # 抓包页数字框和设置页使用同一套浅色资源图标。亮色背景下必须先生成
+            # 深灰缓存再交给 QSS，否则白色上下箭头几乎不可见。
+            stylesheet = replace_light_theme_qss_icons(stylesheet)
+        page.setStyleSheet(stylesheet)
+        for panel in (page.info_panel, page.settings_info_panel):
+            panel.refresh_font()
