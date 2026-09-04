@@ -58,9 +58,10 @@ QTabWidget#openwrtCaptureTabs QTabBar::tab:selected { color: #344258; background
 QTabWidget#openwrtCaptureTabs QTabBar::tab:hover:!selected { color: #344258; background: #edf0f4; }
 QTableWidget#captureAccessPointTable { background: #edf2f8; alternate-background-color: #e7edf6; border: none; color: #172033; selection-background-color: #b8d4f0; selection-color: #172033; }
 QTableWidget#captureAccessPointTable::item { padding: 5px; border: none; }
+QTableWidget#captureAccessPointTable QTableCornerButton::section { background: #edf2f8; border: none; }
 QLabel#captureProgressTitle { color: #172033; font: __BODY_PT__pt "__FONT_FAMILY__"; }
-QProgressBar#captureProgressBar { min-height: 22px; background: #e2e8f2; border: 1px solid #c5cfde; border-radius: 5px; color: #172033; text-align: center; }
-QProgressBar#captureProgressBar::chunk { background: #5ba0e0; border-radius: 4px; }
+QProgressBar#captureProgressBar { min-height: 8px; max-height: 8px; background: #dce5ef; border: none; border-radius: 4px; }
+QProgressBar#captureProgressBar::chunk { background: #3f91d1; border-radius: 4px; }
 QFrame#downloadInfoZoomOverlay { background: rgba(238, 246, 255, 235); border: 1px solid #b8d9ff; border-radius: 6px; }
 QFrame#downloadInfoZoomOverlay QLabel#downloadInfoZoomLabel { background: transparent; border: none; color: #44546a; }
 QFrame#downloadInfoZoomOverlay QToolButton#downloadInfoZoomButton { background: transparent; border: none; border-radius: 4px; min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; padding: 0; margin: 0; }

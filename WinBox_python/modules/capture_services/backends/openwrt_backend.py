@@ -1,6 +1,7 @@
 """OpenWrt 远程抓包后端骨架。"""
 
 import ipaddress
+import re
 from dataclasses import replace
 
 from modules.capture_services.backends.base import CaptureBackend, CaptureBackendError
@@ -19,6 +20,7 @@ from modules.capture_services.openwrt.ssh_client import OpenWrtSshClient
 from modules.capture_services.openwrt.ssh_client import HostKeyConfirmationRequired
 from modules.capture_services.openwrt.wifi_scanner import OpenWrtWifiScanner
 from modules.capture_services.openwrt.wps_capture import OpenWrtWpsCapture
+from modules.capture_services.openwrt.workspace import CaptureWorkspaceFactory, CaptureWorkspaceManager
 
 
 class OpenWrtCaptureBackend(CaptureBackend):
@@ -39,6 +41,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
         self.device_probe = OpenWrtDeviceProbe(self.command_runner)
         self.dependency_manager = OpenWrtDependencyManager(self.command_runner)
         self.radio_session = OpenWrtRadioSession(self.command_runner)
+        self.workspace_manager = CaptureWorkspaceManager(self.ssh_client, self.command_runner)
         self.wifi_scanner = OpenWrtWifiScanner(self.command_runner, self.process_manager)
         self.pmkid_capture = OpenWrtPmkidCapture(self.command_runner, self.process_manager)
         self.handshake_capture = OpenWrtHandshakeCapture(self.command_runner, self.process_manager)
@@ -167,6 +170,204 @@ class OpenWrtCaptureBackend(CaptureBackend):
         self._running = False
         self.snapshot = OpenWrtSessionSnapshot.initial()
         return self.snapshot
+
+    def scan_wifi(self, session_id, settings, cancel_event=None, progress_callback=None):
+        """执行单次受控 Wi-Fi 扫描，并在 finally 精确恢复远端临时资源。
+
+        参数：settings 是已保存的普通扫描配置。返回 WifiScanResult。副作用：仅创建和
+        删除本任务 monitor/目录，短时运行 airodump-ng；不改 UCI、不重载无线。
+        """
+
+        if not self.ssh_client.connected:
+            raise RuntimeError("OpenWrt 尚未连接，不能开始 Wi-Fi 扫描。")
+        band = "5G" if settings.get("band") == "5G" else "2.4G"
+        local_root = settings.get("resolved_output_dir")
+        if not local_root:
+            raise RuntimeError("抓包结果目录无效，请重新选择 Windows 本地保存位置。")
+        workspace = CaptureWorkspaceFactory.create(session_id, local_root, "/tmp/winbox-capture")
+        self._running = True
+        primary_error = None
+        try:
+            radio = self._find_scan_radio(band, cancel_event)
+            self.workspace_manager.create(workspace, cancel_event)
+            record = self.radio_session.create(session_id, radio, band, cancel_event=cancel_event)
+            return self.wifi_scanner.scan(
+                workspace,
+                record.interface,
+                session_id,
+                band,
+                settings.get("scan_seconds", 24),
+                settings.get("refresh_seconds", 10),
+                self.workspace_manager,
+                cancel_event,
+                progress_callback,
+            )
+        except Exception as exc:
+            primary_error = exc
+            raise
+        finally:
+            self._finish_capture_task(workspace, primary_error)
+
+    def capture_pmkid(
+        self,
+        session_id,
+        settings,
+        selected_bssids=(),
+        cancel_event=None,
+        progress_callback=None,
+    ):
+        """执行被动 PMKID 原始包采集，并保证清理本任务临时资源。
+
+        参数：手动过滤模式由 selected_bssids 指定目标；全局模式传空集合。返回
+        PmkidCaptureResult。副作用：创建专属 monitor、运行本任务 hcxdumptool PID、同步
+        原始 PCAPNG；不启用 active beacon，不发送 deauth，不修改 UCI。
+        """
+
+        if not self.ssh_client.connected:
+            raise RuntimeError("OpenWrt 尚未连接，不能开始 PMKID 任务。")
+        band = "5G" if settings.get("band") == "5G" else "2.4G"
+        local_root = settings.get("resolved_output_dir")
+        if not local_root:
+            raise RuntimeError("结果目录无效，请重新选择 Windows 本地保存位置。")
+        workspace = CaptureWorkspaceFactory.create(session_id, local_root, "/tmp/winbox-capture")
+        self._running = True
+        primary_error = None
+        try:
+            phy = self._find_scan_radio(band, cancel_event)
+            self.workspace_manager.create(workspace, cancel_event)
+            record = self.radio_session.create(session_id, phy, band, cancel_event=cancel_event)
+            return self.pmkid_capture.capture(
+                workspace,
+                record.interface,
+                session_id,
+                settings.get("idle_timeout_seconds", 180) or 180,
+                selected_bssids,
+                self.workspace_manager,
+                cancel_event,
+                progress_callback,
+            )
+        except Exception as exc:
+            primary_error = exc
+            raise
+        finally:
+            self._finish_capture_task(workspace, primary_error)
+
+    def capture_handshake_passive(
+        self,
+        session_id,
+        settings,
+        target,
+        cancel_event=None,
+        progress_callback=None,
+    ):
+        """对一个已扫描目标执行有限时长的被动 H 任务。
+
+        返回 HandshakeCaptureResult。副作用：创建本任务 M 接口和目录、运行本任务 A 工具
+        并同步原始 CAP；不执行 D 操作、不修改 UCI，任何退出路径都尝试精确清理。
+        """
+
+        if not self.ssh_client.connected:
+            raise RuntimeError("OpenWrt 尚未连接，不能开始定向握手任务。")
+        local_root = settings.get("resolved_output_dir")
+        if not local_root:
+            raise RuntimeError("结果目录无效，请重新选择 Windows 本地保存位置。")
+        workspace = CaptureWorkspaceFactory.create(session_id, local_root, "/tmp/winbox-capture")
+        self._running = True
+        primary_error = None
+        try:
+            phy = self._find_scan_radio(target.band, cancel_event)
+            self.workspace_manager.create(workspace, cancel_event)
+            record = self.radio_session.create(
+                session_id,
+                phy,
+                target.band,
+                channel=target.channel,
+                cancel_event=cancel_event,
+            )
+            return self.handshake_capture.capture_passive(
+                workspace,
+                record.interface,
+                session_id,
+                target,
+                settings.get("idle_timeout_seconds", 180) or 180,
+                self.workspace_manager,
+                cancel_event,
+                progress_callback,
+            )
+        except Exception as exc:
+            primary_error = exc
+            raise
+        finally:
+            self._finish_capture_task(workspace, primary_error)
+
+    def _finish_capture_task(self, workspace, primary_error=None):
+        """收尾本任务资源，并在失败时同时保留主错误和清理错误。
+
+        参数：workspace 是本次唯一目录；primary_error 是任务主体异常或 None。返回值：无。
+        副作用：尝试删除本任务 M 接口和远端目录；清理失败会抛出包含资源名称的异常，M
+        接口删除失败时保留 radio_session.record，供后续恢复流程重试。
+        """
+
+        cleanup_errors = []
+        try:
+            self.radio_session.restore(cancel_event=None)
+        except Exception as exc:
+            cleanup_errors.append(f"临时无线接口：{exc}")
+        try:
+            if not self.workspace_manager.cleanup_remote(workspace, cancel_event=None):
+                cleanup_errors.append("远端工作目录：设备拒绝删除或命令执行失败")
+        except Exception as exc:
+            cleanup_errors.append(f"远端工作目录：{exc}")
+        self._running = False
+        if not cleanup_errors:
+            return
+        cleanup_detail = "；".join(cleanup_errors)
+        if primary_error is not None:
+            raise RuntimeError(
+                f"{primary_error}；清理临时资源时又发生错误：{cleanup_detail}。"
+                "建议保持设备在线并重新连接，让 WinBox 重试恢复。"
+            ) from primary_error
+        raise RuntimeError(
+            f"任务主体已结束，但清理临时资源失败：{cleanup_detail}。"
+            "建议保持设备在线并重新连接，让 WinBox 重试恢复。"
+        )
+
+    def _find_scan_radio(self, band, cancel_event):
+        """从 `iw dev` 和 `iwinfo` 选择唯一对应频段的 phy，歧义时拒绝猜测。"""
+
+        result = self.command_runner.run(
+            "find_scan_radio",
+            "iw dev 2>/dev/null",
+            timeout=12,
+            cancel_event=cancel_event,
+        )
+        if result.exit_code != 0:
+            raise RuntimeError("无法读取 OpenWrt 无线接口，不能安全创建 monitor 接口。")
+        interface_channels = {}
+        current_phy = ""
+        current_interface = ""
+        for line in result.stdout.splitlines():
+            match = re.match(r"\s*phy#(\d+)", line)
+            if match:
+                current_phy = "phy" + match.group(1)
+                current_interface = ""
+                continue
+            match = re.match(r"\s*Interface\s+(\S+)", line)
+            if match and current_phy:
+                current_interface = match.group(1)
+                continue
+            match = re.match(r"\s*channel\s+(\d+)\s+\(", line)
+            if match and current_phy and current_interface:
+                interface_channels[current_interface] = (current_phy, int(match.group(1)))
+        candidates = {
+            phy
+            for phy, channel in interface_channels.values()
+            if (band == "2.4G" and channel <= 14) or (band == "5G" and channel > 14)
+        }
+        if len(candidates) != 1:
+            name = "2.4G" if band == "2.4G" else "5G"
+            raise RuntimeError(f"未能唯一确定 {name} 对应的无线 phy；请先确认该频段已有正常接口。")
+        return candidates.pop()
 
     def is_running(self):
         """返回是否存在本后端启动的远程抓包任务。"""

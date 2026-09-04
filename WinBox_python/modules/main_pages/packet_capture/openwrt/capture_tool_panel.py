@@ -1,6 +1,6 @@
 """OpenWrt 常规抓包页右侧操作栏。"""
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QGroupBox, QLabel, QSpinBox, QVBoxLayout, QWidget
 
 from modules.main_pages.page_action_buttons import create_page_text_button
@@ -20,6 +20,9 @@ class CaptureToolPanel(QWidget):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.setObjectName("captureToolPanel")
+        # 操作按钮在任务状态切换时可能被禁用。容器本身可接收焦点但不可编辑，
+        # 用它承接焦点可避免 Qt 自动跳到下一个数字输入框。
+        self.setFocusPolicy(Qt.StrongFocus)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         # 四个操作阶段之间使用明显大于组内的留白，让用户能按从上到下的流程阅读。
@@ -96,7 +99,11 @@ class CaptureToolPanel(QWidget):
         # 只压缩窄命令栏，不影响下载、更新等其他主页面按钮。
         button.setFixedHeight(26)
         button.setProperty("captureAction", action)
-        button.clicked.connect(lambda _checked=False, key=action: self.actionRequested.emit(key))
+        button.clicked.connect(
+            lambda _checked=False, control=button: self.actionRequested.emit(
+                str(control.property("captureAction"))
+            )
+        )
         return button
 
     def _group(self, title):
@@ -152,7 +159,7 @@ class CaptureToolPanel(QWidget):
         if global_mode:
             self.band_combo.setCurrentText("2.4G")
 
-    def set_action_availability(self, connected, busy, enabled_features):
+    def set_action_availability(self, connected, busy, enabled_features, task_type=""):
         """按连接、任务和功能开关统一控制动作，不自行判断依赖细节。"""
 
         enabled = bool(connected and not busy)
@@ -164,5 +171,43 @@ class CaptureToolPanel(QWidget):
             self.advanced_wps_button: "wps",
             self.password_button: "password",
         }
+        # 扫描进行中保留同一入口作为停止按钮，避免用户只能等待超时或关闭程序。
+        # 其他高风险抓包入口仍保持禁用，确保无线环境始终只有一个任务所有者。
+        scan_running = busy and task_type == "wifi_scan"
+        pmkid_running = busy and task_type in {"pmkid_global", "pmkid_filter"}
         for button, feature in mapping.items():
-            button.setEnabled(enabled and bool(enabled_features.get(feature, False)))
+            if button in {self.scan_button, self.pmkid_button}:
+                continue
+            self._set_button_enabled(button, enabled and bool(enabled_features.get(feature, False)))
+        if scan_running:
+            self.scan_button.setText("停止扫描")
+            self.scan_button.setProperty("captureAction", "stop")
+            self._set_button_enabled(self.scan_button, bool(connected))
+        else:
+            self.scan_button.setText("开始扫描")
+            self.scan_button.setProperty("captureAction", "scan")
+            # 未连接时仍允许点击并显示明确的“先登录”提示；连接后检查 scan 依赖。
+            self._set_button_enabled(
+                self.scan_button,
+                not connected or (not busy and bool(enabled_features.get("scan", False))),
+            )
+        if pmkid_running:
+            self.pmkid_button.setText("停止 PMKID")
+            self.pmkid_button.setProperty("captureAction", "stop")
+            self._set_button_enabled(self.pmkid_button, bool(connected))
+        else:
+            self.pmkid_button.setText("开始 PMKID 抓包")
+            self.pmkid_button.setProperty("captureAction", "pmkid")
+            # 与扫描入口一致：未登录时允许点击并解释前置条件；登录后再检查依赖。
+            self._set_button_enabled(
+                self.pmkid_button,
+                not connected or (not busy and bool(enabled_features.get("pmkid", False))),
+            )
+
+    def _set_button_enabled(self, button, enabled):
+        """安全更新动作按钮状态，防止 Qt 自动将焦点跳到表单输入框。"""
+
+        enabled = bool(enabled)
+        if button.isEnabled() and not enabled and button.hasFocus():
+            self.setFocus(Qt.OtherFocusReason)
+        button.setEnabled(enabled)

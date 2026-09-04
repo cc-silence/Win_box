@@ -24,6 +24,9 @@ class CaptureTaskProgress(QWidget):
         self.title_label.hide()
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setObjectName("captureProgressBar")
+        # 扫描不报告可靠百分比，使用细状态条表达运行中，避免大进度条制造虚假的完成感。
+        self.progress_bar.setFixedHeight(8)
+        self.progress_bar.setTextVisible(False)
         self.progress_bar.setRange(0, 1)
         self.progress_bar.setValue(0)
         layout.addWidget(self.title_label)

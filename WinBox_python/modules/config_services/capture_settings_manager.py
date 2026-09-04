@@ -8,6 +8,7 @@ from modules.config_manager import CONFIG_DIR, USER_DOWNLOADS_TOKEN, make_portab
 
 
 CAPTURE_SETTINGS_FILE = CONFIG_DIR / "capture_settings.json"
+CAPTURE_OUTPUT_DIR_NAME = "winbox抓包"
 
 
 class CaptureSettingsManager:
@@ -36,9 +37,12 @@ class CaptureSettingsManager:
             "auth_method": "password",
             "private_key_path": "",
             "trusted_host_fingerprints": {},
+            "remember_host_fingerprint": False,
             "mode": "filter",
             "band": "2.4G",
             "scan_seconds": 24,
+            "skip_scan_confirmation": False,
+            "access_point_column_widths": [],
             "refresh_seconds": 10,
             "idle_timeout_seconds": 180,
             "remote_work_root": "/tmp/winbox-capture",
@@ -136,6 +140,10 @@ class CaptureSettingsManager:
         openwrt["remember_password"] = self._bool(openwrt.get("remember_password"), False)
         openwrt["auth_method"] = "private_key" if openwrt.get("auth_method") == "private_key" else "password"
         openwrt["private_key_path"] = self._portable_optional_path(openwrt.get("private_key_path"))
+        openwrt["remember_host_fingerprint"] = self._bool(
+            openwrt.get("remember_host_fingerprint"),
+            False,
+        )
         fingerprints = openwrt.get("trusted_host_fingerprints")
         openwrt["trusted_host_fingerprints"] = {
             str(key): str(value)
@@ -145,6 +153,15 @@ class CaptureSettingsManager:
         openwrt["mode"] = "global" if openwrt.get("mode") == "global" else "filter"
         openwrt["band"] = "5G" if openwrt.get("band") == "5G" else "2.4G"
         openwrt["scan_seconds"] = self._clamp_int(openwrt.get("scan_seconds"), 5, 120, 24)
+        openwrt["skip_scan_confirmation"] = self._bool(
+            openwrt.get("skip_scan_confirmation"),
+            False,
+        )
+        widths = openwrt.get("access_point_column_widths")
+        openwrt["access_point_column_widths"] = [
+            self._clamp_int(width, 40, 600, 80)
+            for width in (widths if isinstance(widths, list) else [])[:8]
+        ]
         openwrt["refresh_seconds"] = self._clamp_int(openwrt.get("refresh_seconds"), 1, 60, 10)
         openwrt["idle_timeout_seconds"] = self._clamp_int(openwrt.get("idle_timeout_seconds"), 0, 3600, 180)
         remote_root = str(openwrt.get("remote_work_root", "/tmp/winbox-capture")).strip()
@@ -196,12 +213,40 @@ class CaptureSettingsManager:
 
         return resolve_portable_path(value)
 
-    @staticmethod
-    def _portable_output_path(value):
+    @classmethod
+    def default_output_dir(cls):
+        """返回当前电脑上的默认抓包结果目录，不创建文件夹。"""
+
+        return resolve_portable_path(
+            f"{USER_DOWNLOADS_TOKEN}\\{CAPTURE_OUTPUT_DIR_NAME}"
+        )
+
+    @classmethod
+    def normalized_output_dir(cls, value):
+        """返回自动带有 `winbox抓包` 子目录的绝对路径。
+
+        参数：value 可以是用户选择的基础目录、最终目录或便携路径。
+        返回值：绝对 Path；路径末级已经是 `winbox抓包` 时不重复追加。
+        副作用：无，不创建目录。
+        """
+
         text = str(value or "").strip()
-        if text.startswith("{"):
-            return text
-        return make_portable_path(text) if text else CaptureSettingsManager.DEFAULTS["windows"]["output_dir"]
+        if not text or text == USER_DOWNLOADS_TOKEN:
+            return cls.default_output_dir()
+        resolved = resolve_portable_path(text)
+        if resolved.name.casefold() == CAPTURE_OUTPUT_DIR_NAME.casefold():
+            return resolved
+        return resolved / CAPTURE_OUTPUT_DIR_NAME
+
+    @classmethod
+    def portable_output_dir(cls, value):
+        """规范化结果目录后转成可移植配置路径。"""
+
+        return make_portable_path(cls.normalized_output_dir(value))
+
+    @classmethod
+    def _portable_output_path(cls, value):
+        return cls.portable_output_dir(value)
 
     @staticmethod
     def _portable_optional_path(value):

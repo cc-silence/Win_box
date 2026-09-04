@@ -21,11 +21,14 @@ class OpenWrtResourcePicker:
         self.settings_manager = settings_manager or CaptureSettingsManager()
 
     def choose_output_dir(self, line_edit):
-        """选择抓包结果目录并回填真实 Windows 路径。"""
+        """选择基础目录并回填自动追加 `winbox抓包` 后的绝对路径。"""
 
         start = self._start_path(line_edit, directory=True)
         selected = QFileDialog.getExistingDirectory(self.parent, "选择抓包结果目录", start)
-        return self._apply_selection(line_edit, selected)
+        if not selected:
+            return ""
+        normalized = self.settings_manager.normalized_output_dir(selected)
+        return self._apply_selection(line_edit, str(normalized))
 
     def choose_private_key(self, line_edit):
         """选择 SSH 私钥文件。"""

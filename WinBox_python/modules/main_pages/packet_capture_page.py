@@ -12,6 +12,7 @@ from modules.main_pages.packet_capture.windows_capture_tab import WindowsCapture
 from modules.main_pages.packet_capture.vertical_tab_bar import VerticalTextTabBar
 from modules.common_widgets.common_dialogs import MessageDialog
 from modules.main_pages.packet_capture.openwrt.confirmation_helpers import confirm_host_fingerprint
+from modules.common_widgets.common_dialogs import ConfirmDialog
 
 
 class PacketCapturePage(QFrame):
@@ -101,6 +102,7 @@ class PacketCapturePage(QFrame):
             initial_font_delta=font_delta,
             save_font_delta_callback=self._save_info_font_delta,
             floating_zoom_controls=True,
+            color_success_messages=True,
         )
 
     def _save_current_tab(self, index):
@@ -119,6 +121,35 @@ class PacketCapturePage(QFrame):
     def _handle_openwrt_action(self, action):
         """在主线程处理 OpenWrt 页面动作，确认和配置保存都在 worker 启动前完成。"""
 
+        if action == "fingerprint_preference_changed":
+            # 用户取消“保存此设备的主机指纹”时，必须同时移除当前设备的旧记录。
+            # 否则连接器仍会读取旧指纹，把用户主动改为临时信任误判成主机指纹变化。
+            connection = self.openwrt_tab.settings_page.connection
+            if not connection.fingerprint_check.isChecked():
+                settings = self.openwrt_tab.connection_settings()
+                try:
+                    key = self._fingerprint_key(settings.get("host", ""), settings.get("port", 22))
+                    self.settings["openwrt"].setdefault("trusted_host_fingerprints", {}).pop(key, None)
+                except (TypeError, ValueError):
+                    # 地址或端口尚未填写完整时没有可删除的稳定键，保存普通偏好即可。
+                    pass
+            self._save_openwrt_settings()
+            return
+        if action == "scan":
+            self._start_openwrt_scan()
+            return
+        if action == "pmkid":
+            self._start_openwrt_pmkid()
+            return
+        if action == "stop":
+            if self.capture_service.cancel_openwrt_task():
+                task_type = self.capture_service.openwrt_snapshot.task_type.value
+                task_name = "PMKID 任务" if task_type.startswith("pmkid_") else "Wi-Fi 扫描"
+                self.info_panel.append_info(
+                    f"正在停止{task_name}并清理路由器临时资源...",
+                    "info",
+                )
+            return
         if action != "connect":
             # 其他功能尚未接后端，按钮应保持禁用；这里保留防御性反馈，避免外部误触。
             self.info_panel.append_info(f"功能尚未接入：{action}", "warning")
@@ -129,6 +160,11 @@ class PacketCapturePage(QFrame):
                 self.info_panel.append_info("当前有任务运行，暂时不能断开路由器。", "warning")
             return
         settings = self.openwrt_tab.connection_settings()
+        # 登录瞬间直接读取当前可见密码框，不能只依赖 textChanged 曾经同步到服务内存。
+        # 页面重建、凭据回显或 Qt 信号顺序变化时，界面已有密码仍必须能正常登录。
+        password = self.openwrt_tab.settings_page.connection.password_text()
+        if settings.get("auth_method") == "password":
+            self.capture_service.set_openwrt_password(password)
         try:
             normalized = self.capture_service.validate_openwrt_settings(settings)
         except Exception as exc:
@@ -139,6 +175,26 @@ class PacketCapturePage(QFrame):
             ).exec()
             return
         settings.update(normalized)
+        if (
+            settings.get("auth_method") == "password"
+            and not password
+        ):
+            message = (
+                "当前选择密码认证，但没有填写路由器 SSH 密码。\n\n"
+                "请输入 OpenWrt 的 root 登录密码后再试；如果设备使用私钥登录，"
+                "请将认证方式切换为“私钥”并选择对应文件。"
+            )
+            self.settings_info_panel.append_info(message, "error")
+            MessageDialog("缺少路由器密码", message, self).exec()
+            return
+        if (
+            settings.get("auth_method") == "private_key"
+            and not str(settings.get("private_key_path", "")).strip()
+        ):
+            message = "当前选择私钥认证，但没有选择 SSH 私钥文件。请选择 OpenSSH/PEM 私钥后再试。"
+            self.settings_info_panel.append_info(message, "error")
+            MessageDialog("缺少 SSH 私钥", message, self).exec()
+            return
         self.settings["openwrt"].update(settings)
         if not self._save_settings_with_feedback():
             return
@@ -153,12 +209,93 @@ class PacketCapturePage(QFrame):
             ).exec()
             return
         fingerprint_key = self._fingerprint_key(normalized["host"], normalized["port"])
-        expected = self.settings["openwrt"].get("trusted_host_fingerprints", {}).get(
-            fingerprint_key,
-            "",
-        )
+        # 未勾选时只进行本次人工核对，绝不读取历史指纹；勾选时才启用长期自动校验。
+        expected = ""
+        if bool(settings.get("remember_host_fingerprint", False)):
+            expected = self.settings["openwrt"].get("trusted_host_fingerprints", {}).get(
+                fingerprint_key,
+                "",
+            )
         if not self.capture_service.connect_openwrt_async(settings, expected):
             self.info_panel.append_info("当前已有抓包或连接任务，请等待完成后重试。", "warning")
+
+    def _start_openwrt_scan(self):
+        """主线程确认无线运行态变更后启动扫描 worker。"""
+
+        settings = self.openwrt_tab.connection_settings()
+        snapshot = self.capture_service.openwrt_snapshot
+        if snapshot.connection_state.value != "connected":
+            message = "开始 Wi-Fi 扫描前，请先在“抓包设置”中登录 OpenWrt 路由器。"
+            self.info_panel.append_info(message, "warning")
+            self.settings_info_panel.append_info(message, "warning")
+            MessageDialog("请先登录路由器", message, self).exec()
+            # 用户确认提示后直接进入 SSH 设置，避免还要手动寻找登录入口。
+            self.openwrt_tab.tabs.setCurrentIndex(1)
+            self.openwrt_tab.settings_page.connection.login_button.setFocus()
+            return
+        if not bool(settings.get("skip_scan_confirmation", False)):
+            dialog = ConfirmDialog(
+                "开始 Wi-Fi 扫描",
+                "扫描会在所选频段短时创建 WinBox 专属 monitor 接口，并运行 airodump-ng。\n\n"
+                "不会修改 UCI 配置、不会重载 Wi-Fi、不会主动断开任何客户端；任务结束、失败或取消时都会删除该临时接口。\n\n"
+                "请确认你拥有此路由器和相关网络的管理或测试授权。",
+                self,
+                remember_option_text="下次不再提示",
+            )
+            if dialog.exec() != ConfirmDialog.Accepted:
+                return
+            if dialog.remember_checked:
+                settings["skip_scan_confirmation"] = True
+                self.settings["openwrt"]["skip_scan_confirmation"] = True
+                if not self._save_settings_with_feedback():
+                    return
+        try:
+            settings["resolved_output_dir"] = str(CaptureSettingsManager.normalized_output_dir(settings.get("output_dir")))
+        except Exception as exc:
+            self.info_panel.append_info(f"抓包结果目录无效：{exc}", "error")
+            return
+        if not self.capture_service.scan_openwrt_wifi_async(settings):
+            self.info_panel.append_info("当前未连接路由器或已有任务运行，不能开始扫描。", "warning")
+
+    def _start_openwrt_pmkid(self):
+        """验证连接和目标后，在主线程确认授权并启动被动 PMKID 任务。"""
+
+        snapshot = self.capture_service.openwrt_snapshot
+        if snapshot.connection_state.value != "connected":
+            message = "开始 PMKID 任务前，请先在“抓包设置”中登录 OpenWrt 路由器。"
+            self.info_panel.append_info(message, "warning")
+            MessageDialog("请先登录路由器", message, self).exec()
+            self.openwrt_tab.tabs.setCurrentIndex(1)
+            self.openwrt_tab.settings_page.connection.login_button.setFocus()
+            return
+        settings = self.openwrt_tab.connection_settings()
+        selected = tuple(point.bssid for point in snapshot.access_points if point.selected)
+        if settings.get("mode") != "global" and not selected:
+            message = "当前为手动过滤模式，请先在扫描结果表中勾选至少一个目标。"
+            self.info_panel.append_info(message, "warning")
+            MessageDialog("请选择目标", message, self).exec()
+            return
+        mode_text = "所选目标" if selected else "当前频段"
+        if ConfirmDialog(
+            "开始 PMKID 任务",
+            f"将对{mode_text}进行限定时间的被动 PMKID 数据采集。\n\n"
+            "当前实现不会启用 active beacon，不会发送 deauth，不会修改 UCI；任务结束后会保留原始 PCAPNG，"
+            "但在转换验证完成前不代表已经获得有效 PMKID。\n\n"
+            "请确认你拥有相关设备和网络的管理或测试授权。",
+            self,
+            yes_text="确认并开始",
+            no_text="取消",
+        ).exec() != ConfirmDialog.Accepted:
+            return
+        try:
+            settings["resolved_output_dir"] = str(
+                CaptureSettingsManager.normalized_output_dir(settings.get("output_dir"))
+            )
+        except Exception as exc:
+            self.info_panel.append_info(f"结果目录无效：{exc}", "error")
+            return
+        if not self.capture_service.capture_openwrt_pmkid_async(settings, selected):
+            self.info_panel.append_info("当前任务条件不满足或已有任务运行，不能开始 PMKID。", "warning")
 
     def _confirm_openwrt_fingerprint(self, result):
         """显示首次指纹确认，确认后保存并重新发起后台连接。"""
@@ -166,23 +303,26 @@ class PacketCapturePage(QFrame):
         settings = self.openwrt_tab.connection_settings()
         host = str(settings.get("host", "")).strip()
         port = int(settings.get("port", 22))
-        if not confirm_host_fingerprint(
+        accepted, _dialog_remember_fingerprint = confirm_host_fingerprint(
             self,
             host,
             port,
             result.key_type,
             result.fingerprint,
-        ):
-            self.capture_service.reject_openwrt_fingerprint()
-            return
-        fingerprints = self.settings["openwrt"].setdefault(
-            "trusted_host_fingerprints",
-            {},
         )
-        fingerprints[self._fingerprint_key(host, port)] = result.fingerprint
-        if not self._save_settings_with_feedback():
+        if not accepted:
             self.capture_service.reject_openwrt_fingerprint()
             return
+        # 设置页的复选框是唯一的长期保存开关；弹窗仅负责让用户本次核对指纹。
+        if bool(settings.get("remember_host_fingerprint", False)):
+            fingerprints = self.settings["openwrt"].setdefault(
+                "trusted_host_fingerprints",
+                {},
+            )
+            fingerprints[self._fingerprint_key(host, port)] = result.fingerprint
+            if not self._save_settings_with_feedback():
+                self.capture_service.reject_openwrt_fingerprint()
+                return
         self.capture_service.connect_openwrt_async(settings, result.fingerprint)
 
     @staticmethod

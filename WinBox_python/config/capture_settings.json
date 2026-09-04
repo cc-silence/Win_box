@@ -8,7 +8,7 @@
     "auto_open_dir": true
   },
   "openwrt": {
-    "last_tab": "settings",
+    "last_tab": "capture",
     "host": "192.168.11.1",
     "port": 22,
     "user": "root",
@@ -18,9 +18,21 @@
     "trusted_host_fingerprints": {
       "192.168.11.1:22": "SHA256:gEhAKAEAT/KSBzHxzDIYdfcESyndfck9MFaJIaUT1aQ"
     },
+    "remember_host_fingerprint": false,
     "mode": "filter",
-    "band": "2.4G",
+    "band": "5G",
     "scan_seconds": 24,
+    "skip_scan_confirmation": true,
+    "access_point_column_widths": [
+      72,
+      150,
+      180,
+      88,
+      72,
+      80,
+      66,
+      224
+    ],
     "refresh_seconds": 10,
     "idle_timeout_seconds": 180,
     "remote_work_root": "/tmp/winbox-capture",

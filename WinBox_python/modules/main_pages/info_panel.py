@@ -40,7 +40,7 @@ class InfoPanel(QFrame):
                  zoom_out_tooltip="缩小文字", zoom_in_tooltip="放大文字",
                  light_theme=False, scale_manager=None,
                  initial_font_delta=0, save_font_delta_callback=None,
-                 floating_zoom_controls=False):
+                 floating_zoom_controls=False, color_success_messages=False):
         super().__init__(parent)
         self.setObjectName("downloadInfoPanel")
         self._light_theme = light_theme
@@ -48,6 +48,7 @@ class InfoPanel(QFrame):
         self._save_font_delta_callback = save_font_delta_callback
         self._info_font_delta = initial_font_delta
         self._floating_zoom_controls = bool(floating_zoom_controls)
+        self._color_success_messages = bool(color_success_messages)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -141,18 +142,21 @@ class InfoPanel(QFrame):
             cursor.insertText("\n")
 
         fmt = QTextCharFormat()
-        if level in ("warning", "error"):
+        if level in ("success", "warning", "error"):
             if self._light_theme:
                 colors = {
+                    "success": QColor("#18864b"),
                     "warning": QColor("#b8860b"),
                     "error": QColor("#c62828"),
                 }
             else:
                 colors = {
+                    "success": QColor("#55d68a"),
                     "warning": QColor("#f0b429"),
                     "error": QColor("#ef5350"),
                 }
-            fmt.setForeground(colors[level])
+            if level != "success" or self._color_success_messages:
+                fmt.setForeground(colors[level])
         cursor.insertText(str(text), fmt)
 
         self.info_box.setTextCursor(cursor)

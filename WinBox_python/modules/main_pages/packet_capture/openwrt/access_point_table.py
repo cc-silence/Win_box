@@ -17,6 +17,7 @@ class AccessPointTable(QTableWidget):
     """
 
     selectionChangedByUser = Signal(object)
+    columnWidthsChanged = Signal(object)
     HEADERS = ("状态", "路由器 Mac", "Wi-Fi 名称", "信号强度", "客户端", "WPS", "信道", "加密")
 
     def __init__(self, parent=None):
@@ -39,8 +40,37 @@ class AccessPointTable(QTableWidget):
             self.setColumnWidth(index, width)
         self._points = ()
         self._updating = False
+        self._restoring_column_widths = False
         self.itemChanged.connect(self._on_item_changed)
         self.customContextMenuRequested.connect(self._open_context_menu)
+        header.sectionResized.connect(self._column_width_changed)
+
+    def set_column_widths(self, widths):
+        """恢复用户保存的列宽；数量不完整或非法时保留当前默认宽度。"""
+
+        if not isinstance(widths, (list, tuple)):
+            return
+        self._restoring_column_widths = True
+        try:
+            for index, width in enumerate(widths[: self.columnCount()]):
+                try:
+                    normalized = max(40, min(int(width), 600))
+                except (TypeError, ValueError):
+                    continue
+                self.setColumnWidth(index, normalized)
+        finally:
+            self._restoring_column_widths = False
+
+    def column_widths(self):
+        """返回当前各列像素宽度，供页面保存到抓包配置。"""
+
+        return [self.columnWidth(index) for index in range(self.columnCount())]
+
+    def _column_width_changed(self, _index, _old_width, _new_width):
+        """仅在用户拖动表头后通知保存，恢复配置时不触发重复写盘。"""
+
+        if not self._restoring_column_widths:
+            self.columnWidthsChanged.emit(self.column_widths())
 
     def set_access_points(self, access_points):
         """用不可变 AP 模型重建表格，并按 BSSID 保留用户选择。"""

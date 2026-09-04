@@ -19,6 +19,7 @@ class OpenWrtCapturePage(QWidget):
 
     actionRequested = Signal(str)
     advancedWpsRequested = Signal()
+    columnWidthsChanged = Signal(object)
 
     def __init__(self, service, settings, info_panel=None, parent=None):
         super().__init__(parent)
@@ -35,10 +36,14 @@ class OpenWrtCapturePage(QWidget):
         upper_panel = QWidget(left_splitter)
         upper_layout = QVBoxLayout(upper_panel)
         upper_layout.setContentsMargins(0, 0, 0, 0)
-        upper_layout.setSpacing(5)
+        # AP 表和任务状态属于同一块扫描结果区域，保持紧贴，避免表格底部出现
+        # 无意义的大块留白后才显示进度条。
+        upper_layout.setSpacing(0)
         self.access_points = AccessPointTable(upper_panel)
+        self.access_points.set_column_widths(settings.get("access_point_column_widths", []))
         self.progress = CaptureTaskProgress(upper_panel)
-        upper_layout.addWidget(self.access_points, 1)
+        self.access_points.setSizeAdjustPolicy(AccessPointTable.AdjustToContents)
+        upper_layout.addWidget(self.access_points)
         upper_layout.addWidget(self.progress)
         left_splitter.addWidget(upper_panel)
         if info_panel is not None:
@@ -54,6 +59,7 @@ class OpenWrtCapturePage(QWidget):
         self.tools.setMaximumWidth(186)
         root.addWidget(self.tools, 1)
         self.access_points.selectionChangedByUser.connect(self._selection_changed)
+        self.access_points.columnWidthsChanged.connect(self.columnWidthsChanged)
         self.tools.actionRequested.connect(self.actionRequested)
         self.tools.advancedWpsRequested.connect(self.advancedWpsRequested)
         service.openwrtSnapshotChanged.connect(self.apply_snapshot)
@@ -80,7 +86,12 @@ class OpenWrtCapturePage(QWidget):
             if item.key in enabled:
                 enabled[item.key] = item.state.value == "ready"
         connected = snapshot.connection_state.value == "connected"
-        self.tools.set_action_availability(connected, snapshot.task_state not in {"idle", "failed"}, enabled)
+        self.tools.set_action_availability(
+            connected,
+            snapshot.task_state not in {"idle", "failed"},
+            enabled,
+            snapshot.task_type.value,
+        )
 
     def show_advanced_wps(self):
         """在主线程显示高级 Pin 参数弹窗，不启动远程任务。"""
@@ -122,6 +133,7 @@ class OpenWrtPage(QWidget):
         self.tabs.setCurrentIndex(1 if settings.get("last_tab") == "settings" else 0)
         root.addWidget(self.tabs)
         self.capture_page.actionRequested.connect(self.actionRequested)
+        self.capture_page.columnWidthsChanged.connect(self._column_widths_changed)
         self.capture_page.advancedWpsRequested.connect(self.capture_page.show_advanced_wps)
         self.settings_page.actionRequested.connect(self.actionRequested)
         self.settings_page.settingsChanged.connect(self.settingsChanged)
@@ -133,10 +145,21 @@ class OpenWrtPage(QWidget):
         self.settings["last_tab"] = "settings" if index == 1 else "capture"
         self.settingsChanged.emit()
 
-    def collect_settings(self):
-        """收集抓包设置页的普通字段，排除 SSH 密码。"""
+    def _column_widths_changed(self, widths):
+        """保存用户拖动后的 AP 表列宽，页面重建后继续沿用。"""
 
-        data = self.settings_page.collect_settings()
+        self.settings["access_point_column_widths"] = list(widths)
+        self.settingsChanged.emit()
+
+    def collect_settings(self):
+        """收集抓包设置页的普通字段，保留没有独立控件的安全偏好。
+
+        返回值不含 SSH 密码。`skip_scan_confirmation` 等由确认流程写入、没有独立控件
+        的字段必须从当前配置继承，不能因一次页面保存被意外重置。
+        """
+
+        data = dict(self.settings)
+        data.update(self.settings_page.collect_settings())
         data.update(self.capture_page.tools.collect_settings())
         return data
 

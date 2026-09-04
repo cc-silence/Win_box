@@ -9,6 +9,9 @@ from modules.capture_services.models import CaptureSessionState, WindowsCaptureC
 from modules.capture_services.task_controller import CaptureTaskController
 from modules.capture_services.task_worker import CaptureTaskWorker
 from modules.capture_services.openwrt.models import (
+    AccessPointCaptureState,
+    CaptureArtifact,
+    CaptureProgress,
     CaptureTaskType,
     OpenWrtConnectionState,
 )
@@ -134,6 +137,7 @@ class CaptureService(QObject):
             task_type=normalized_type,
             task_state=state,
             session_id=session_id,
+            progress=CaptureProgress() if state in {"idle", "failed"} else self.openwrt_backend.snapshot.progress,
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
 
@@ -207,6 +211,179 @@ class CaptureService(QObject):
         )
         return True
 
+    def scan_openwrt_wifi_async(self, settings):
+        """在后台执行已获主线程确认的 OpenWrt Wi-Fi 扫描。
+
+        返回 True 表示 worker 已启动。副作用：短时修改无线运行态；后端保证清理临时
+        monitor、PID 和工作目录，页面不能直接调用后端。
+        """
+
+        if self._shutting_down or self.task_controller.busy:
+            return False
+        if self.openwrt_backend.snapshot.connection_state != OpenWrtConnectionState.CONNECTED:
+            return False
+        session_id = uuid4().hex
+        cancel_event = self.task_controller.begin(
+            CaptureTaskType.WIFI_SCAN.value, session_id, CaptureSessionState.STARTING
+        )
+        if cancel_event is None:
+            return False
+        options = dict(settings)
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            progress=CaptureProgress("正在扫描 Wi-Fi", 0, 0, "正在创建临时 monitor 接口。", True),
+            last_error="",
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self._start_openwrt_worker(
+            session_id,
+            lambda event, progress: self.openwrt_backend.scan_wifi(
+                session_id,
+                options,
+                event,
+                progress,
+            ),
+            cancel_event,
+            self._on_openwrt_scan_succeeded,
+            self._on_openwrt_scan_failed,
+            self._on_openwrt_scan_progress,
+        )
+        return True
+
+    def capture_openwrt_pmkid_async(self, settings, selected_bssids=()):
+        """在后台执行主线程已授权的被动 PMKID 原始包采集。
+
+        返回 True 表示任务已启动。手动过滤模式必须传入已选择 BSSID；本方法不创建
+        弹窗。后端只保留原始 PCAPNG，不在此阶段声明已获得有效 PMKID。
+        """
+
+        if self._shutting_down or self.task_controller.busy:
+            return False
+        if self.openwrt_backend.snapshot.connection_state != OpenWrtConnectionState.CONNECTED:
+            return False
+        mode = "global" if settings.get("mode") == "global" else "filter"
+        targets = tuple(selected_bssids) if mode == "filter" else ()
+        if mode == "filter" and not targets:
+            return False
+        task_type = (
+            CaptureTaskType.PMKID_GLOBAL
+            if mode == "global"
+            else CaptureTaskType.PMKID_FILTER
+        )
+        session_id = uuid4().hex
+        cancel_event = self.task_controller.begin(
+            task_type.value,
+            session_id,
+            CaptureSessionState.STARTING,
+        )
+        if cancel_event is None:
+            return False
+        options = dict(settings)
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            progress=CaptureProgress(
+                "正在采集 PMKID",
+                0,
+                0,
+                "正在创建临时 monitor 接口。",
+                True,
+            ),
+            last_error="",
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self._start_openwrt_worker(
+            session_id,
+            lambda event, progress: self.openwrt_backend.capture_pmkid(
+                session_id,
+                options,
+                targets,
+                event,
+                progress,
+            ),
+            cancel_event,
+            self._on_openwrt_pmkid_succeeded,
+            self._on_openwrt_pmkid_failed,
+            self._on_openwrt_pmkid_progress,
+        )
+        return True
+
+    def capture_openwrt_handshake_async(self, settings, selected_bssids=()):
+        """在后台执行主线程已授权的单目标被动 H 任务。
+
+        返回 True 表示任务已启动。目标必须来自最近一次 S 快照且恰好选择一个；本方法不
+        创建弹窗，也不接受或执行 D 操作。产物只标记为未验证的原始 CAP。
+        """
+
+        if self._shutting_down or self.task_controller.busy:
+            return False
+        if self.openwrt_backend.snapshot.connection_state != OpenWrtConnectionState.CONNECTED:
+            return False
+        selected = {str(value).upper() for value in selected_bssids}
+        targets = tuple(
+            point
+            for point in self.openwrt_backend.snapshot.access_points
+            if point.bssid.upper() in selected
+        )
+        if len(targets) != 1:
+            return False
+        target = targets[0]
+        if not target.channel:
+            return False
+        session_id = uuid4().hex
+        cancel_event = self.task_controller.begin(
+            CaptureTaskType.HANDSHAKE.value,
+            session_id,
+            CaptureSessionState.STARTING,
+        )
+        if cancel_event is None:
+            return False
+        options = dict(settings)
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            access_points=self._set_capture_state(
+                self.openwrt_backend.snapshot.access_points,
+                target.bssid,
+                AccessPointCaptureState.PARTIAL,
+            ),
+            progress=CaptureProgress(
+                "正在被动等待握手",
+                0,
+                0,
+                "正在创建目标信道的临时 monitor 接口。",
+                True,
+            ),
+            last_error="",
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self._start_openwrt_worker(
+            session_id,
+            lambda event, progress: self.openwrt_backend.capture_handshake_passive(
+                session_id,
+                options,
+                target,
+                event,
+                progress,
+            ),
+            cancel_event,
+            self._on_openwrt_handshake_succeeded,
+            lambda summary, detail, bssid=target.bssid: self._on_openwrt_handshake_failed(
+                summary,
+                detail,
+                bssid,
+            ),
+            self._on_openwrt_handshake_progress,
+        )
+        return True
+
+    def cancel_openwrt_task(self):
+        """请求当前 OpenWrt worker 正常清理并停止，不强制终止 QThread。
+
+        返回 True 表示已发出取消请求。副作用：任务状态进入 STOPPING；worker 会在 finally
+        中停止登记 PID、删除临时 monitor 和远端工作目录。
+        """
+
+        return self.task_controller.cancel()
+
     def reject_openwrt_fingerprint(self):
         """用户拒绝首次指纹时恢复未连接快照，不启动网络操作。"""
 
@@ -216,15 +393,29 @@ class CaptureService(QObject):
         self.openwrtSnapshotChanged.emit(snapshot)
         self.messageGenerated.emit("已取消连接，未信任 OpenWrt 主机指纹。", "warning")
 
-    def _start_openwrt_worker(self, session_id, operation, cancel_event, success_slot):
+    def _start_openwrt_worker(
+        self,
+        session_id,
+        operation,
+        cancel_event,
+        success_slot,
+        failure_slot=None,
+        progress_slot=None,
+    ):
         """创建服务所有的 QThread/worker，并集中连接完成与清理信号。"""
 
         thread = QThread(self)
-        worker = CaptureTaskWorker(operation, cancel_event)
+        worker = CaptureTaskWorker(
+            operation,
+            cancel_event,
+            progress_enabled=progress_slot is not None,
+        )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.succeeded.connect(success_slot)
-        worker.failed.connect(self._on_openwrt_worker_failed)
+        worker.failed.connect(failure_slot or self._on_openwrt_worker_failed)
+        if progress_slot is not None:
+            worker.progressChanged.connect(progress_slot)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(lambda key=session_id: self._cleanup_openwrt_worker(key))
@@ -271,6 +462,215 @@ class CaptureService(QObject):
         self.openwrtSnapshotChanged.emit(snapshot)
         self.messageGenerated.emit("已断开 OpenWrt 路由器。", "info")
         self.task_controller.finish()
+
+    def _on_openwrt_scan_succeeded(self, result):
+        """将后台解析出的 AP 快照和 CSV 产物发布给所有页面。"""
+
+        existing_selection = {item.bssid for item in self.openwrt_backend.snapshot.access_points if item.selected}
+        access_points = tuple(
+            point.with_selected(point.bssid in existing_selection) for point in result.access_points
+        )
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            access_points=access_points,
+            artifacts=self.openwrt_backend.snapshot.artifacts + (CaptureArtifact("scan_csv", result.csv_path),),
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        if access_points:
+            self.messageGenerated.emit(
+                f"Wi-Fi 扫描完成，发现 {len(access_points)} 个信号。",
+                "success",
+            )
+        else:
+            self.messageGenerated.emit(
+                "Wi-Fi 扫描完成，但没有发现信号。建议增加扫描时间、确认频段，或检查路由器无线网卡状态。",
+                "warning",
+            )
+        self.task_controller.finish()
+
+    def _on_openwrt_scan_progress(self, update):
+        """在 Qt 主线程发布倒计时和增量 AP 结果，不让 worker 直接修改页面。"""
+
+        snapshot = self.openwrt_backend.snapshot
+        if snapshot.task_type != CaptureTaskType.WIFI_SCAN:
+            return
+        if snapshot.task_state == CaptureSessionState.STARTING.value:
+            self.task_controller.set_state(CaptureSessionState.CAPTURING)
+            snapshot = self.openwrt_backend.snapshot
+        existing_selection = {point.bssid for point in snapshot.access_points if point.selected}
+        access_points = snapshot.access_points
+        if update.access_points:
+            access_points = tuple(
+                point.with_selected(point.bssid in existing_selection)
+                for point in update.access_points
+            )
+        remaining = max(0, int(update.total) - int(update.elapsed))
+        self.openwrt_backend.snapshot = replace(
+            snapshot,
+            access_points=access_points,
+            progress=CaptureProgress(
+                "正在扫描 Wi-Fi",
+                int(update.elapsed),
+                int(update.total),
+                f"剩余约 {remaining} 秒，已发现 {len(access_points)} 个信号。",
+                False,
+            ),
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+
+    def _on_openwrt_scan_failed(self, summary, detail):
+        """扫描失败不关闭已验证的 SSH 会话，保留失败原因便于用户重试。"""
+
+        self.openwrt_backend.snapshot = self._task_failure_snapshot(summary)
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        level = "info" if "已取消" in str(summary) else "error"
+        self.messageGenerated.emit(f"Wi-Fi 扫描未完成：{summary}", level)
+        self.task_controller.finish(failed=level == "error")
+
+    def _on_openwrt_pmkid_progress(self, update):
+        """在 Qt 主线程发布 PMKID 有限时长进度。"""
+
+        snapshot = self.openwrt_backend.snapshot
+        if snapshot.task_type not in {
+            CaptureTaskType.PMKID_GLOBAL,
+            CaptureTaskType.PMKID_FILTER,
+        }:
+            return
+        if snapshot.task_state == CaptureSessionState.STARTING.value:
+            self.task_controller.set_state(CaptureSessionState.CAPTURING)
+            snapshot = self.openwrt_backend.snapshot
+        remaining = max(0, int(update.total) - int(update.elapsed))
+        self.openwrt_backend.snapshot = replace(
+            snapshot,
+            progress=CaptureProgress(
+                "正在采集 PMKID",
+                int(update.elapsed),
+                int(update.total),
+                f"剩余约 {remaining} 秒；当前仅保存原始 PCAPNG，完成后再验证内容。",
+                False,
+            ),
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+
+    def _on_openwrt_pmkid_succeeded(self, result):
+        """保存 PMKID 原始产物快照，不把未转换文件误标为已验证。"""
+
+        artifact = CaptureArtifact("pmkid_pcapng", result.pcapng_path, verified=False)
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            artifacts=self.openwrt_backend.snapshot.artifacts + (artifact,),
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self.messageGenerated.emit(
+            f"PMKID 任务完成，原始 PCAPNG 已保留：{result.pcapng_path}。文件内容尚未转换验证。",
+            "success",
+        )
+        self.task_controller.finish()
+
+    def _on_openwrt_pmkid_failed(self, summary, detail):
+        """PMKID 失败保留 SSH 会话，并显示可重试的结构化原因。"""
+
+        self.openwrt_backend.snapshot = self._task_failure_snapshot(summary)
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        level = "info" if "已取消" in str(summary) else "error"
+        self.messageGenerated.emit(f"PMKID 任务未完成：{summary}", level)
+        self.task_controller.finish(failed=level == "error")
+
+    def _on_openwrt_handshake_progress(self, update):
+        """在 Qt 主线程发布 H 模块有限时长进度。"""
+
+        snapshot = self.openwrt_backend.snapshot
+        if snapshot.task_type != CaptureTaskType.HANDSHAKE:
+            return
+        if snapshot.task_state == CaptureSessionState.STARTING.value:
+            self.task_controller.set_state(CaptureSessionState.CAPTURING)
+            snapshot = self.openwrt_backend.snapshot
+        remaining = max(0, int(update.total) - int(update.elapsed))
+        self.openwrt_backend.snapshot = replace(
+            snapshot,
+            progress=CaptureProgress(
+                "正在被动等待握手",
+                int(update.elapsed),
+                int(update.total),
+                f"剩余约 {remaining} 秒；当前未执行主动断连，完成后仅保留原始 CAP。",
+                False,
+            ),
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+
+    def _on_openwrt_handshake_succeeded(self, result):
+        """保存 H 原始产物并标记为部分结果，不声称已经识别出有效握手。"""
+
+        artifact = CaptureArtifact(
+            "handshake_cap",
+            result.cap_path,
+            bssid=result.bssid,
+            ssid=result.ssid,
+            verified=False,
+        )
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            access_points=self._set_capture_state(
+                self.openwrt_backend.snapshot.access_points,
+                result.bssid,
+                AccessPointCaptureState.PARTIAL,
+            ),
+            artifacts=self.openwrt_backend.snapshot.artifacts + (artifact,),
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self.messageGenerated.emit(
+            f"定向任务完成，原始 CAP 已保留：{result.cap_path}。文件内容尚未验证，不能确认已获得有效握手。",
+            "success",
+        )
+        self.task_controller.finish()
+
+    def _on_openwrt_handshake_failed(self, summary, detail, target_bssid):
+        """H 任务失败时保留连接和目标选择，并显示可重试原因。"""
+
+        snapshot = self._task_failure_snapshot(summary)
+        level = "info" if "已取消" in str(summary) else "error"
+        snapshot = replace(
+            snapshot,
+            access_points=self._set_capture_state(
+                snapshot.access_points,
+                target_bssid,
+                AccessPointCaptureState.PENDING
+                if level == "info"
+                else AccessPointCaptureState.FAILED,
+            ),
+        )
+        self.openwrt_backend.snapshot = snapshot
+        self.openwrtSnapshotChanged.emit(snapshot)
+        self.messageGenerated.emit(f"定向任务未完成：{summary}", level)
+        self.task_controller.finish(failed=level == "error")
+
+    @staticmethod
+    def _set_capture_state(access_points, bssid, state):
+        """返回更新单个目标状态的新 AP 元组，不修改共享不可变模型。"""
+
+        normalized = str(bssid).upper()
+        return tuple(
+            replace(point, capture_state=state)
+            if point.bssid.upper() == normalized
+            else point
+            for point in access_points
+        )
+
+    def _task_failure_snapshot(self, summary):
+        """生成任务失败快照；底层连接失效时同步撤销页面的已连接状态。
+
+        参数：summary 是 worker 返回的用户摘要。返回更新后的不可变快照，不发信号。
+        副作用：无远程操作；只读取底层 transport 活动状态，防止文件传输超时关闭连接后
+        页面仍开放后续动作。
+        """
+
+        changes = {"last_error": str(summary)}
+        if not self.openwrt_backend.ssh_client.connected:
+            changes.update(
+                connection_state=OpenWrtConnectionState.DISCONNECTED,
+                connection_detail="与 OpenWrt 的连接已断开，请重新登录后再试。",
+            )
+        return replace(self.openwrt_backend.snapshot, **changes)
 
     def _on_openwrt_worker_failed(self, summary, detail):
         """把连接/探测异常转换为 FAILED 快照和用户可读提示。"""

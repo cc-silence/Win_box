@@ -91,8 +91,6 @@ class CaptureSettingsPage(QWidget):
             ":/icons/images/icons/cil-folder-open.png",
             "选择 Windows 本地抓包结果目录。",
         )
-        self.remote_root = QLineEdit(card)
-        self.remote_root.setObjectName("captureLineEdit")
         self.refresh_seconds = QSpinBox(card)
         self.refresh_seconds.setObjectName("captureSpinBox")
         self.refresh_seconds.setRange(1, 60)
@@ -103,21 +101,24 @@ class CaptureSettingsPage(QWidget):
         self.generate_22000.setObjectName("captureCheckBox")
         self.auto_open = QCheckBox("任务完成后打开结果目录", card)
         self.auto_open.setObjectName("captureCheckBox")
-        layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "界面显示 Windows 绝对路径；配置文件保存为 {USER_DOWNLOADS} 等便携路径。"))
-        layout.addLayout(create_form_row(card, "远端工作目录", self.remote_root, "OpenWrt 上的 POSIX 目录，只允许使用绝对路径。"))
+        layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择基础目录后会自动使用其下的 winbox抓包 文件夹；界面显示绝对路径，配置保存为便携路径。"))
         layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "同步远端 CSV/PCAPNG 的间隔，范围 1-60 秒。"))
         layout.addWidget(self.keep_raw)
         layout.addWidget(self.generate_22000)
         layout.addWidget(self.auto_open)
         root.addWidget(card)
-        self.output_dir.setText(self._display_local_path(settings.get("output_dir", "")))
-        self.remote_root.setText(str(settings.get("remote_work_root", "/tmp/winbox-capture")))
+        self.output_dir.setText(
+            str(
+                self.resource_picker.settings_manager.normalized_output_dir(
+                    settings.get("output_dir", "")
+                )
+            )
+        )
         self.refresh_seconds.setValue(int(settings.get("refresh_seconds", 10)))
         self.keep_raw.setChecked(bool(settings.get("keep_raw_capture", True)))
         self.generate_22000.setChecked(bool(settings.get("generate_22000", True)))
         self.auto_open.setChecked(bool(settings.get("auto_open_dir", True)))
-        for control in (self.output_dir, self.remote_root):
-            control.editingFinished.connect(self.settingsChanged)
+        self.output_dir.editingFinished.connect(self._normalize_output_dir)
         self.output_dir_button.clicked.connect(lambda: self.resource_picker.choose_output_dir(self.output_dir))
         self.refresh_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
         for control in (self.keep_raw, self.generate_22000, self.auto_open):
@@ -203,13 +204,21 @@ class CaptureSettingsPage(QWidget):
             return ""
         return str(self.resource_picker.settings_manager.resolve_path(value))
 
+    def _normalize_output_dir(self):
+        """规范化手工输入并回显最终绝对目录，然后请求保存配置。"""
+
+        normalized = self.resource_picker.settings_manager.normalized_output_dir(
+            self.output_dir.text()
+        )
+        self.output_dir.setText(str(normalized))
+        self.settingsChanged.emit()
+
     def collect_settings(self):
         """返回当前页面可落盘设置，明确不包含密码。"""
 
         result = self.connection.collect()
         result.update({
             "output_dir": self.output_dir.text().strip(),
-            "remote_work_root": self.remote_root.text().strip(),
             "refresh_seconds": self.refresh_seconds.value(),
             "keep_raw_capture": self.keep_raw.isChecked(),
             "generate_22000": self.generate_22000.isChecked(),

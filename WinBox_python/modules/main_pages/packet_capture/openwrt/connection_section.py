@@ -71,11 +71,13 @@ class ConnectionSection:
         )
         self.login_button = QPushButton("登录", self.card)
         self.login_button.setObjectName("captureSecondaryButton")
-        self.fingerprint_check = QCheckBox("首次连接必须确认主机指纹", self.card)
+        self.fingerprint_check = QCheckBox("保存此设备的主机指纹", self.card)
         self.fingerprint_check.setObjectName("captureCheckBox")
-        self.fingerprint_check.setChecked(True)
-        self.fingerprint_check.setEnabled(False)
-        self.fingerprint_check.setToolTip("安全规则：未知主机必须确认，已保存指纹发生变化时会阻止连接。")
+        self.fingerprint_check.setChecked(False)
+        self.fingerprint_check.setToolTip(
+            "默认不勾选。首次连接仍会显示主机指纹供你核对；勾选后，确认的指纹会保存，"
+            "下次自动校验。已保存指纹变化时会阻止连接。"
+        )
         self.layout.addLayout(create_form_row(self.card, "地址", self.host, "OpenWrt 的 IP 地址或主机名。"))
         self.layout.addLayout(create_form_row(self.card, "SSH 端口", self.port, "范围 1-65535，默认 22。"))
         self.layout.addLayout(create_form_row(self.card, "用户", self.user, "需要有无线配置和抓包工具权限的账户。"))
@@ -100,9 +102,13 @@ class ConnectionSection:
         self.layout.addWidget(self.fingerprint_check)
         self.layout.addWidget(self.login_button)
         self.login_button.clicked.connect(lambda: action_callback("connect"))
+        # 密码输入完成后按回车直接走与登录按钮相同的主线程校验和连接流程，
+        # 不在控件回调中直接建立 SSH 连接。
+        self.password.returnPressed.connect(lambda: action_callback("connect"))
         self.password_toggle.toggled.connect(self._toggle_password_visibility)
         self.auth_method.currentIndexChanged.connect(self._sync_authentication_fields)
         self.remember_password.toggled.connect(lambda _checked: self._remember_callback())
+        self.fingerprint_check.toggled.connect(lambda _checked: action_callback("fingerprint_preference_changed"))
         self.host.editingFinished.connect(self._identity_callback)
         self.port.lineEdit().editingFinished.connect(self._identity_callback)
         self.user.editingFinished.connect(self._identity_callback)
@@ -122,6 +128,9 @@ class ConnectionSection:
         self.remember_password.blockSignals(True)
         self.remember_password.setChecked(bool(settings.get("remember_password", False)))
         self.remember_password.blockSignals(False)
+        self.fingerprint_check.blockSignals(True)
+        self.fingerprint_check.setChecked(bool(settings.get("remember_host_fingerprint", False)))
+        self.fingerprint_check.blockSignals(False)
         self.private_key.setText(self._display_path(settings.get("private_key_path", "")))
         self._sync_authentication_fields()
 
@@ -135,6 +144,7 @@ class ConnectionSection:
             "auth_method": self.auth_method.currentData(),
             "remember_password": self.remember_password.isChecked(),
             "private_key_path": self.private_key.text().strip(),
+            "remember_host_fingerprint": self.fingerprint_check.isChecked(),
         }
 
     def password_text(self):
