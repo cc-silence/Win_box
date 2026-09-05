@@ -50,6 +50,8 @@
 - 自动使用当前主题图标，并保存 `iconPath` 供主题切换时重建图标。
 - 调用方只需传入父控件、Qt 资源图标路径和 tooltip，再连接 `clicked` 信号。
 - 适合工具栏中的设置、清空、打开目录等图标操作；不适合状态列中的暂停、取消按钮。
+- 主题切换时，页面须调用 `refresh_tool_button_icons(root, is_light)` 刷新其下所有
+  带 `iconPath` 的按钮；只靠构造时的主题猜测不够，切换后图标会停留在旧主题。
 
 ## Tooltip Policy
 

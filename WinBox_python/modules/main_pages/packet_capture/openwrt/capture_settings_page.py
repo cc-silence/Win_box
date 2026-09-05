@@ -101,11 +101,20 @@ class CaptureSettingsPage(QWidget):
         self.generate_22000.setObjectName("captureCheckBox")
         self.auto_open = QCheckBox("任务完成后打开结果目录", card)
         self.auto_open.setObjectName("captureCheckBox")
+        self.active_deauth = QCheckBox("允许主动断连（默认开启）", card)
+        self.active_deauth.setObjectName("captureCheckBox")
+        self.active_deauth.setToolTip(
+            "仅定向握手任务使用。开启后会对目标的已连接客户端逐个发送少量去认证帧，"
+            "迫使其短暂断线重连；客户端会短暂断网（通常几秒自动恢复）。\n"
+            "只能用于自有或已获明确授权的网络；每次开始任务前仍会再次要求确认。\n"
+            "注意：部分 mt76 驱动注入会导致本机无线中断，该类设备请保持关闭。"
+        )
         layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择基础目录后会自动使用其下的 winbox抓包 文件夹；界面显示绝对路径，配置保存为便携路径。"))
         layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "同步远端 CSV/PCAPNG 的间隔，范围 1-60 秒。"))
         layout.addWidget(self.keep_raw)
         layout.addWidget(self.generate_22000)
         layout.addWidget(self.auto_open)
+        layout.addWidget(self.active_deauth)
         root.addWidget(card)
         self.output_dir.setText(
             str(
@@ -118,10 +127,11 @@ class CaptureSettingsPage(QWidget):
         self.keep_raw.setChecked(bool(settings.get("keep_raw_capture", True)))
         self.generate_22000.setChecked(bool(settings.get("generate_22000", True)))
         self.auto_open.setChecked(bool(settings.get("auto_open_dir", True)))
+        self.active_deauth.setChecked(bool(settings.get("active_deauth", True)))
         self.output_dir.editingFinished.connect(self._normalize_output_dir)
         self.output_dir_button.clicked.connect(lambda: self.resource_picker.choose_output_dir(self.output_dir))
         self.refresh_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
-        for control in (self.keep_raw, self.generate_22000, self.auto_open):
+        for control in (self.keep_raw, self.generate_22000, self.auto_open, self.active_deauth):
             control.toggled.connect(lambda _checked: self.settingsChanged.emit())
 
     def _build_password_options(self, parent, root, settings):
@@ -223,6 +233,7 @@ class CaptureSettingsPage(QWidget):
             "keep_raw_capture": self.keep_raw.isChecked(),
             "generate_22000": self.generate_22000.isChecked(),
             "auto_open_dir": self.auto_open.isChecked(),
+            "active_deauth": self.active_deauth.isChecked(),
             "password_dictionary": self.password_dictionary.text().strip(),
             "enabled_features": self.dependencies.enabled_features(),
         })

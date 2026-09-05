@@ -37,7 +37,7 @@ class CapturePageStyleManager:
         self.page = page
 
     def set_light_theme(self, enabled):
-        """切换亮暗主题并刷新页面样式、信息面板和扫光按钮。"""
+        """切换亮暗主题并刷新页面样式、信息面板、扫光按钮和图标按钮。"""
 
         page = self.page
         page.light_theme = bool(enabled)
@@ -47,6 +47,10 @@ class CapturePageStyleManager:
         from modules.common_widgets.sweep_button import SweepButton
         for button in page.findChildren(SweepButton):
             button.set_light_theme(page.light_theme)
+        # 图标按钮（密码显示、私钥、目录选择等）走 setIcon，必须在这里显式刷新，
+        # 否则亮色主题下继续显示白色图标。
+        from modules.common_widgets.icon_button import refresh_tool_button_icons
+        refresh_tool_button_icons(page, page.light_theme)
 
     def apply_scale(self):
         """按全局缩放更新右侧面板和 QSS 字号。"""

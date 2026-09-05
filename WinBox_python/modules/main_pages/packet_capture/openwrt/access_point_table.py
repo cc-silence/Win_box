@@ -1,7 +1,9 @@
 """OpenWrt 扫描结果和目标选择表格。"""
 
+from contextlib import contextmanager
+
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
 
 from modules.capture_services.openwrt.models import AccessPointCaptureState
@@ -36,6 +38,8 @@ class AccessPointTable(QTableWidget):
         header = self.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
         header.setStretchLastSection(True)
+        # 左侧行号栏只放序号：按当前字体算出三位数宽度，避免写死像素在高 DPI 下被夹。
+        self.verticalHeader().setFixedWidth(self.fontMetrics().horizontalAdvance("999") + 12)
         for index, width in enumerate((72, 150, 180, 88, 72, 80, 66, 100)):
             self.setColumnWidth(index, width)
         self._points = ()
@@ -73,32 +77,142 @@ class AccessPointTable(QTableWidget):
             self.columnWidthsChanged.emit(self.column_widths())
 
     def set_access_points(self, access_points):
-        """用不可变 AP 模型重建表格，并按 BSSID 保留用户选择。"""
+        """用不可变 AP 模型刷新表格，并按 BSSID 保留用户选择。
+
+        同一批目标只就地更新单元格，行不动、滚动条不跳；只有目标集合变化
+        （新扫描）才重建行。只有重建会按当前排序指示器重排。
+        """
+
+        points = tuple(access_points)
+        old_ids = []
+        for row in range(self.rowCount()):
+            item = self.item(row, 0)
+            old_ids.append(str(item.data(Qt.UserRole)) if item is not None else "")
+        if old_ids and sorted(old_ids) == sorted(point.bssid for point in points):
+            self._update_rows_in_place(points)
+        else:
+            self._rebuild_rows(points)
+
+    @contextmanager
+    def _stable_update(self, restore_indicator):
+        """批量改值期间冻结排序，避免逐行重排打乱循环索引。
+
+        原理：关排序→清指示器→改值→重开。任务刷新传 False（冻结到底，
+        用户再点表头才重排）；用户批量勾选传 True（最后非阻塞恢复指示器，
+        做一次正确的最终排序）。注意：阻塞信号恢复指示器会激活后续改值重排，
+        绝不能用于冻结路径。
+        """
+
+        header = self.horizontalHeader()
+        saved_section = header.sortIndicatorSection()
+        saved_order = header.sortIndicatorOrder()
+        was_sorting = self.isSortingEnabled()
+        prev_updating = self._updating
+        self._updating = True
+        try:
+            self.setSortingEnabled(False)
+            header.setSortIndicator(-1, saved_order)
+            yield
+        finally:
+            self.setSortingEnabled(was_sorting)
+            if restore_indicator and saved_section >= 0:
+                header.setSortIndicator(saved_section, saved_order)
+            self._updating = prev_updating
+
+    def _update_rows_in_place(self, points):
+        """同批目标的单元格刷新，不增删行、不触动排序，用户指示器也不恢复。
+
+        任务刷新只求冻结，指示器由用户下次点表头重建。
+        """
+
+        rows_by_bssid = {}
+        for row in range(self.rowCount()):
+            item = self.item(row, 0)
+            if item is not None:
+                rows_by_bssid[str(item.data(Qt.UserRole))] = row
+        with self._stable_update(False):
+            self._points = tuple(points)
+            for point in points:
+                row = rows_by_bssid.get(point.bssid)
+                if row is None:
+                    continue
+                status_item = self.item(row, 0)
+                status_item.setText(self._status_text(point.capture_state))
+                status_item.setToolTip(self._status_tooltip(point.capture_state))
+                if status_item.checkState() != (Qt.Checked if point.selected else Qt.Unchecked):
+                    status_item.setCheckState(Qt.Checked if point.selected else Qt.Unchecked)
+                self.item(row, 2).setText(point.ssid or "<隐藏网络>")
+                self.item(row, 3).setText("未知" if point.power is None else str(point.power))
+                self._refresh_client_cell(row, point)
+                self.item(row, 5).setText(self._wps_text(point))
+                self.item(row, 6).setText(str(point.channel or ""))
+                self.item(row, 7).setText(point.encryption)
+
+    def _refresh_client_cell(self, row, point):
+        """刷新客户端数及三列高亮；无客户端时恢复默认前景。"""
+
+        client_item = self.item(row, 4)
+        client_item.setText(str(len(point.clients)))
+        self._apply_row_highlight(
+            (self.item(row, 1), self.item(row, 2), client_item), point
+        )
+
+    def _apply_row_highlight(self, items, point):
+        """有客户端时把关键列置绿并附数量说明，否则恢复默认。
+
+        QSS 写不出按行条件，只能在代码里按当前主题设前景色。
+        """
+
+        if point.clients:
+            color = QColor("#7ee2a8" if not detect_light_theme(self) else "#0f7a3d")
+            for item in items:
+                if item is not None:
+                    item.setForeground(color)
+            client_item = items[-1]
+            if client_item is not None:
+                client_item.setToolTip(
+                    f"有 {len(point.clients)} 个客户端在线，适合做定向握手。"
+                )
+        else:
+            for item in items:
+                if item is not None:
+                    item.setData(Qt.ForegroundRole, None)
+            client_item = items[-1]
+            if client_item is not None:
+                client_item.setToolTip("")
+
+    def _rebuild_rows(self, points):
+        """目标集合变化时全量重建；会按当前排序指示器重排。"""
 
         self._updating = True
         self.setSortingEnabled(False)
         self.setRowCount(0)
-        self._points = tuple(access_points)
+        self._points = tuple(points)
         for point in self._points:
             row = self.rowCount()
             self.insertRow(row)
             status_item = QTableWidgetItem(self._status_text(point.capture_state))
+            status_item.setToolTip(self._status_tooltip(point.capture_state))
             status_item.setData(Qt.UserRole, point.bssid)
             status_item.setFlags(status_item.flags() | Qt.ItemIsUserCheckable)
             status_item.setCheckState(Qt.Checked if point.selected else Qt.Unchecked)
             status_item.setTextAlignment(Qt.AlignCenter)
+            bssid_item = self._item(point.bssid)
+            ssid_item = self._item(point.ssid or "<隐藏网络>")
+            client_item = self._item(str(len(point.clients)), center=True)
             values = (
                 status_item,
-                self._item(point.bssid),
-                self._item(point.ssid or "<隐藏网络>"),
+                bssid_item,
+                ssid_item,
                 self._item("未知" if point.power is None else str(point.power), center=True),
-                self._item(str(len(point.clients)), center=True),
+                client_item,
                 self._item(self._wps_text(point), center=True),
                 self._item(str(point.channel or ""), center=True),
                 self._item(point.encryption),
             )
             for column, item in enumerate(values):
                 self.setItem(row, column, item)
+            self._apply_row_highlight((bssid_item, ssid_item, client_item), point)
         self.setSortingEnabled(True)
         self._updating = False
 
@@ -117,6 +231,17 @@ class AccessPointTable(QTableWidget):
             AccessPointCaptureState.CAPTURED: "已完成",
             AccessPointCaptureState.FAILED: "失败",
         }.get(state, "待处理")
+
+    @staticmethod
+    def _status_tooltip(state):
+        """解释状态列含义；部分结果表示原始包已保存但尚未验证出有效握手。"""
+
+        return {
+            AccessPointCaptureState.PENDING: "尚未对该目标抓包。",
+            AccessPointCaptureState.PARTIAL: "原始包已保存，但尚未验证是否包含有效握手，结果转换完成后更新。",
+            AccessPointCaptureState.CAPTURED: "已验证出有效结果。",
+            AccessPointCaptureState.FAILED: "抓取失败，原因见左侧信息窗。",
+        }.get(state, "")
 
     @staticmethod
     def _wps_text(point):
@@ -150,15 +275,46 @@ class AccessPointTable(QTableWidget):
             return
         menu = create_themed_menu(self, detect_light_theme(self))
         actions = (
+            ("全选", self.select_all),
+            ("反选", self.invert_selection),
             ("勾选所有可 Pin 的信号", self._select_wps),
             ("勾选所有有客户端的信号", self._select_clients),
-            ("取消所有选择", lambda: self._select_matching(lambda _point: False)),
+            ("取消所有选择", self.deselect_all),
         )
         for text, callback in actions:
             action = QAction(text, menu)
             action.triggered.connect(callback)
             menu.addAction(action)
         menu.exec(self.viewport().mapToGlobal(pos))
+
+    def select_all(self):
+        """勾选全部可选目标，开放无密码网络除外。"""
+
+        self._select_matching(lambda _point: True)
+
+    def deselect_all(self):
+        """取消全部目标选择。"""
+
+        self._select_matching(lambda _point: False)
+
+    def invert_selection(self):
+        """反选：已勾选变不勾选、未勾选变勾选，开放无密码网络始终不勾选。"""
+
+        with self._stable_update(True):
+            for row in range(self.rowCount()):
+                item = self.item(row, 0)
+                if item is None:
+                    continue
+                bssid = str(item.data(Qt.UserRole))
+                point = next((entry for entry in self._points if entry.bssid == bssid), None)
+                selectable = bool(point and not (point.encryption.upper() == "OPN" and point.ssid != "__hidden__"))
+                if not selectable:
+                    item.setCheckState(Qt.Unchecked)
+                else:
+                    item.setCheckState(
+                        Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked
+                    )
+        self.selectionChangedByUser.emit(self.selected_bssids())
 
     def _select_wps(self):
         self._select_matching(lambda point: point.wps_supported and not point.wps_locked)
@@ -167,12 +323,13 @@ class AccessPointTable(QTableWidget):
         self._select_matching(lambda point: bool(point.clients))
 
     def _select_matching(self, predicate):
-        self._updating = True
-        for row in range(self.rowCount()):
-            item = self.item(row, 0)
-            bssid = str(item.data(Qt.UserRole))
-            point = next((entry for entry in self._points if entry.bssid == bssid), None)
-            selectable = bool(point and not (point.encryption.upper() == "OPN" and point.ssid != "__hidden__"))
-            item.setCheckState(Qt.Checked if selectable and predicate(point) else Qt.Unchecked)
-        self._updating = False
+        with self._stable_update(True):
+            for row in range(self.rowCount()):
+                item = self.item(row, 0)
+                if item is None:
+                    continue
+                bssid = str(item.data(Qt.UserRole))
+                point = next((entry for entry in self._points if entry.bssid == bssid), None)
+                selectable = bool(point and not (point.encryption.upper() == "OPN" and point.ssid != "__hidden__"))
+                item.setCheckState(Qt.Checked if selectable and predicate(point) else Qt.Unchecked)
         self.selectionChangedByUser.emit(self.selected_bssids())

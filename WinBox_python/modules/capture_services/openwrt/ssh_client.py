@@ -18,7 +18,19 @@ class HostKeyConfirmationRequired(RuntimeError):
 
 
 class HostKeyChangedError(RuntimeError):
-    """已信任主机的指纹发生变化，必须阻止连接。"""
+    """已信任主机的指纹发生变化，必须阻止连接。
+
+    携带已保存指纹和当前实际指纹，供主线程弹窗对比后决定是否替换重连。
+    """
+
+    def __init__(self, expected_fingerprint="", actual_fingerprint="", key_type=""):
+        super().__init__(
+            "OpenWrt 主机指纹与已保存记录不一致。可能是路由器重装、密钥更新，"
+            "也可能连接到了其他设备；为安全起见已阻止登录。"
+        )
+        self.expected_fingerprint = str(expected_fingerprint or "")
+        self.actual_fingerprint = str(actual_fingerprint or "")
+        self.key_type = str(key_type or "")
 
 
 @dataclass(frozen=True)
@@ -41,8 +53,7 @@ class _ConfirmingHostKeyPolicy:
         if self.expected_fingerprint:
             if fingerprint != self.expected_fingerprint:
                 raise HostKeyChangedError(
-                    "OpenWrt 主机指纹与已保存记录不一致。可能是路由器重装、密钥更新，"
-                    "也可能连接到了其他设备；为安全起见已阻止登录。"
+                    self.expected_fingerprint, fingerprint, key.get_name()
                 )
             client.get_host_keys().add(hostname, key.get_name(), key)
             return

@@ -11,6 +11,7 @@ tooltip、主题图标和样式对象名。
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QToolButton
 
+from modules.dialog_theme import detect_light_theme
 from modules.icon_utils import get_theme_icon
 
 
@@ -22,6 +23,19 @@ def create_themed_icon_button(parent, icon_path, tooltip):
     button.setCursor(Qt.PointingHandCursor)
     button.setToolTip(tooltip)
     button.setProperty("iconPath", icon_path)
-    button.setIcon(get_theme_icon(icon_path, getattr(parent, "light_theme", False)))
+    button.setIcon(get_theme_icon(icon_path, detect_light_theme(parent)))
     button.setIconSize(QSize(18, 18))
     return button
+
+
+def refresh_tool_button_icons(root, is_light):
+    """按主题刷新 root 下所有带 iconPath 的图标按钮。
+
+    主题切换时调用；构造时的主题猜测可能不准，这里是确定性刷新。
+    无 iconPath 的按钮不动。
+    """
+
+    for button in root.findChildren(QToolButton):
+        icon_path = button.property("iconPath")
+        if icon_path:
+            button.setIcon(get_theme_icon(str(icon_path), bool(is_light)))

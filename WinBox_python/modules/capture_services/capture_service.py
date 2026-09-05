@@ -24,13 +24,16 @@ class CaptureService(QObject):
 
     输入参数：parent 通常是 ResidentRuntime；无运行时时可由 MainWindow 临时持有。
     信号：capabilitiesChanged 返回 Windows 能力快照；stateChanged 返回稳定状态字符串；
-    messageGenerated 返回用户可见文本及层级；activityChanged 通知运行时重算待机释放。
+    messageGenerated 返回用户可见文本及层级（抓包任务侧，进常规页信息窗）；
+    settingsMessageGenerated 返回设置侧文本及层级（登录/登出/指纹，进设置页信息窗）；
+    activityChanged 通知运行时重算待机释放。
     副作用：能力检测会在守护线程读取 Windows 驱动和安装路径，不修改系统。
     """
 
     capabilitiesChanged = Signal(object)
     stateChanged = Signal(str)
     messageGenerated = Signal(str, str)
+    settingsMessageGenerated = Signal(str, str)
     activityChanged = Signal()
     openwrtSnapshotChanged = Signal(object)
     openwrtFingerprintRequired = Signal(object)
@@ -391,7 +394,7 @@ class CaptureService(QObject):
         self._openwrt_password = ""
         snapshot = self.openwrt_backend.disconnect()
         self.openwrtSnapshotChanged.emit(snapshot)
-        self.messageGenerated.emit("已取消连接，未信任 OpenWrt 主机指纹。", "warning")
+        self.settingsMessageGenerated.emit("已取消连接，未信任 OpenWrt 主机指纹。", "warning")
 
     def _start_openwrt_worker(
         self,
@@ -424,13 +427,17 @@ class CaptureService(QObject):
         thread.start()
 
     def _on_openwrt_connect_succeeded(self, result):
-        """在主线程处理连接结果；首次指纹确认不视为失败。"""
+        """在主线程处理连接结果；两种指纹确认都不视为失败。"""
 
-        if result.status == "fingerprint_required":
+        if result.status in {"fingerprint_required", "fingerprint_changed"}:
             self._pending_fingerprint_request = result
             self.openwrt_backend.snapshot = replace(
                 self.openwrt_backend.snapshot,
-                connection_state=OpenWrtConnectionState.FINGERPRINT_REQUIRED,
+                connection_state=(
+                    OpenWrtConnectionState.FINGERPRINT_CHANGED
+                    if result.status == "fingerprint_changed"
+                    else OpenWrtConnectionState.FINGERPRINT_REQUIRED
+                ),
                 connection_detail=result.detail,
                 host_fingerprint=result.fingerprint,
             )
@@ -451,7 +458,7 @@ class CaptureService(QObject):
             last_error="",
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-        self.messageGenerated.emit("OpenWrt 路由器登录成功，设备和依赖检测已完成。", "success")
+        self.settingsMessageGenerated.emit("OpenWrt 路由器登录成功，设备和依赖检测已完成。", "success")
         self.task_controller.finish()
 
     def _on_openwrt_disconnect_succeeded(self, snapshot):
@@ -460,11 +467,15 @@ class CaptureService(QObject):
         self._pending_fingerprint_request = None
         self._openwrt_password = ""
         self.openwrtSnapshotChanged.emit(snapshot)
-        self.messageGenerated.emit("已断开 OpenWrt 路由器。", "info")
+        self.settingsMessageGenerated.emit("已断开 OpenWrt 路由器。", "info")
         self.task_controller.finish()
 
     def _on_openwrt_scan_succeeded(self, result):
-        """将后台解析出的 AP 快照和 CSV 产物发布给所有页面。"""
+        """将后台解析出的 AP 快照发布给所有页面。
+
+        扫描 CSV 只是会话临时目录中的中间文件（成功后会被清理），表格才是扫描产物，
+        因此不再将其记为持久产物，避免产物路径指向已清理的临时文件。
+        """
 
         existing_selection = {item.bssid for item in self.openwrt_backend.snapshot.access_points if item.selected}
         access_points = tuple(
@@ -473,7 +484,6 @@ class CaptureService(QObject):
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
             access_points=access_points,
-            artifacts=self.openwrt_backend.snapshot.artifacts + (CaptureArtifact("scan_csv", result.csv_path),),
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
         if access_points:
@@ -599,7 +609,7 @@ class CaptureService(QObject):
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
 
     def _on_openwrt_handshake_succeeded(self, result):
-        """保存 H 原始产物并标记为部分结果，不声称已经识别出有效握手。"""
+        """保存 H 原始产物并按 EAPOL 初筛结论诚实报告，不虚构有效握手。"""
 
         artifact = CaptureArtifact(
             "handshake_cap",
@@ -618,10 +628,22 @@ class CaptureService(QObject):
             artifacts=self.openwrt_backend.snapshot.artifacts + (artifact,),
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-        self.messageGenerated.emit(
-            f"定向任务完成，原始 CAP 已保留：{result.cap_path}。文件内容尚未验证，不能确认已获得有效握手。",
-            "success",
-        )
+        if result.has_eapol is True:
+            self.messageGenerated.emit(
+                f"定向采集结束：包中发现 EAPOL 帧，待转换确认是否为完整握手：{result.cap_path}。",
+                "success",
+            )
+        elif result.has_eapol is False:
+            self.messageGenerated.emit(
+                f"定向采集结束：包中未发现 EAPOL，本次可能没有抓到握手，"
+                f"原始包已保留可复查：{result.cap_path}。",
+                "warning",
+            )
+        else:
+            self.messageGenerated.emit(
+                f"定向采集结束：原始包已保留：{result.cap_path}。文件格式无法解析，内容尚未验证。",
+                "warning",
+            )
         self.task_controller.finish()
 
     def _on_openwrt_handshake_failed(self, summary, detail, target_bssid):
@@ -684,7 +706,7 @@ class CaptureService(QObject):
             last_error=str(summary),
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-        self.messageGenerated.emit(
+        self.settingsMessageGenerated.emit(
             f"OpenWrt 登录失败：{summary}\n建议检查地址、端口、认证信息和路由器 SSH 服务。",
             "error",
         )

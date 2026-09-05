@@ -28,6 +28,7 @@ class OpenWrtConnectionState(str, Enum):
     DISCONNECTED = "disconnected"
     CONNECTING = "connecting"
     FINGERPRINT_REQUIRED = "fingerprint_required"
+    FINGERPRINT_CHANGED = "fingerprint_changed"
     CONNECTED = "connected"
     DISCONNECTING = "disconnecting"
     FAILED = "failed"
@@ -85,13 +86,21 @@ class AccessPointInfo:
 
 @dataclass(frozen=True)
 class OpenWrtRadioInfo:
-    """OpenWrt 单个 radio 的能力摘要。"""
+    """OpenWrt 单个 radio 的能力与占用摘要。
+
+    interfaces 记录该 radio 上当前活动的无线接口名；channel 是其中用于表示业务信道的
+    接口信道（无接口则为 0）。free 表示该 radio 上没有承载 AP/STA 业务接口，可以在其上
+    用 iw 自由切换抓包信道而不影响路由器自身无线。
+    """
 
     name: str
     interface: str = ""
     driver: str = ""
     bands: Tuple[str, ...] = field(default_factory=tuple)
     monitor_supported: bool | None = None
+    interfaces: Tuple[str, ...] = field(default_factory=tuple)
+    channel: int = 0
+    free: bool = False
 
 
 @dataclass(frozen=True)
@@ -150,14 +159,16 @@ class CaptureArtifact:
 class OpenWrtConnectionResult:
     """后台 SSH 连接和只读探测的结构化结果。
 
-    status 为 connected 或 fingerprint_required；首次指纹确认不作为普通失败，页面可在
-    主线程确认后使用同一指纹重新发起连接。
+    status 为 connected、fingerprint_required 或 fingerprint_changed；前两种指纹
+    状态不作为普通失败，页面可在主线程确认后重新发起连接。fingerprint_changed
+    额外携带 expected_fingerprint（已保存的旧指纹）供对比。
     """
 
     status: str
     detail: str = ""
     fingerprint: str = ""
     key_type: str = ""
+    expected_fingerprint: str = ""
     device: OpenWrtDeviceInfo = field(default_factory=OpenWrtDeviceInfo)
     dependencies: Tuple[DependencyInfo, ...] = field(default_factory=tuple)
 

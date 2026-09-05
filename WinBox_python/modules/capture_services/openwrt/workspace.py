@@ -1,9 +1,29 @@
 """OpenWrt 抓包本地和远端工作目录模型。"""
 
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from modules.capture_services.openwrt.command_builder import quote_argument
+
+
+def local_session_root():
+    """返回本机抓包会话临时根目录，各任务会话子目录建在这里。
+
+    优先使用 `%LOCALAPPDATA%\\WinBox\\capture-work`，不可用时回退到系统临时目录。
+    会话中间产物（CSV、过滤表、快照）只放这里，不再直接堆进用户输出根目录；最终
+    产物由 finalize_result_file 另行搬运。副作用：确保目录存在。
+    """
+
+    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    root = Path(base) / "WinBox" / "capture-work"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        root = Path(tempfile.gettempdir()) / "winbox-capture-work"
+        root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
 @dataclass(frozen=True)

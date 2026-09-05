@@ -1,8 +1,173 @@
 """OpenWrt 系统和无线能力探测。"""
 
 import re
+import time
 
 from modules.capture_services.openwrt.models import OpenWrtDeviceInfo, OpenWrtRadioInfo
+
+
+_IWDEV_MARKER = "__WINBOX_IWDEV__"
+
+
+def _iwdev_text(wireless_text):
+    """从合并输出中截取 iw dev 的专属段落，找不到则返回空串。"""
+
+    match = re.search(rf"^{re.escape(_IWDEV_MARKER)}\r?\n(.*)$", wireless_text, re.MULTILINE | re.DOTALL)
+    return match.group(1) if match else ""
+
+
+def _parse_iwdev(text):
+    """解析 `iw dev` 输出，返回 (phy -> 接口元组, phy -> 信道)。
+
+    只在驱动输出标准段时填充；无法解析时返回空字典，调用方据此保守判断。
+    """
+
+    phy_interfaces = {}
+    phy_channels = {}
+    current_phy = ""
+    current_interface = ""
+    for line in text.splitlines():
+        match = re.match(r"\s*phy#(\d+)", line)
+        if match:
+            current_phy = "phy" + match.group(1)
+            if current_phy not in phy_interfaces:
+                phy_interfaces[current_phy] = []
+            current_interface = ""
+            continue
+        match = re.match(r"\s*Interface\s+(\S+)", line)
+        if match and current_phy:
+            current_interface = match.group(1)
+            if current_interface and current_interface not in phy_interfaces[current_phy]:
+                phy_interfaces[current_phy].append(current_interface)
+            continue
+        match = re.match(r"\s*channel\s+(\d+)\s*\(", line)
+        if match and current_phy and current_interface:
+            phy_channels[current_phy] = int(match.group(1))
+    return {key: tuple(value) for key, value in phy_interfaces.items()}, phy_channels
+
+
+def read_expected_phys(command_runner, cancel_event=None):
+    """从 sysfs 读取本机无线 phy 清单，作为 `iw dev` 完整性的独立基准。
+
+    sysfs readdir 是原子的，切不断；`iw dev` 经 nl80211 dump，可能从尾部截断
+    （本项目实测某设备永远先吐 phy#1，截断时固定丢 phy#0）。读取失败返回空集合，
+    调用方此时退回旧行为，不因此拒绝任务。"""
+
+    try:
+        result = command_runner.run(
+            "list_phys",
+            "ls /sys/class/ieee80211/ 2>/dev/null",
+            timeout=8,
+            cancel_event=cancel_event,
+        )
+    except Exception:
+        return frozenset()
+    if result.exit_code != 0:
+        return frozenset()
+    return frozenset(
+        token for token in (result.stdout or "").split() if re.fullmatch(r"phy\d+", token)
+    )
+
+
+def read_iwdev_complete(command_runner, command_name, cancel_event=None, attempts=4):
+    """读取并解析 `iw dev`，直到包含 sysfs 基准的全部 phy 或用完次数。
+
+    返回值：(phy_interfaces, phy_channels, diag)。diag 含 excerpt（原始输出前 200
+    字符）、raw（完整原始输出）、expected（基准清单）、attempts（实际读取次数）、
+    fallback（是否走单接口重建）、note（单行诊断指纹）。基准缺失时无法校验，第一
+    次能读就直接返回（旧行为）；多次仍缺 phy 则走单接口重建兜底。取消时抛异常。"""
+
+    expected = read_expected_phys(command_runner, cancel_event)
+    last = ({}, {})
+    excerpt = ""
+    raw = ""
+    done = 0
+    for _attempt in range(max(1, int(attempts))):
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("读取无线接口已取消。")
+        result = command_runner.run(
+            command_name,
+            "iw dev 2>/dev/null",
+            timeout=12,
+            cancel_event=cancel_event,
+        )
+        if result.exit_code != 0:
+            raise RuntimeError("无法读取 OpenWrt 无线接口，不能安全创建 monitor 接口。")
+        raw = result.stdout or ""
+        excerpt = raw.strip().replace("\r\n", "\n")[:200]
+        last = _parse_iwdev(raw)
+        done += 1
+        if not expected or expected <= set(last[0]):
+            break
+        time.sleep(1)
+    fallback = False
+    if expected and not expected <= set(last[0]):
+        rebuilt = read_iwdev_fallback(command_runner, cancel_event)
+        if rebuilt[0]:
+            last = (rebuilt[0], rebuilt[1])
+            fallback = True
+    note_parts = [
+        "基准:" + (",".join(sorted(expected)) if expected else "无"),
+        f"读取{done}次",
+    ]
+    if fallback:
+        note_parts.append("单接口重建")
+    diag = {
+        "excerpt": excerpt,
+        "raw": raw,
+        "expected": sorted(expected),
+        "attempts": done,
+        "fallback": fallback,
+        "note": "[" + "|".join(note_parts) + "]",
+    }
+    return last[0], last[1], diag
+
+
+def read_iwdev_fallback(command_runner, cancel_event=None):
+    """逐接口重建 phy 映射，供完整 dump 持续缺 phy 时兜底。
+
+    枚举本机带 phy80211 的网卡，逐个读取所属 phy 与当前信道；接口名全部来自远端
+    列表本身，非法字符直接跳过，不拼接任何外部输入。任何失败返回空结果，不抛异常，
+    调用方按无可用 radio 处理。"""
+
+    script = (
+        "for __iface in $(ls /sys/class/net/ 2>/dev/null); do "
+        "case \"$__iface\" in *[!A-Za-z0-9_.:@-]*) continue;; esac; "
+        "[ -e \"/sys/class/net/$__iface/phy80211/name\" ] || continue; "
+        "__phy=$(cat \"/sys/class/net/$__iface/phy80211/name\" 2>/dev/null); "
+        "__ch=$(iw dev \"$__iface\" info 2>/dev/null | "
+        "sed -n 's/^[[:space:]]*channel \\([0-9]*\\).*/\\1/p' | head -n 1); "
+        "echo \"$__iface|$__phy|${__ch:-0}\"; "
+        "done"
+    )
+    try:
+        result = command_runner.run(
+            "iwdev_fallback", script, timeout=20, cancel_event=cancel_event
+        )
+    except Exception:
+        return {}, {}
+    if result.exit_code != 0:
+        return {}, {}
+    phy_interfaces = {}
+    phy_channels = {}
+    for line in (result.stdout or "").splitlines():
+        parts = line.strip().split("|")
+        if len(parts) != 3:
+            continue
+        interface, phy, channel_text = parts
+        if not re.fullmatch(r"phy\d+", phy) or not interface:
+            continue
+        try:
+            channel = int(channel_text)
+        except (TypeError, ValueError):
+            channel = 0
+        phy_interfaces.setdefault(phy, []).append(interface)
+        if channel > 0:
+            phy_channels[phy] = channel
+    return (
+        {key: tuple(value) for key, value in phy_interfaces.items()},
+        phy_channels,
+    )
 
 
 class OpenWrtDeviceProbe:
@@ -50,7 +215,13 @@ class OpenWrtDeviceProbe:
         # 无线字段保留未知，后续依赖/能力状态会明确禁用相应抓包按钮。
         if storage.exit_code != 0:
             raise RuntimeError(self._result_error(storage, "读取 OpenWrt 存储信息失败"))
-        device = self._parse(system.stdout, wireless.stdout, storage.stdout)
+        # `iw dev` 单独读取并做 sysfs 完整性校验：它经 nl80211 dump，偶发从尾部截断
+        # （缺 phy 或缺信道），面板的占用/空闲显示依赖它，不能用一次的结果。
+        _ifaces, _channels, diag = read_iwdev_complete(
+            self.command_runner, "wireless_iwdev", cancel_event
+        )
+        wireless_text = wireless.stdout + "\n__WINBOX_IWDEV__\n" + diag["raw"]
+        device = self._parse(system.stdout, wireless_text, storage.stdout, diag["expected"])
         if (
             not device.version
             or not device.target
@@ -75,8 +246,12 @@ class OpenWrtDeviceProbe:
         return f"{prefix}；退出码：{result.exit_code}；{detail}" if detail else f"{prefix}；退出码：{result.exit_code}"
 
     @staticmethod
-    def _parse(system_text, wireless_text, storage_text):
-        """解析常见 OpenWrt/BusyBox 输出，解析失败的字段保留未知。"""
+    def _parse(system_text, wireless_text, storage_text, expected_phys=()):
+        """解析常见 OpenWrt/BusyBox 输出，解析失败的字段保留未知。
+
+        参数 expected_phys 是 sysfs 基准 phy 清单；硬件在但 dump 缺失的 phy 视为
+        空闲（两种独立读取都看不到网卡实例），连硬件未知才保守标记占用。
+        """
 
         def value(pattern, text):
             match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
@@ -102,6 +277,8 @@ class OpenWrtDeviceProbe:
         free_storage_mb = int(storage_match.group(1)) // 1024 if storage_match else None
         # SFTP 是否可用必须以 Paramiko 实际打开子系统的结果为准，不能猜安装路径。
         sftp_available = None
+        # 从 iw dev 解析每个 phy 上活动的接口与信道，用于判断哪些 radio 空闲。
+        phy_interfaces, phy_channels = _parse_iwdev(_iwdev_text(wireless_text))
         radio_names = sorted(set(re.findall(r"\b(radio\d+)\b", wireless_text, re.IGNORECASE)))
         radios = []
         for name in radio_names:
@@ -119,11 +296,24 @@ class OpenWrtDeviceProbe:
                 normalized_bands.append("2.4G")
             if any(marker in band_text for marker in ("5g", "11a", "5.")):
                 normalized_bands.append("5G")
+            # 按 radio 序号映射同编号的 phy；硬件在但 dump 缺失视为无网卡实例（空闲），
+            # 连硬件未知才保守标记为占用，避免把读不到误报成被占用。
+            index = name.lower().replace("radio", "")
+            phy = f"phy{index}" if index.isdigit() else ""
+            interfaces = tuple(phy_interfaces.get(phy, ()))
+            channel = int(phy_channels.get(phy, 0) or 0)
+            if phy in phy_interfaces:
+                is_free = not interfaces
+            else:
+                is_free = phy in set(expected_phys or ())
             radios.append(
                 OpenWrtRadioInfo(
                     name=name,
                     bands=tuple(normalized_bands),
                     monitor_supported=None,
+                    interfaces=interfaces,
+                    channel=channel,
+                    free=is_free,
                 )
             )
         return OpenWrtDeviceInfo(

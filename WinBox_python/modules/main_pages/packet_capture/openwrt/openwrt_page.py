@@ -4,11 +4,14 @@ from PySide6.QtCore import Signal
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
+from modules.main_pages.page_action_buttons import create_page_text_button
+
 from .access_point_table import AccessPointTable
 from .capture_settings_page import CaptureSettingsPage
 from .capture_tool_panel import CaptureToolPanel
 from .task_progress import CaptureTaskProgress
 from .wps_dialog import AdvancedWpsDialog
+from modules.main_pages.page_action_buttons import create_page_text_button
 
 
 class OpenWrtCapturePage(QWidget):
@@ -131,6 +134,11 @@ class OpenWrtPage(QWidget):
         self.tabs.addTab(self.capture_page, "常规抓包")
         self.tabs.addTab(self.settings_page, "抓包设置")
         self.tabs.setCurrentIndex(1 if settings.get("last_tab") == "settings" else 0)
+        # 打开目录放在标签栏同一行右上角，两个内部标签下都可见。
+        self.open_dir_button = create_page_text_button(self.tabs, "打开目录", "打开抓包结果保存目录。")
+        self.open_dir_button.setFixedHeight(26)
+        self.open_dir_button.clicked.connect(lambda: self.actionRequested.emit("open_output_dir"))
+        self.tabs.setCornerWidget(self.open_dir_button, Qt.TopRightCorner)
         root.addWidget(self.tabs)
         self.capture_page.actionRequested.connect(self.actionRequested)
         self.capture_page.columnWidthsChanged.connect(self._column_widths_changed)

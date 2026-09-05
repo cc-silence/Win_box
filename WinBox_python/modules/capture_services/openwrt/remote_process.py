@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from modules.capture_services.openwrt.command_builder import quote_argument
+
 
 @dataclass(frozen=True)
 class RemoteProcessHandle:
@@ -12,6 +14,7 @@ class RemoteProcessHandle:
     program: str
     session_id: str
     remote_work_dir: str
+    log_path: str = ""
 
 
 class RemoteProcessManager:
@@ -39,13 +42,16 @@ class RemoteProcessManager:
     def start(self, program, command, session_id, remote_work_dir, cancel_event=None):
         """后台启动远端程序并登记 PID 与 Linux 进程启动标记。
 
-        command 必须已由业务模块安全构建。启动标记取自 `/proc/<pid>/stat`，用于避免
-        任务结束后 PID 被系统复用时误停止其他进程；不使用 pidof/killall。
+        command 必须已由业务模块安全构建。标准输入重定向自 /dev/null，避免远端工具
+        在 SSH 管道 stdin 上做终端相关调用；程序输出重定向到任务目录下的 `<program>.log`，
+        供过早退出时回传诊断；启动标记取自 `/proc/<pid>/stat`，用于避免任务结束后 PID
+        被系统复用时误停止其他进程；不使用 pidof/killall。
         """
 
+        log_path = f"{str(remote_work_dir).rstrip('/')}/{program}.log"
         result = self.command_runner.run(
             f"start_{program}",
-            f"{command} >/dev/null 2>&1 & "
+            f"{command} </dev/null >{quote_argument(log_path)} 2>&1 & "
             "pid=$!; n=0; "
             "while [ ! -r \"/proc/$pid/stat\" ] && [ $n -lt 20 ]; do "
             "sleep 0.05; n=$((n+1)); done; "
@@ -69,6 +75,7 @@ class RemoteProcessManager:
             str(program),
             str(session_id),
             str(remote_work_dir),
+            log_path,
         )
         self.register(handle)
         return handle
@@ -116,6 +123,42 @@ class RemoteProcessManager:
             )
         self.forget(handle.session_id)
         return True
+
+    def read_log_tail(self, handle, lines=20, cancel_event=None):
+        """读取远端程序日志末尾用于诊断；任何失败返回空字符串，不抛异常。"""
+
+        try:
+            count = max(1, min(int(lines), 100))
+        except (TypeError, ValueError):
+            count = 20
+        if not handle.log_path:
+            return ""
+        try:
+            result = self.command_runner.run(
+                f"read_{handle.program}_log",
+                f"tail -n {count} {quote_argument(handle.log_path)} 2>/dev/null",
+                timeout=8,
+                cancel_event=cancel_event,
+            )
+        except Exception:
+            return ""
+        if result.exit_code != 0:
+            return ""
+        return (result.stdout or "").strip()
+
+    def early_exit_detail(self, handle, cancel_event=None, limit=500):
+        """返回截断后的远端日志末尾，供过早退出的错误信息使用；无日志返回空字符串。"""
+
+        tail = self.read_log_tail(handle, 20, cancel_event).strip()
+        if not tail:
+            return ""
+        try:
+            limit = max(50, min(int(limit), 2000))
+        except (TypeError, ValueError):
+            limit = 500
+        if len(tail) > limit:
+            tail = "..." + tail[-limit:]
+        return tail
 
     @staticmethod
     def _identity_test(handle):

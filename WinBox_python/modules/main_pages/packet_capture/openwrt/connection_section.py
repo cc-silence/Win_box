@@ -3,6 +3,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QPushButton, QSpinBox
 
+from modules.dialog_theme import detect_light_theme
+from modules.icon_utils import get_theme_icon
 from modules.main_pages.packet_capture.ui_helpers import (
     create_capture_card,
     create_form_row,
@@ -204,9 +206,7 @@ class ConnectionSection:
             else ":/icons/images/icons/cil-low-vision.png"
         )
         self.password_toggle.setProperty("iconPath", icon_path)
-        from modules.icon_utils import get_theme_icon
-        light_theme = "#f3f6fb" in (self.card.window().styleSheet() or "").lower()
-        self.password_toggle.setIcon(get_theme_icon(icon_path, light_theme))
+        self.password_toggle.setIcon(get_theme_icon(icon_path, detect_light_theme(self.card)))
 
     def _sync_authentication_fields(self):
         """按认证方式互斥显示密码或私钥字段。

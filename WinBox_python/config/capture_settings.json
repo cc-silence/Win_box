@@ -16,22 +16,22 @@
     "auth_method": "password",
     "private_key_path": "",
     "trusted_host_fingerprints": {
-      "192.168.11.1:22": "SHA256:gEhAKAEAT/KSBzHxzDIYdfcESyndfck9MFaJIaUT1aQ"
+      "192.168.11.1:22": "SHA256:2VTgxtZb3E3yJNeDiCzabGzu2YNLqCgTfrHz5qF7QEw"
     },
-    "remember_host_fingerprint": false,
+    "remember_host_fingerprint": true,
     "mode": "filter",
-    "band": "5G",
+    "band": "2.4G",
     "scan_seconds": 24,
     "skip_scan_confirmation": true,
     "access_point_column_widths": [
-      72,
+      110,
       150,
-      180,
+      144,
       88,
       72,
       80,
       66,
-      224
+      186
     ],
     "refresh_seconds": 10,
     "idle_timeout_seconds": 180,

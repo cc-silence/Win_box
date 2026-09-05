@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from modules.capture_services.openwrt.command_builder import normalize_bssid, quote_argument
+from modules.capture_services.openwrt.wireless_diagnostics import (
+    collect_tool_failure_diagnostics,
+)
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,7 @@ class OpenWrtPmkidCapture:
         """
 
         duration = max(5, min(int(seconds), 3600))
+        self._verify_monitor(monitor_interface, cancel_event)
         remote_pcapng = PurePosixPath(workspace.remote_dir) / "pmkid.pcapng"
         command = (
             "hcxdumptool "
@@ -76,6 +80,7 @@ class OpenWrtPmkidCapture:
             str(workspace.remote_dir),
             cancel_event,
         )
+        body_failed = True
         try:
             started = time.monotonic()
             deadline = started + duration
@@ -84,14 +89,32 @@ class OpenWrtPmkidCapture:
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError("PMKID 抓包已取消。")
                 if not self.process_manager.is_running(handle, cancel_event):
-                    raise RuntimeError("hcxdumptool 在抓包完成前意外退出，请检查路由器无线驱动和工具版本。")
+                    detail = self.process_manager.early_exit_detail(handle, cancel_event)
+                    diag_name = collect_tool_failure_diagnostics(
+                        self.command_runner,
+                        workspace,
+                        workspace_manager,
+                        "hcxdumptool",
+                        cancel_event,
+                    )
+                    raise RuntimeError(
+                        "hcxdumptool 在抓包完成前意外退出，请检查路由器无线驱动和工具版本。"
+                        + (f"远端日志末尾：{detail}" if detail else "")
+                        + ("；无线诊断已一并保留。" if diag_name else "")
+                    )
                 elapsed = min(duration, int(time.monotonic() - started))
                 if progress_callback is not None and elapsed != last_second:
                     progress_callback(PmkidCaptureUpdate(elapsed, duration))
                     last_second = elapsed
                 time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+            body_failed = False
         finally:
-            self.process_manager.stop(handle)
+            try:
+                self.process_manager.stop(handle)
+            except Exception:
+                # 停止命令失败时句柄已由管理器保留；任务主体已失败时优先报告原错误。
+                if not body_failed:
+                    raise
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("PMKID 抓包已取消。")
         exists = self.command_runner.run(
@@ -107,3 +130,22 @@ class OpenWrtPmkidCapture:
         if progress_callback is not None:
             progress_callback(PmkidCaptureUpdate(duration, duration))
         return PmkidCaptureResult(str(local_pcapng), filtered_bssids)
+
+    def _verify_monitor(self, monitor_interface, cancel_event):
+        """确认 monitor 接口存在且处于 monitor 类型，否则直接抛错。
+
+        hcxdumptool 初始化失败时只报射频错误，不指明接口问题；这里先行排除，
+        让用户看到确切原因。副作用：执行只读的 `iw dev info`。
+        """
+
+        result = self.command_runner.run(
+            "verify_monitor_state",
+            f"iw dev {quote_argument(monitor_interface)} info 2>/dev/null",
+            timeout=10,
+            cancel_event=cancel_event,
+        )
+        if result.exit_code != 0 or "type monitor" not in (result.stdout or ""):
+            detail = (result.stderr or result.stdout).strip()
+            raise RuntimeError(
+                f"monitor 接口状态异常，无法启动 PMKID 抓包：{detail or result.exit_code}。"
+            )

@@ -1,5 +1,6 @@
 """OpenWrt 设备探测结果展示。"""
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 
@@ -15,6 +16,10 @@ class DeviceStatusPanel(QWidget):
         self.value_label = QLabel("尚未连接 OpenWrt。", self)
         self.value_label.setObjectName("captureDescription")
         self.value_label.setWordWrap(True)
+        # 允许鼠标/键盘选中文本，方便用户复制设备信息发给技术支持。
+        self.value_label.setTextInteractionFlags(
+            Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard
+        )
         layout.addWidget(self.value_label)
 
     def apply_snapshot(self, snapshot):
@@ -24,7 +29,17 @@ class DeviceStatusPanel(QWidget):
         if snapshot.connection_state.value != "connected":
             self.value_label.setText(snapshot.connection_detail or "尚未连接 OpenWrt。")
             return
-        radios = ", ".join(r.name for r in device.radios) or "未知"
+        radios_lines = []
+        for r in device.radios:
+            band_text = "/".join(r.bands) or "未知频段"
+            if r.free:
+                state = "空闲可用"
+            elif r.channel:
+                state = f"占用(信道 {r.channel})"
+            else:
+                state = "占用"
+            radios_lines.append(f"{r.name}({band_text})：{state}")
+        radios = "\n".join(radios_lines) or "未知"
         memory = "未知" if device.free_memory_mb is None else f"{device.free_memory_mb} MB 可用"
         storage = "未知" if device.free_storage_mb is None else f"{device.free_storage_mb} MB 可用"
         self.value_label.setText(
@@ -34,7 +49,7 @@ class DeviceStatusPanel(QWidget):
             f"软件包架构：{device.package_architecture or '未知'}\n"
             f"包管理器：{device.package_manager or '未知'}\n"
             f"内核：{device.kernel_version or '未知'}\n"
-            f"无线设备：{radios}\n"
+            f"无线设备：\n{radios}\n"
             f"内存：{memory}\n存储：{storage}\n"
             f"SFTP：{'可用' if device.sftp_available else '未知/不可用'}"
         )

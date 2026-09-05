@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from modules.capture_services.openwrt.command_builder import normalize_channel, quote_argument
+from modules.capture_services.openwrt.command_builder import quote_argument
 
 
 @dataclass(frozen=True)
@@ -34,12 +34,15 @@ class OpenWrtRadioSession:
 
         self.record = None
 
-    def create(self, session_id, phy_name, band, channel=0, cancel_event=None):
+    def create(self, session_id, phy_name, band, cancel_event=None):
         """创建本任务专属 monitor 接口。
 
-        参数：phy_name 是探测到的 phy；band 用于记录；channel 为 0 时交给扫描工具跳频。
-        返回 RadioSessionRecord。副作用：使用 `iw` 添加临时接口并启用；不修改 UCI，
-        不执行 wifi reload，不删除现有 AP/STA 或其他 monitor。
+        参数：phy_name 是探测到的 phy；band 用于记录。返回 RadioSessionRecord。
+        副作用：使用 `iw` 添加临时接口并启用；不修改 UCI，不执行 wifi reload，不删
+        除现有 AP/STA 或其他 monitor。本方法故意不执行 `iw set channel` 预切信道：
+        部分驱动（含 mt76）会拒绝该操作（Resource busy，连同信道也拒绝），而
+        airodump-ng（--channel）与 hcxdumptool 会自行调谐；调谐结果由各任务自行
+        校验，失败时给出结构化错误。
         """
 
         if self.record is not None:
@@ -60,8 +63,8 @@ class OpenWrtRadioSession:
         if add_result.exit_code != 0:
             detail = (add_result.stderr or add_result.stdout).strip()
             raise RuntimeError(f"创建 OpenWrt monitor 接口失败：{detail or add_result.exit_code}")
-        # 接口一旦创建就先登记所有权。后续启用或设置信道失败时，即使即时回滚也失败，
-        # 恢复流程仍知道只能处理这个由本任务创建的接口。
+        # 接口一旦创建就先登记所有权。后续启用失败时，即使即时回滚也失败，恢复流程
+        # 仍知道只能处理这个由本任务创建的接口。
         self.record = RadioSessionRecord(
             str(session_id),
             phy,
@@ -80,19 +83,6 @@ class OpenWrtRadioSession:
                     "启用 monitor 接口失败："
                     + ((link_result.stderr or link_result.stdout).strip() or str(link_result.exit_code))
                 )
-            if int(channel or 0):
-                normalized_channel = normalize_channel(channel)
-                channel_result = self.command_runner.run(
-                    "set_monitor_channel",
-                    f"iw dev {quote_argument(interface)} set channel {normalized_channel}",
-                    timeout=10,
-                    cancel_event=cancel_event,
-                )
-                if channel_result.exit_code != 0:
-                    raise RuntimeError(
-                        "设置 monitor 信道失败："
-                        + ((channel_result.stderr or channel_result.stdout).strip() or str(channel_result.exit_code))
-                    )
             return self.record
         except Exception as primary_error:
             try:
@@ -135,3 +125,43 @@ class OpenWrtRadioSession:
                 )
         self.record = None
         return True
+
+    def reap_stale_monitors(self, cancel_event=None):
+        """删除以往残留的本任务命名空间（wbmon*）临时接口，返回清理数量。
+
+        只认 wbmon 前缀，本会话已登记的除外，绝不碰其他接口。SSH 中断等导致清理
+        没跑完时，下次连接顺手收尸，避免残留接口堆积干扰驱动。单个删除失败即停，
+        不抛异常（连接流程不能因此失败），返回已清理数。
+        """
+
+        try:
+            result = self.command_runner.run(
+                "list_stale_monitors",
+                "iw dev 2>/dev/null | sed -n 's/^[[:space:]]*Interface[[:space:]][[:space:]]*"
+                "\\(wbmon[A-Za-z0-9]*\\)[[:space:]]*$/\\1/p'",
+                timeout=12,
+                cancel_event=cancel_event,
+            )
+        except Exception:
+            return 0
+        if result.exit_code != 0:
+            return 0
+        own = self.record.interface if self.record is not None else ""
+        cleaned = 0
+        for name in (result.stdout or "").split():
+            # Python 侧再卡一次前缀：即使远端 sed 行为异常，也绝不碰非 wbmon 接口。
+            if not name.startswith("wbmon") or name == own:
+                continue
+            try:
+                deleted = self.command_runner.run(
+                    "remove_stale_monitor",
+                    f"iw dev {quote_argument(name)} del",
+                    timeout=10,
+                    cancel_event=cancel_event,
+                )
+            except Exception:
+                break
+            if deleted.exit_code != 0:
+                break
+            cleaned += 1
+        return cleaned

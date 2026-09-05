@@ -28,3 +28,53 @@ def confirm_host_fingerprint(parent, host, port, key_type, fingerprint):
     )
     accepted = dialog.exec() == QDialog.Accepted
     return accepted, False
+
+
+def confirm_fingerprint_change(parent, host, port, key_type, old_fingerprint, new_fingerprint):
+    """在主线程确认已保存指纹发生变化的设备。
+
+    参数：parent 是抓包页面；host/port 是目标；key_type 是当前公钥类型；
+    old_fingerprint 是已保存的旧指纹，new_fingerprint 是当前实际指纹。
+    返回值：用户核对后明确接受返回 True。副作用：显示 WinBox 无边框模态弹窗，
+    不写配置、不连接网络。接受后调用方负责替换保存并重连。
+    """
+
+    dialog = ConfirmDialog(
+        "主机指纹发生变化",
+        "该地址保存过的 SSH 主机指纹与当前设备不一致，请先核对。\n\n"
+        f"设备：{host}:{port}\n"
+        f"公钥类型：{key_type or '未知'}\n"
+        f"已保存指纹：{old_fingerprint or '未知'}\n"
+        f"当前指纹：{new_fingerprint or '未知'}\n\n"
+        "路由器重装、密钥更新或更换设备会导致指纹变化；但也可能是连到了其他设备。"
+        "确认当前设备是你的路由器后再继续，接受后将替换保存新指纹。",
+        parent,
+        yes_text="更换并连接",
+        no_text="取消",
+    )
+    return dialog.exec() == QDialog.Accepted
+
+
+def confirm_radio_takeover(parent, band, target_desc, ap_channel):
+    """在主线程确认临时接管被占用的 radio。
+
+    参数：parent 是抓包页面；band 是目标频段；target_desc 是目标描述（如“信道 6”、
+    “全频段跳频”）；ap_channel 是路由器本机同频段业务信道。返回值：用户明确接受
+    返回 True。副作用：显示 WinBox 无边框模态弹窗，不写配置、不连接网络。抓包期间
+    该频段自身 WiFi（含中继上游）会中断，结束后 WinBox 自动恢复。
+    """
+
+    dialog = ConfirmDialog(
+        "需要临时接管无线网卡",
+        f"目标为 {band}（{target_desc}），而路由器自身无线占用了同频段信道 "
+        f"{ap_channel}，且该频段没有空闲网卡。\n\n"
+        "继续后 WinBox 会：先给无线配置做快照，再临时关闭该频段自身无线（含中继上游），"
+        "抓到目标信道，任务结束、取消或失败时自动恢复。\n\n"
+        "注意：接管期间该频段 WiFi 会中断。请用网线或另一频段保持与路由器连接，"
+        "不要在接管期间手动改无线配置。\n\n"
+        "WinBox 不删除、不修改任何无线配置；恢复失败会给出手动恢复命令。",
+        parent,
+        yes_text="确认接管并开始",
+        no_text="取消",
+    )
+    return dialog.exec() == QDialog.Accepted

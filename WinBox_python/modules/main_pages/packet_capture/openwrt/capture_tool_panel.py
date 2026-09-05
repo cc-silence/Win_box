@@ -175,8 +175,9 @@ class CaptureToolPanel(QWidget):
         # 其他高风险抓包入口仍保持禁用，确保无线环境始终只有一个任务所有者。
         scan_running = busy and task_type == "wifi_scan"
         pmkid_running = busy and task_type in {"pmkid_global", "pmkid_filter"}
+        handshake_running = busy and task_type == "handshake"
         for button, feature in mapping.items():
-            if button in {self.scan_button, self.pmkid_button}:
+            if button in {self.scan_button, self.pmkid_button, self.handshake_button}:
                 continue
             self._set_button_enabled(button, enabled and bool(enabled_features.get(feature, False)))
         if scan_running:
@@ -203,6 +204,23 @@ class CaptureToolPanel(QWidget):
                 self.pmkid_button,
                 not connected or (not busy and bool(enabled_features.get("pmkid", False))),
             )
+        if handshake_running:
+            self.handshake_button.setText("停止定向任务")
+            self.handshake_button.setProperty("captureAction", "stop")
+            self._set_button_enabled(self.handshake_button, bool(connected))
+        else:
+            self.handshake_button.setText("开始常规抓包")
+            self.handshake_button.setProperty("captureAction", "handshake")
+            self._set_button_enabled(
+                self.handshake_button,
+                not connected or (not busy and bool(enabled_features.get("handshake", False))),
+            )
+        # 运行中的按钮使用 hover 样式 + 循环扫光（蓝色边框），与未开始明确区分。
+        # 复用 SweepButton 引导模式的视觉；状态未变化时不重复调用，避免每次快照
+        # 刷新都重启扫光动画导致扫光冻结在起始位置。
+        self._sync_running_visual(self.scan_button, scan_running)
+        self._sync_running_visual(self.pmkid_button, pmkid_running)
+        self._sync_running_visual(self.handshake_button, handshake_running)
 
     def _set_button_enabled(self, button, enabled):
         """安全更新动作按钮状态，防止 Qt 自动将焦点跳到表单输入框。"""
@@ -211,3 +229,11 @@ class CaptureToolPanel(QWidget):
         if button.isEnabled() and not enabled and button.hasFocus():
             self.setFocus(Qt.OtherFocusReason)
         button.setEnabled(enabled)
+
+    @staticmethod
+    def _sync_running_visual(button, running):
+        """同步运行中按钮的视觉状态，未变化时跳过。"""
+
+        running = bool(running)
+        if bool(button.property("guided")) != running:
+            button.set_guided_mode(running)
