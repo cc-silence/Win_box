@@ -45,6 +45,8 @@ class CaptureSettingsManager:
             "access_point_column_widths": [],
             "refresh_seconds": 10,
             "idle_timeout_seconds": 180,
+            "handshake_rounds": 3,
+            "handshake_rounds_infinite": False,
             "remote_work_root": "/tmp/winbox-capture",
             "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox抓包",
             "auto_open_dir": True,
@@ -133,7 +135,8 @@ class CaptureSettingsManager:
         windows["output_dir"] = self._portable_output_path(windows.get("output_dir"))
         windows["auto_open_dir"] = self._bool(windows.get("auto_open_dir"), True)
         openwrt = result["openwrt"]
-        openwrt["last_tab"] = "settings" if openwrt.get("last_tab") == "settings" else "capture"
+        # 三个内部页面仅保存导航位置，不保存路由器无线配置或密码。
+        openwrt["last_tab"] = openwrt.get("last_tab") if openwrt.get("last_tab") in {"settings", "signals"} else "capture"
         openwrt["host"] = str(openwrt.get("host", "")).strip()
         openwrt["port"] = self._clamp_int(openwrt.get("port"), 1, 65535, 22)
         openwrt["user"] = str(openwrt.get("user", "root")).strip() or "root"
@@ -164,6 +167,8 @@ class CaptureSettingsManager:
         ]
         openwrt["refresh_seconds"] = self._clamp_int(openwrt.get("refresh_seconds"), 1, 60, 10)
         openwrt["idle_timeout_seconds"] = self._clamp_int(openwrt.get("idle_timeout_seconds"), 0, 3600, 180)
+        openwrt["handshake_rounds"] = self._clamp_int(openwrt.get("handshake_rounds"), 1, 99, 3)
+        openwrt["handshake_rounds_infinite"] = self._bool(openwrt.get("handshake_rounds_infinite"), False)
         remote_root = str(openwrt.get("remote_work_root", "/tmp/winbox-capture")).strip()
         openwrt["remote_work_root"] = remote_root if remote_root.startswith("/") else "/tmp/winbox-capture"
         openwrt["output_dir"] = self._portable_output_path(openwrt.get("output_dir"))

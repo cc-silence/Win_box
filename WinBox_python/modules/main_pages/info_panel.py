@@ -11,7 +11,6 @@ from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QLabel,
     QPlainTextEdit,
     QToolButton,
     QVBoxLayout,
@@ -77,8 +76,6 @@ class InfoPanel(QFrame):
         # 悬浮控件直接挂在信息框本体，而不是 viewport。QPlainTextEdit 的 viewport 会因
         # 8px 文本内边距向内收缩，挂在 viewport 上会在控件下方留下明显空隙。
         zoom_parent = self.info_box if self._floating_zoom_controls else self
-        self.zoom_label = QLabel("文字缩放", zoom_parent)
-        self.zoom_label.setObjectName("downloadInfoZoomLabel")
 
         self.zoom_out_btn = _create_zoom_button(
             zoom_parent, ":/icons/images/icons/cil-zoom-out.png", zoom_out_tooltip,
@@ -93,7 +90,6 @@ class InfoPanel(QFrame):
             self.zoom_overlay = QFrame(self.info_box)
             self.zoom_overlay.setObjectName("downloadInfoZoomOverlay")
             self.zoom_overlay.setAttribute(Qt.WA_StyledBackground, True)
-            self.zoom_label.setParent(self.zoom_overlay)
             self.zoom_out_btn.setParent(self.zoom_overlay)
             self.zoom_in_btn.setParent(self.zoom_overlay)
             zoom_row = QHBoxLayout(self.zoom_overlay)
@@ -105,7 +101,6 @@ class InfoPanel(QFrame):
             self.zoom_in_btn.setObjectName("downloadInfoZoomButton")
             self.zoom_out_btn.setIconSize(QSize(15, 15))
             self.zoom_in_btn.setIconSize(QSize(15, 15))
-            zoom_row.addWidget(self.zoom_label)
             zoom_row.addWidget(self.zoom_out_btn)
             zoom_row.addWidget(self.zoom_in_btn)
             self.zoom_overlay.adjustSize()
@@ -117,7 +112,6 @@ class InfoPanel(QFrame):
             zoom_row.setContentsMargins(8, 4, 8, 6)
             zoom_row.setSpacing(4)
             zoom_row.addStretch(1)
-            zoom_row.addWidget(self.zoom_label)
             zoom_row.addWidget(self.zoom_out_btn)
             zoom_row.addWidget(self.zoom_in_btn)
             layout.addLayout(zoom_row)

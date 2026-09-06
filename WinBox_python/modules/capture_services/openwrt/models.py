@@ -188,6 +188,10 @@ class OpenWrtSessionSnapshot:
     session_id: str = ""
     progress: CaptureProgress = field(default_factory=CaptureProgress)
     artifacts: Tuple[CaptureArtifact, ...] = field(default_factory=tuple)
+    # 本次连接会话是否已跑出可用包（可跑包 CAP/22000 已落盘）。多目标批次中单个
+    # 目标的可用文件在任务结束前就已落盘，产物明细只在结束时汇总；该标记让取结果
+    # 入口在抓包过程中就能变绿。断开连接后快照复位，标记自动清除。
+    has_verified_result: bool = False
     last_error: str = ""
 
     @classmethod

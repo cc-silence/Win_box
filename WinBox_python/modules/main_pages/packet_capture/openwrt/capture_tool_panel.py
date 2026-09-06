@@ -1,7 +1,16 @@
 """OpenWrt 常规抓包页右侧操作栏。"""
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QComboBox, QGroupBox, QLabel, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
 
 from modules.main_pages.page_action_buttons import create_page_text_button
 
@@ -29,19 +38,27 @@ class CaptureToolPanel(QWidget):
         root.setSpacing(10)
 
         condition_group, condition_layout = self._group("工作条件")
+        # 模式和频段左右放一排，省出纵向空间。
+        condition_grid = QGridLayout()
+        condition_grid.setContentsMargins(0, 0, 0, 0)
+        condition_grid.setHorizontalSpacing(6)
+        condition_grid.setVerticalSpacing(5)
         mode_label = self._field_label("模式", condition_group)
         self.mode_combo = QComboBox(condition_group)
         self.mode_combo.setObjectName("captureComboBox")
         self.mode_combo.addItem("全局自动", "global")
         self.mode_combo.addItem("手动过滤", "filter")
-        condition_layout.addWidget(mode_label)
-        condition_layout.addWidget(self.mode_combo)
         band_label = self._field_label("频段", condition_group)
         self.band_combo = QComboBox(condition_group)
         self.band_combo.setObjectName("captureComboBox")
         self.band_combo.addItems(["2.4G", "5G"])
-        condition_layout.addWidget(band_label)
-        condition_layout.addWidget(self.band_combo)
+        condition_grid.addWidget(mode_label, 0, 0)
+        condition_grid.addWidget(band_label, 0, 1)
+        condition_grid.addWidget(self.mode_combo, 1, 0)
+        condition_grid.addWidget(self.band_combo, 1, 1)
+        condition_grid.setColumnStretch(0, 1)
+        condition_grid.setColumnStretch(1, 1)
+        condition_layout.addLayout(condition_grid)
         root.addWidget(condition_group)
 
         scan_group, scan_layout = self._group("信号扫描")
@@ -64,12 +81,17 @@ class CaptureToolPanel(QWidget):
 
         other_group, other_layout = self._group("其他方式")
         other_layout.addWidget(self._subsection_label("WPS / Pin", other_group))
+        # 秒 Pin 和高级 Pin 放一排，省出空间给下面的猜密码按钮。
+        wps_row = QHBoxLayout()
+        wps_row.setContentsMargins(0, 0, 0, 0)
+        wps_row.setSpacing(6)
         self.wps_button = self._button(other_group, "开始秒 Pin", "wps")
         self.advanced_wps_button = create_page_text_button(other_group, "高级 Pin", "打开普通 Pin、秒 Pin和离线 Pin 参数窗口。")
         self.advanced_wps_button.setFixedHeight(26)
         self.advanced_wps_button.clicked.connect(self.advancedWpsRequested)
-        other_layout.addWidget(self.wps_button)
-        other_layout.addWidget(self.advanced_wps_button)
+        wps_row.addWidget(self.wps_button, 1)
+        wps_row.addWidget(self.advanced_wps_button, 1)
+        other_layout.addLayout(wps_row)
         risk_label = self._subsection_label("在线密码验证 · 高风险", other_group)
         risk_label.setProperty("risk", True)
         other_layout.addWidget(risk_label)
@@ -77,6 +99,12 @@ class CaptureToolPanel(QWidget):
         self.password_button.setProperty("riskAction", True)
         other_layout.addWidget(self.password_button)
         root.addWidget(other_group)
+        # “打开包存储目录”独立放在其他方式组下方：它是取结果入口，不属于抓包手段；
+        # 跑出可用包时用户第一时间来这里取结果。
+        self.open_dir_button = self._button(self, "打开包存储目录", "open_output_dir")
+        # 该按钮比普通动作按钮高三分之一，在窄栏里更显眼，方便跑出结果后一眼找到。
+        self.open_dir_button.setFixedHeight(35)
+        root.addWidget(self.open_dir_button)
         root.addStretch(1)
 
         self.load_settings(settings)
@@ -229,6 +257,21 @@ class CaptureToolPanel(QWidget):
         if button.isEnabled() and not enabled and button.hasFocus():
             self.setFocus(Qt.OtherFocusReason)
         button.setEnabled(enabled)
+
+    def set_result_available(self, has_result):
+        """有可用抓包产物时把“打开包存储目录”置绿，提示用户去取结果。
+
+        参数 has_result 为真表示当前会话已跑出可跑包产物；断开连接后快照清空，
+        调用方会重新传入假值恢复原色。QSS 用 hasCaptureResult 属性区分颜色。
+        """
+
+        has_result = bool(has_result)
+        if bool(self.open_dir_button.property("hasCaptureResult")) == has_result:
+            return
+        self.open_dir_button.setProperty("hasCaptureResult", has_result)
+        self.open_dir_button.style().unpolish(self.open_dir_button)
+        self.open_dir_button.style().polish(self.open_dir_button)
+        self.open_dir_button.update()
 
     @staticmethod
     def _sync_running_visual(button, running):

@@ -16,17 +16,20 @@ class DependencySection:
         )
         self.checks = {}
         self.statuses = {}
+        # 各功能总开关：关掉后常规页对应入口停用（下次检查依赖后生效）。
+        # 悬停提示只讲人话：这个开关管哪个按钮、关掉有啥影响。
         features = (
-            ("scan", "信号扫描"),
-            ("pmkid", "PMKID"),
-            ("handshake", "常规抓包"),
-            ("wps", "秒 Pin"),
-            ("password", "猜密码"),
+            ("scan", "信号扫描", "管“开始扫描”按钮。关掉后不能扫周围 Wi-Fi；扫描只读信号，不改路由器配置。"),
+            ("pmkid", "PMKID", "管“开始 PMKID 抓包”按钮。关掉后不能做 PMKID 采集；PMKID 是被动收包，不发断连。"),
+            ("handshake", "常规抓包", "管“开始常规抓包”按钮。关掉后不能定向抓握手；只抓你勾选的目标。"),
+            ("wps", "秒 Pin", "管秒 Pin 和高级 Pin 入口。跑在路由器上，耗时长，部分路由器会锁 WPS，导致后续连不上。"),
+            ("password", "猜密码", "管“开始猜密码”入口。高风险：会改路由器无线和网络配置（动前先备份），只能测自己的网络。"),
         )
         enabled = settings.get("enabled_features", {})
-        for key, title in features:
+        for key, title, tip in features:
             checkbox = QCheckBox(title, self.card)
             checkbox.setObjectName("captureCheckBox")
+            checkbox.setToolTip(tip)
             checkbox.setChecked(bool(enabled.get(key, True)))
             status = QLabel("未检测", self.card)
             status.setObjectName("captureStatusValue")
@@ -43,6 +46,10 @@ class DependencySection:
             checkbox.toggled.connect(lambda _checked, feature=key: action_callback(f"feature:{feature}"))
         self.install_button = QPushButton("检查并安装路由器依赖", self.card)
         self.install_button.setObjectName("captureSecondaryButton")
+        self.install_button.setToolTip(
+            "检查路由器上缺哪些抓包软件，安装前会列出清单让你确认。\n"
+            "装的是路由器端软件，不动 Windows；连不上路由器时点不了。"
+        )
         self.install_button.setEnabled(False)
         self.install_button.clicked.connect(lambda: action_callback("install_dependencies"))
         self.layout.addWidget(self.install_button)

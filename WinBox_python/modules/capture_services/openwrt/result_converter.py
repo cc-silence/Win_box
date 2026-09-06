@@ -3,6 +3,7 @@
 import re
 import shutil
 import struct
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -81,83 +82,432 @@ _PCAP_DLT_80211 = 105
 
 _EAPOL_LLC = b"\xaa\xaa\x03\x00\x00\x00\x88\x8e"
 
+# EAPOL-Key 描述符：只认 WPA2 常用的 1/2/3；254（SAE 等）不计入握手。
+_KEY_DESCRIPTOR_IDS = (1, 2, 3)
 
-def scan_eapol_presence(cap_path, max_bytes=64 * 1024 * 1024):
-    """扫描 CAP 本地文件中是否存在 EAPOL 帧。
+# Key Information 位（大端）：类型、ACK、MIC、Secure 决定 M1-M4。
+_KEY_TYPE_PAIRWISE = 0x0008
+_KEY_ACK = 0x0080
+_KEY_MIC = 0x0100
+_KEY_SECURE = 0x0200
 
-    参数：cap_path 是已下载的原始包；max_bytes 是扫描上限，超限只看前部。
-    返回值：True（发现 EAPOL）、False（扫完确认没有）、None（魔数/链路类型不
-    支持或文件损坏，无法判断）。只做存在性初筛，不做 M1-M4 完整性匹配；是否
-    构成完整握手仍由后续转换器确认。纯标准库解析，不依赖外部工具。
+# M1 附带的 PMKID 密钥数据标识：DD 14 00 0F AC 01 + 16 字节 PMKID。
+_PMKID_KDE_PREFIX = b"\xdd\x14\x00\x0f\xac\x01"
+
+
+@dataclass(frozen=True)
+class HandshakeAnalysis:
+    """一次 CAP 的 EAPOL 结构分析结论。
+
+    status 取值：complete（M1-M4 齐全）、m1m2（可跑包的最小集）、pmkid（含可跑包
+    PMKID）、partial（零散 EAPOL）、none（确认没有）、unknown（无法判断）。
+    detail 是给用户看的一句话；ap/sta 是匹配到的双方 MAC（无匹配为空）。
+    结构匹配不验证 MIC（没有密码验不了），最终以跑包为准。
     """
 
+    status: str
+    detail: str
+    ap: str = ""
+    sta: str = ""
+
+
+@dataclass
+class _PairFrames:
+    """同一对 AP/STA 收集到的各类 EAPOL-Key 帧详情。
+
+    每个 kind 存帧详情字典列表：nonce、replay、mic（16 字节）、eapol（完整
+    802.1X 报文）；pmkid 为该对是否见过带 PMKID 的 M1；other 为其他 EAPOL 计数。
+    """
+
+    m1: list = field(default_factory=list)
+    m2: list = field(default_factory=list)
+    m3: list = field(default_factory=list)
+    m4: list = field(default_factory=list)
+    pmkid: bool = False
+    pmkid_hex: str = ""
+    other: int = 0
+
+
+def _format_mac(raw):
+    """将 6 字节 MAC 转为大写冒号形式，长度不足返回空串。"""
+
+    if len(raw) != 6:
+        return ""
+    return ":".join(f"{value:02X}" for value in raw)
+
+
+def _parse_eapol_key_frame(frame, has_radiotap):
+    """解析单个 802.11 帧中的 EAPOL-Key。
+
+    返回值：帧详情字典（含 ap/sta/kind/nonce/replay/mic/eapol/has_pmkid/pmkid_hex）；
+    其他类型 EAPOL 返回 {"kind": "other"} 仅记存在性；无关帧返回 None。
+    WDS/IBSS 帧不归因；全零 nonce、组密钥、未知描述符一律不计入握手。
+    eapol 是从 802.1X 头开始的完整报文（供 22000 用）。
+    """
+
+    offset = 0
+    if has_radiotap:
+        if len(frame) < 4:
+            return None
+        tap_len = frame[2] | (frame[3] << 8)
+        if tap_len <= 0 or tap_len > len(frame):
+            return None
+        offset = tap_len
+    if len(frame) < offset + 24:
+        return None
+    frame_control = frame[offset] | (frame[offset + 1] << 8)
+    if (frame_control >> 2) & 0x03 != 0x02:
+        return None
+    to_ds = bool(frame_control & 0x0100)
+    from_ds = bool(frame_control & 0x0200)
+    if to_ds == from_ds:
+        return None
+    addr1 = frame[offset + 4:offset + 10]
+    addr2 = frame[offset + 10:offset + 16]
+    if len(addr1) < 6 or len(addr2) < 6:
+        return None
+    if from_ds:
+        ap, sta = bytes(addr2), bytes(addr1)
+    else:
+        ap, sta = bytes(addr1), bytes(addr2)
+    offset += 24
+    if (frame_control >> 4) & 0x0F >= 8:
+        offset += 2
+    if frame[offset:offset + 8] != _EAPOL_LLC:
+        return None
+    offset += 8
+    if len(frame) < offset + 4:
+        return {"kind": "other"}
+    if frame[offset + 1] != 3:
+        return {"kind": "other"}
+    eapol_len = (frame[offset + 2] << 8) | frame[offset + 3]
+    eapol = bytes(frame[offset:offset + 4 + eapol_len])
+    if len(eapol) < 4 + eapol_len:
+        return {"kind": "other"}
+    key_off = offset + 4
+    if len(frame) < key_off + 95:
+        return {"kind": "other"}
+    descriptor = frame[key_off]
+    info = (frame[key_off + 1] << 8) | frame[key_off + 2]
+    replay = int.from_bytes(frame[key_off + 5:key_off + 13], "big")
+    nonce = bytes(frame[key_off + 13:key_off + 45])
+    mic = bytes(frame[key_off + 77:key_off + 93])
+    if descriptor not in _KEY_DESCRIPTOR_IDS:
+        return {"kind": "other"}
+    if (info & _KEY_TYPE_PAIRWISE) == 0:
+        return {"kind": "other"}
+    ack = bool(info & _KEY_ACK)
+    mic_flag = bool(info & _KEY_MIC)
+    secure = bool(info & _KEY_SECURE)
+    if ack and not mic_flag and not secure:
+        kind = "m1"
+    elif mic_flag and not ack and not secure:
+        kind = "m2"
+    elif ack and mic_flag and not secure:
+        kind = "m3"
+    elif mic_flag and not ack and secure:
+        kind = "m4"
+    else:
+        return {"kind": "other"}
+    # M4 的 nonce 字段按协议就是全零，不能按“零 nonce 无效”丢弃；M1/M2/M3
+    # 出现全零 nonce 说明不是正常握手帧，仍不计入。
+    if nonce == bytes(32) and kind != "m4":
+        return {"kind": "other"}
+    has_pmkid = False
+    pmkid_hex = ""
+    if kind == "m1":
+        keydata_len = (frame[key_off + 93] << 8) | frame[key_off + 94]
+        keydata = frame[key_off + 95:key_off + 95 + keydata_len]
+        at = keydata.find(_PMKID_KDE_PREFIX)
+        if at >= 0 and len(keydata) >= at + 22 and any(keydata[at + 6:at + 22]):
+            has_pmkid = True
+            pmkid_hex = bytes(keydata[at + 6:at + 22]).hex()
+    return {
+        "kind": kind,
+        "ap": _format_mac(ap),
+        "sta": _format_mac(sta),
+        "nonce": nonce,
+        "replay": replay,
+        "mic": mic,
+        "eapol": eapol,
+        "has_pmkid": has_pmkid,
+        "pmkid_hex": pmkid_hex,
+    }
+
+
+def analyze_handshake_cap(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
+    """分析 CAP 本地文件中的 EAPOL 握手结构。
+
+    参数：cap_path 是已下载的原始包；bssid 为空时评估全文件最优的一对，
+    否则只评估该 AP 参与的帧；max_bytes 是扫描上限，超限只看前部。
+    返回值：(HandshakeAnalysis, pairs)，pairs 是 per-(ap, sta) 的帧详情，
+    供 22000 生成复用，避免二次走查。纯标准库解析，不依赖外部工具；
+    不验证 MIC，最终以跑包为准。
+    """
+
+    analysis, pairs = _analyze_detailed(cap_path, bssid, max_bytes)
+    return analysis, pairs
+
+
+def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
+    """走查并排名，返回 (HandshakeAnalysis, pairs)。"""
+
+    target = str(bssid or "").strip().upper()
     try:
         with open(cap_path, "rb") as handle:
             blob = handle.read(max_bytes + 1)
     except OSError:
-        return None
+        return HandshakeAnalysis("unknown", "原始包无法读取。"), {}
     truncated = len(blob) > max_bytes
     blob = blob[:max_bytes]
     if len(blob) < 24:
-        return None
+        return HandshakeAnalysis("unknown", "原始包为空或已损坏。"), {}
     endian = _PCAP_MAGICS.get(blob[0:4])
     if endian is None:
-        return None
+        return HandshakeAnalysis("unknown", "原始包不是可识别的 pcap 格式。"), {}
     try:
         dlt = struct.unpack(endian + "H", blob[20:22])[0]
     except struct.error:
-        return None
+        return HandshakeAnalysis("unknown", "原始包文件头损坏。"), {}
     if dlt not in (_PCAP_DLT_RADIO, _PCAP_DLT_80211):
-        return None
+        return HandshakeAnalysis("unknown", "原始包链路类型不支持解析。"), {}
+    pairs = {}
+    eapol_total = 0
+    records = 0
     offset = 24
-    good = 0
+    incomplete_tail = False
     while offset + 16 <= len(blob):
         try:
             _ts_sec, _ts_frac, incl_len, _orig_len = struct.unpack(
                 endian + "IIII", blob[offset:offset + 16]
             )
         except struct.error:
-            return None
+            return HandshakeAnalysis("unknown", "原始包中部损坏，无法继续判断。"), {}
         body_start = offset + 16
         body_end = body_start + incl_len
         if incl_len <= 0 or incl_len > 100000 or _orig_len < incl_len:
-            # 记录头违反规范：对齐已不可信，给不出"没有"的结论。
-            return None
+            return HandshakeAnalysis("unknown", "原始包中部损坏，无法继续判断。"), {}
         if body_end > len(blob):
-            # 尾部被截断（常见于杀进程收尾）：前面已有好包则判无，否则无法判断。
-            return False if good > 0 else None
-        if _packet_has_eapol(blob[body_start:body_end], dlt == _PCAP_DLT_RADIO):
-            return True
-        good += 1
+            incomplete_tail = True
+            break
+        parsed = _parse_eapol_key_frame(
+            blob[body_start:body_end], dlt == _PCAP_DLT_RADIO
+        )
+        records += 1
+        if parsed is None:
+            offset = body_end
+            continue
+        if parsed.get("kind") == "other":
+            eapol_total += 1
+            offset = body_end
+            continue
+        ap, sta = parsed["ap"], parsed["sta"]
+        if target and ap != target:
+            offset = body_end
+            continue
+        eapol_total += 1
+        entry = pairs.setdefault((ap, sta), _PairFrames())
+        getattr(entry, parsed["kind"]).append(
+            {
+                "nonce": parsed["nonce"],
+                "replay": parsed["replay"],
+                "mic": parsed["mic"],
+                "eapol": parsed["eapol"],
+            }
+        )
+        if parsed["has_pmkid"]:
+            entry.pmkid = True
+            entry.pmkid_hex = entry.pmkid_hex or parsed["pmkid_hex"]
         offset = body_end
-    if truncated:
-        # 只看了前部，不能对剩余部分下结论。
+    if truncated and eapol_total == 0:
+        return HandshakeAnalysis("unknown", "只扫描了文件前部且未发现 EAPOL，无法判断。"), {}
+    best = _rank_pairs(pairs)
+    if best is not None:
+        return best, pairs
+    if eapol_total > 0:
+        return HandshakeAnalysis(
+            "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出可跑包组合，未保留文件。"
+        ), pairs
+    if records == 0 and incomplete_tail:
+        return HandshakeAnalysis("unknown", "原始包损坏，无法判断。"), {}
+    return HandshakeAnalysis("none", "包中未发现 EAPOL，本次空中没有发生握手。"), pairs
+
+
+def _find_m1m2(frames):
+    """在同对帧中找 RC 相等的 M1×M2 组合；找不到返回 None。
+
+    M2 回显 M1 的重放计数，这是挑战对可用的基本条件（更宽松的缺口留给跑包时的
+    nonce 纠错，本工具只写严格有效的组合）。
+    """
+
+    for first in frames.m1:
+        for second in frames.m2:
+            if first["replay"] == second["replay"]:
+                return first, second
+    return None
+
+
+def _find_complete(frames):
+    """找 M1-M4 完整组合：M1×M2 配对成功，且存在 M3×M4 使 RC3==RC2+1、双方 nonce
+    各自一致；找不到返回 None。"""
+
+    pair = _find_m1m2(frames)
+    if pair is None:
         return None
-    return False if good > 0 else None
+    first, second = pair
+    for third in frames.m3:
+        for fourth in frames.m4:
+            if (
+                third["replay"] == second["replay"] + 1
+                and fourth["replay"] == third["replay"]
+                and third["nonce"] == first["nonce"]
+                and fourth["nonce"] == second["nonce"]
+            ):
+                return first, second, third, fourth
+    return None
 
 
-def _packet_has_eapol(frame, has_radiotap):
-    """判断单个 802.11 帧是否携带 EAPOL；长度不足一律按没有处理。"""
+def _select_best(pairs):
+    """选出最优可跑包组合，返回 (verdict, ap, sta, frames)。
 
-    offset = 0
-    if has_radiotap:
-        if len(frame) < 4:
-            return False
-        tap_len = frame[2] | (frame[3] << 8)
-        if tap_len <= 0 or tap_len > len(frame):
-            return False
-        offset = tap_len
-    if len(frame) < offset + 24:
-        return False
-    frame_control = frame[offset] | (frame[offset + 1] << 8)
-    if (frame_control >> 2) & 0x03 != 0x02:
-        return False
-    offset += 24
-    if (frame_control & 0x0300) == 0x0300:
-        offset += 6
-    if (frame_control >> 4) & 0x0F >= 8:
-        offset += 2
-    return frame[offset:offset + 8] == _EAPOL_LLC
+    verdict 取 complete/m1m2/pmkid；frames 是组合用到的帧详情：
+    complete 为 (m1, m2, m3, m4)，m1m2 为 (m1, m2)，pmkid 为 (m1_with_pmkid,)。
+    选不出返回 None。
+    """
+
+    best_pmkid = None
+    for (ap, sta), entry in pairs.items():
+        combo = _find_complete(entry)
+        if combo is not None:
+            first, second, third, fourth = combo
+            return ("complete", ap, sta, (first, second, third, fourth))
+        pair = _find_m1m2(entry)
+        if pair is not None:
+            return ("m1m2", ap, sta, pair)
+        if entry.pmkid and best_pmkid is None:
+            pmkid_frame = next(
+                (frame for frame in entry.m1 if frame.get("pmkid_hex")), None
+            )
+            if pmkid_frame is not None:
+                best_pmkid = ("pmkid", ap, sta, (pmkid_frame,))
+    return best_pmkid
+
+
+def _rank_pairs(pairs):
+    """从多对 AP/STA 中选出最优结论，complete > m1m2 > pmkid。"""
+
+    selected = _select_best(pairs)
+    if selected is None:
+        return None
+    verdict, ap, sta, _frames = selected
+    short = f"{ap} 与 {sta}"
+    if verdict == "complete":
+        return HandshakeAnalysis(
+            "complete",
+            f"抓到完整四次握手（M1-M4，{short}），可以跑包，最终以跑包为准。",
+            ap,
+            sta,
+        )
+    if verdict == "m1m2":
+        return HandshakeAnalysis(
+            "m1m2",
+            f"抓到 M1+M2（{short}），可以跑包，最终以跑包为准。",
+            ap,
+            sta,
+        )
+    return HandshakeAnalysis(
+        "pmkid",
+        f"发现 PMKID（{short}），可以跑包，最终以跑包为准。",
+        ap,
+        sta,
+    )
+
+
+def _flat_mac(mac):
+    """去掉冒号并小写，供 22000 行使用。"""
+
+    return str(mac or "").replace(":", "").lower()
+
+
+def _eapol_22000_line(ssid, ap, sta, first, second, pair):
+    """构造 WPA*02 行：MIC 取自 M2，ANonce 取自 M1，EAPOL 取自 M2 完整报文。"""
+
+    return "*".join(
+        [
+            "WPA",
+            "02",
+            bytes(second["mic"]).hex(),
+            _flat_mac(ap),
+            _flat_mac(sta),
+            bytes(str(ssid or "").encode("utf-8", errors="replace")).hex(),
+            bytes(first["nonce"]).hex(),
+            bytes(second["eapol"]).hex(),
+            pair,
+        ]
+    )
+
+
+def _pmkid_22000_line(ssid, ap, sta, pmkid_hex):
+    """构造 WPA*01 行：PMKID 来自 M1 密钥数据。"""
+
+    return "*".join(
+        [
+            "WPA",
+            "01",
+            pmkid_hex.lower(),
+            _flat_mac(ap),
+            _flat_mac(sta),
+            bytes(str(ssid or "").encode("utf-8", errors="replace")).hex(),
+            "",
+            "",
+            "01",
+        ]
+    )
+
+
+def write_22000(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
+    """把 CAP 中的可跑包组合写成 Hashcat 22000 文件。
+
+    参数：ssid 是目标信号名（隐藏或空则拒绝，跑包离不开 SSID）；bssid 限定目标
+    AP；out_path 是输出路径。返回值：输出 Path。行格式遵循 hashcat 官方规范
+    （WPA*02/*01 九字段）；M1-M4 齐全时额外写 M2+M3 授权行。无可跑包组合时抛
+    RuntimeError，调用方保留原始包。
+    """
+
+    ssid_text = str(ssid or "").strip()
+    if not ssid_text or ssid_text == "__hidden__":
+        raise RuntimeError("SSID 未知，无法生成 22000（跑包需要 SSID）。")
+    analysis, pairs = _analyze_detailed(cap_path, bssid, max_bytes)
+    if analysis.status == "unknown":
+        raise RuntimeError(f"原始包无法解析，不能生成 22000：{analysis.detail}")
+    lines = []
+    for (ap, sta), entry in pairs.items():
+        if str(ap).upper() != str(bssid or "").strip().upper() and bssid:
+            continue
+        combo = _find_complete(entry)
+        if combo is not None:
+            first, second, third, fourth = combo
+            lines.append(_eapol_22000_line(ssid_text, ap, sta, first, second, "00"))
+            if third["replay"] == second["replay"] + 1:
+                lines.append(_eapol_22000_line(ssid_text, ap, sta, first, second, "02"))
+            continue
+        pair = _find_m1m2(entry)
+        if pair is not None:
+            first, second = pair
+            lines.append(_eapol_22000_line(ssid_text, ap, sta, first, second, "00"))
+            continue
+        if entry.pmkid and entry.pmkid_hex:
+            lines.append(_pmkid_22000_line(ssid_text, ap, sta, entry.pmkid_hex))
+    seen = []
+    for line in lines:
+        if line not in seen:
+            seen.append(line)
+    if not seen:
+        raise RuntimeError("包中没有可跑包组合（需要 M1+M2 或 PMKID），不生成 22000。")
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(seen) + "\n", encoding="ascii")
+    return out_path
 
 
 class CaptureResultConverter:

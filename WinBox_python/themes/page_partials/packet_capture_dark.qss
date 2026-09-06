@@ -82,7 +82,15 @@ QWidget#captureToolPanel QPushButton#downloadActionButton {
 }
 QWidget#captureToolPanel QPushButton#downloadActionButton[riskAction="true"] { color: #e2bc68; border-color: #6a5731; }
 QWidget#captureToolPanel QPushButton#downloadActionButton[riskAction="true"]:hover { background: #3a3020; border-color: #a88339; }
+QWidget#captureToolPanel QPushButton#downloadActionButton[hasCaptureResult="true"] { color: #7ee2a8; border-color: #2e6b47; }
+QWidget#captureToolPanel QPushButton#downloadActionButton[hasCaptureResult="true"]:hover { background: #1d2f26; border-color: #3f9c63; }
 QFrame#captureDependencyRow { background: transparent; }
+/* 路由器信号管理列表：分组标题、空提示和单行卡片。 */
+QLabel#captureSignalSectionTitle { color: #f4f6f8; font: __BODY_PT__pt "__FONT_FAMILY__"; padding-top: 8px; border: none; background: transparent; }
+QLabel#captureSignalEmpty { color: #8794a5; padding: 2px 12px; border: none; background: transparent; }
+QFrame#captureSignalRow { background: #1c2127; border: 1px solid #2d353f; border-radius: 6px; }
+QFrame#captureSignalRow QLabel { background: transparent; border: none; }
+QFrame#captureSignalRow QPushButton#captureSecondaryButton { min-height: 24px; padding: 2px 10px; }
 QPushButton#captureSecondaryButton { background: #24282e; color: #f4f6f8; border: 1px solid #343b45; border-radius: 5px; min-height: 28px; padding: 4px 10px; }
 QPushButton#captureSecondaryButton:hover { background: #303742; border-color: #0078d4; }
 QPushButton#captureSecondaryButton[connectionActionState="login"] { background: #24517a; border-color: #3978aa; color: #ffffff; }

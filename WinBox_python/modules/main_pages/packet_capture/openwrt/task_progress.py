@@ -1,7 +1,7 @@
 """OpenWrt 抓包任务进度组件。"""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QWidget
 
 
 class CaptureTaskProgress(QWidget):
@@ -13,6 +13,9 @@ class CaptureTaskProgress(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("captureTaskProgress")
+        # 纵向固定：外层 QVBoxLayout 不会拉伸本行；中间弹性空白把它顶在表格区
+        # 最下方，剩余空间留在表格与进度条之间而不是把进度条自身拉高。
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         # 空闲时整行隐藏，避免没有真实任务却长期显示无意义的 0%。
         self.hide()
         layout = QHBoxLayout(self)

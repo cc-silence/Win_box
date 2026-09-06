@@ -1,0 +1,94 @@
+# WinBox_python 维护规则
+
+本文件只适用于 `WinBox_python/`。同时遵守仓库根 `AGENTS.md`；仅在处理抓包模块时读取抓包专项规则。
+
+## 项目与入口
+
+- WinBox 是 PySide6 Windows GUI 工具箱，入口为 `python main.py`。
+- `modules/ui_main.py` 和 `modules/resources_rc.py` 是生成文件，无源 `.qrc`；除非没有正规替代方案，否则不要手改。
+- 页面层 → 服务层 → 平台层/工具层；服务层和平台层禁止反向导入页面。
+- Windows 专用命令、路径、权限和进程操作集中在 `platform_services`，当前不额外实现无需求的 Linux 行为。
+- 新职责按业务域放入 `*_pages`、`*_services`、`*_manager` 等清晰目录，不堆进 `main.py` 或已有大文件。
+- 文件超过 800 行时评估拆分；超过 1200 行时除紧急缺陷外不再追加新职责。
+
+## 核心文件
+
+- `main.py`：应用入口、`MainWindow`、主题切换编排。
+- `modules/app_settings.py`：运行时常量。
+- `modules/app_functions.py`：主题选中状态修正。
+- `modules/ui_functions.py`：窗口、菜单和侧边面板行为。
+- `modules/config_manager.py`：配置和可移植路径。
+- `modules/network_policy.py`：WinBox 代理、系统代理、直连。
+- `modules/interaction_guards.py`：关键操作防抖。
+- `modules/frameless_dialog.py`：统一无边框弹窗。
+- `modules/platform_services/local_gpo_firewall.py`：LocalGPO 防火墙。
+- `modules/main_pages/`、`settings_pages/`：页面层。
+- `download_services/`、`update_services/`、`version_services/`：业务服务层。
+
+## 主题、侧边栏与组件
+
+- 三种主题状态：默认主题、`dark.qss`、`light.qss`；切换链为 `toggleMainTheme()` → `applyThemeName()` → `applyThemeFile()` → `refreshSidebarIcons()`。
+- 颜色、边框、背景和按钮视觉写入 QSS；Python 只维护结构、状态和业务。新增界面同时覆盖深色和亮色主题。
+- 侧边栏图标必须继续使用 QSS `background-image`，禁止改为 `setIcon()`；折叠依赖裁剪、透明左边框和内边距组合。
+- 标题栏等普通图标按钮可用 `setIcon()`：亮色图标走 `get_theme_icon()`；QSS 图标亮色走 `generate_dark_icon_file()`。
+- 新增控件、页面或弹窗前，依次搜索 `common_widgets/`、`folder_dialogs.py`、`settings_widgets.py`、`dialog_form_helpers.py` 和相似页面；两处以上复用的结构抽为公共组件。
+- 弹窗继承 `FramelessDialog`，禁止使用不跟随主题的 `QInputDialog` 和 `QMessageBox`。
+- 新增公共组件时同步更新 `common_widgets/README.md`。
+- 用户不易理解或存在风险的设置项提供直白 tooltip，说明作用、影响、默认建议和风险。
+- 未经用户明确要求，不改变现有视觉布局或风格。
+
+## 配置、路径与执行一致性
+
+- 运行期配置按功能拆分；项目内路径保存为 `{APP_DIR}`，下载目录优先 `{USER_DOWNLOADS}`，不得保存开发机绝对路径。
+- 界面可显示解析后的真实路径，保存时转换回可移植路径。
+- 界面显示、配置保存/标准化、执行器读取必须同时生效；不支持的功能隐藏或禁用，禁止只做界面或只保存配置。
+- 删除、覆盖或替换前校验文件存在、格式/签名或压缩包可用；备份和恢复必须成对设计。
+- 资源缺失不得崩溃，应使用占位、禁用或明确提示，并包含资源、原因和处理建议。
+- 软件配置树继续支持完整拖拽、文件夹和下载项右键操作、独立编辑窗口以及启用状态；树保存于 `config/software_items.json`。
+
+## 后台任务、日志与内存
+
+- 主线程只负责界面和交互；下载、检测、脚本、外部工具与其他耗时操作放到后台，通过 Qt signal 或线程安全机制更新 UI。
+- 后台任务必须具备超时、取消、异常捕获和最终清理；禁止工作线程创建 QWidget/QDialog，禁止把 `QThread.terminate()` 当正常停止方式。
+- 页面释放不能误停仍由常驻服务管理的任务；常驻对象应有明确所有权，页面销毁时断开订阅并清理无用缓存。
+- 失败日志记录软件/资源、动作、执行模式、原因和建议；详细异常写日志，界面提示给普通用户阅读。成功流程不写无意义流水账。
+
+## Python、中文与验证
+
+- Python、QML、QSS、JSON 和 Markdown 使用 UTF-8；Windows 下写中文注释时不在 PowerShell 命令中直接嵌入中文。
+- 新增类和主要函数用清晰中文说明作用、参数、返回值和副作用；关键判断解释原因，不写逐行翻译式注释。
+- 修改 Python 后对所有改动的 `.py` 运行 `py_compile`，并扫描 mojibake、替换字符和异常连续问号。
+- 新增设置项至少检查保存、取消、重新打开回显以及对应执行路径；涉及主题或缩放时再做对应离屏验证。
+- 仅修改局部逻辑时执行相关编译和定向验证；不要自动运行完整构建。发布、依赖收集或打包逻辑变化时才运行 `python scripts/build_release.py`。
+- 无测试框架；常用命令：`python main.py`、`python -m py_compile .\main.py`。
+
+## 更新脚本工作目录
+
+- `user_scripts/update/` 是随包只读资源目录，不写下载包、解压文件、临时文件或运行中结果。
+- 自定义更新/后置脚本统一接收下载包、安装目录、目标目录、软件名称和可写工作目录 5 个参数；临时内容只放第 5 参数指定目录。
+- 脚本返回真实退出码；后置脚本同步等待，非零、超时、缺失、提权失败均使本次更新失败。
+- 管理员主脚本和后置脚本走同一 UAC 路径，并显式设置工作目录。
+- 外部工具执行前检查存在和可执行性，错误提示说明缺少内容及建议。
+
+## 更新管线顺序
+
+```text
+PRE:  验证签名 → 关闭进程 → 备份配置 → 更新前删除（非解压类）
+CORE: 策略核心（extract_copy 解压成功后内部执行 pre-delete）
+POST: 更新后删除 → 额外复制 → 重命名 → 快捷方式 → 添加防火墙规则 → 恢复备份
+```
+
+- 备份先于所有破坏性操作。
+- `extract_copy` 必须先成功解压，再执行删除和复制；其他策略的 pre-delete 位于 CORE 前。
+- CORE 失败必须恢复备份后再清理备份上下文。
+- 下载包由 `UpdateWorker` 在后置脚本成功后清理，收尾失败时保留现场。
+- 主线程修改的更新配置必须同步回实际传给 worker 的节点数据。
+
+## LocalGPO 防火墙
+
+- 持久规则统一通过 `modules/platform_services/local_gpo_firewall.py` 的公共接口维护；禁止业务代码直接写 Policies 运行键、调用 `netsh` 或 `New-NetFirewallRule` 创建持久规则。
+- 流程为 IGroupPolicyObject 写策略源 → `Save()` → `gpupdate` → ActiveStore 验证；仅看到注册表字符串不算生效。
+- 调用 `ensure_persistent_allow_rules()` / `remove_persistent_allow_rules()` 时使用稳定且唯一的 owner、解析后的绝对路径，并确认 EXE 存在。
+- 防火墙修改需验证策略源、`gpupdate`、ActiveStore、UAC 取消/超时和旧规则清理。
+- 发布包不依赖旧版外置 PowerShell helper。
+

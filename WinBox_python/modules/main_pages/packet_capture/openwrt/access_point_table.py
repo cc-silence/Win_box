@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QColor
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
 
 from modules.capture_services.openwrt.models import AccessPointCaptureState
@@ -38,13 +38,19 @@ class AccessPointTable(QTableWidget):
         header = self.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
         header.setStretchLastSection(True)
+        # 表头整行字号放大三分之一，表头高度按放大后的字适配；内容格保持原字号。
+        header_font = self._header_font()
+        for index in range(self.columnCount()):
+            self.horizontalHeaderItem(index).setFont(header_font)
+        header.setFixedHeight(QFontMetrics(header_font).height() + 8)
         # 左侧行号栏只放序号：按当前字体算出三位数宽度，避免写死像素在高 DPI 下被夹。
         self.verticalHeader().setFixedWidth(self.fontMetrics().horizontalAdvance("999") + 12)
-        for index, width in enumerate((72, 150, 180, 88, 72, 80, 66, 100)):
+        for index, width in enumerate((86, 150, 180, 88, 72, 80, 66, 100)):
             self.setColumnWidth(index, width)
         self._points = ()
         self._updating = False
         self._restoring_column_widths = False
+        self._fit_height_to_content()
         self.itemChanged.connect(self._on_item_changed)
         self.customContextMenuRequested.connect(self._open_context_menu)
         header.sectionResized.connect(self._column_width_changed)
@@ -136,9 +142,8 @@ class AccessPointTable(QTableWidget):
                 row = rows_by_bssid.get(point.bssid)
                 if row is None:
                     continue
+                self._refresh_status_cell(row, point)
                 status_item = self.item(row, 0)
-                status_item.setText(self._status_text(point.capture_state))
-                status_item.setToolTip(self._status_tooltip(point.capture_state))
                 if status_item.checkState() != (Qt.Checked if point.selected else Qt.Unchecked):
                     status_item.setCheckState(Qt.Checked if point.selected else Qt.Unchecked)
                 self.item(row, 2).setText(point.ssid or "<隐藏网络>")
@@ -191,8 +196,7 @@ class AccessPointTable(QTableWidget):
         for point in self._points:
             row = self.rowCount()
             self.insertRow(row)
-            status_item = QTableWidgetItem(self._status_text(point.capture_state))
-            status_item.setToolTip(self._status_tooltip(point.capture_state))
+            status_item = QTableWidgetItem()
             status_item.setData(Qt.UserRole, point.bssid)
             status_item.setFlags(status_item.flags() | Qt.ItemIsUserCheckable)
             status_item.setCheckState(Qt.Checked if point.selected else Qt.Unchecked)
@@ -212,9 +216,23 @@ class AccessPointTable(QTableWidget):
             )
             for column, item in enumerate(values):
                 self.setItem(row, column, item)
+            self._refresh_status_cell(row, point)
             self._apply_row_highlight((bssid_item, ssid_item, client_item), point)
         self.setSortingEnabled(True)
         self._updating = False
+        self._fit_height_to_content()
+
+    def _fit_height_to_content(self, max_rows=15):
+        """表格高度按内容封顶，多余空间让给下方信息窗。
+
+        行数少时不再撑出大空白；超过上限则内部滚动。用户仍可用分隔条手动分配。
+        """
+
+        shown = min(max(self.rowCount(), 0), max_rows)
+        height = self.horizontalHeader().height() + self.frameWidth() * 2
+        for row in range(shown):
+            height += self.sizeHintForRow(row)
+        self.setMaximumHeight(max(height, self.horizontalHeader().height()))
 
     @staticmethod
     def _item(text, center=False):
@@ -223,25 +241,50 @@ class AccessPointTable(QTableWidget):
             item.setTextAlignment(Qt.AlignCenter)
         return item
 
+    def _header_font(self):
+        """返回放大三分之一的表头字体，整行共用。"""
+
+        font = QFont(self.font())
+        if font.pointSizeF() > 0:
+            font.setPointSizeF(font.pointSizeF() * 4.0 / 3.0)
+        return font
+
     @staticmethod
     def _status_text(state):
         return {
             AccessPointCaptureState.PENDING: "待处理",
             AccessPointCaptureState.PARTIAL: "部分结果",
-            AccessPointCaptureState.CAPTURED: "已完成",
+            AccessPointCaptureState.CAPTURED: "已有可用包",
             AccessPointCaptureState.FAILED: "失败",
         }.get(state, "待处理")
 
     @staticmethod
     def _status_tooltip(state):
-        """解释状态列含义；部分结果表示原始包已保存但尚未验证出有效握手。"""
+        """解释状态列含义；部分结果表示空中有 EAPOL 反应但未凑出可跑包组合。"""
 
         return {
             AccessPointCaptureState.PENDING: "尚未对该目标抓包。",
-            AccessPointCaptureState.PARTIAL: "原始包已保存，但尚未验证是否包含有效握手，结果转换完成后更新。",
-            AccessPointCaptureState.CAPTURED: "已验证出有效结果。",
+            AccessPointCaptureState.PARTIAL: "抓到零散 EAPOL 但未凑出可跑包组合，未保留文件，值得延长或重试。",
+            AccessPointCaptureState.CAPTURED: "已抓到可跑包结果，文件已落盘，最终以跑包为准；重复抓取没有意义，右键批量勾选会自动跳过。",
             AccessPointCaptureState.FAILED: "抓取失败，原因见左侧信息窗。",
         }.get(state, "")
+
+    def _refresh_status_cell(self, row, point):
+        """刷新状态文字、说明与已出可用包的高亮。
+
+        已出可用包的状态格用主题绿显示，一眼可辨；其他状态恢复默认前景，
+        避免旧高亮残留。QSS 写不出按行条件，只能在代码里按当前主题设前景色。
+        """
+
+        status_item = self.item(row, 0)
+        status_item.setText(self._status_text(point.capture_state))
+        status_item.setToolTip(self._status_tooltip(point.capture_state))
+        if point.capture_state == AccessPointCaptureState.CAPTURED:
+            status_item.setForeground(
+                QColor("#7ee2a8" if not detect_light_theme(self) else "#0f7a3d")
+            )
+        else:
+            status_item.setData(Qt.ForegroundRole, None)
 
     @staticmethod
     def _wps_text(point):
@@ -320,7 +363,12 @@ class AccessPointTable(QTableWidget):
         self._select_matching(lambda point: point.wps_supported and not point.wps_locked)
 
     def _select_clients(self):
-        self._select_matching(lambda point: bool(point.clients))
+        """勾选有客户端的信号，但跳过已抓出可用包的，避免重复抓取。"""
+
+        self._select_matching(
+            lambda point: bool(point.clients)
+            and point.capture_state != AccessPointCaptureState.CAPTURED
+        )
 
     def _select_matching(self, predicate):
         with self._stable_update(True):

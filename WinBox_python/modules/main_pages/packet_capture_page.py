@@ -66,6 +66,9 @@ class PacketCapturePage(QFrame):
             "登录后会显示设备探测、SFTP 和抓包依赖检查结果。\n"
             "依赖安装失败时，详细原因和处理建议也会保留在这里。",
         )
+        self.signal_info_panel = self._create_info_panel(
+            saved_font_delta, "路由器信号管理信息", "",
+        )
         self.windows_tab = WindowsCaptureTab(self.capture_service, self.tabs)
         self.openwrt_tab = OpenWrtPage(
             self.capture_service,
@@ -73,6 +76,7 @@ class PacketCapturePage(QFrame):
             self.info_panel,
             self.settings_info_panel,
             self.tabs,
+            signal_info_panel=self.signal_info_panel,
         )
         self.tabs.addTab(self.windows_tab, "网卡抓包")
         self.tabs.addTab(self.openwrt_tab, "路由器抓包")
@@ -348,7 +352,11 @@ class PacketCapturePage(QFrame):
         return {"needed": True, "ap_channel": ap_channel or "未知"}
 
     def _start_openwrt_handshake(self):
-        """验证连接和单目标后，在主线程确认授权并启动被动定向任务。"""
+        """验证连接和目标后，在主线程确认授权并启动多目标定向任务。
+
+        支持一次勾选多个目标：逐个抓取，最多循环指定轮数，某轮已出可跑包结论的
+        目标不再重复。单目标与多目标走同一批量通道。
+        """
 
         snapshot = self.capture_service.openwrt_snapshot
         if snapshot.connection_state.value != "connected":
@@ -360,37 +368,48 @@ class PacketCapturePage(QFrame):
             return
         settings = self.openwrt_tab.connection_settings()
         selected = tuple(point.bssid for point in snapshot.access_points if point.selected)
-        if len(selected) != 1:
-            message = "定向任务需要恰好选择一个已扫描目标，请先扫描并在结果表中只勾选一个目标。"
+        if not selected:
+            message = "定向任务需要至少选择一个已扫描目标，请先扫描并在结果表中勾选目标。"
             self.info_panel.append_info(message, "warning")
-            MessageDialog("请选择单个目标", message, self).exec()
+            MessageDialog("请选择目标", message, self).exec()
             return
-        target_point = next(
-            (point for point in snapshot.access_points if point.bssid == selected[0]),
-            None,
-        )
-        takeover = self._needs_radio_takeover(snapshot, target_point)
-        if takeover is None:
-            message = "目标或设备无线信息缺失，无法判断是否需要接管无线网卡，请重新扫描后再试。"
-            self.info_panel.append_info(message, "warning")
-            MessageDialog("信息缺失", message, self).exec()
-            return
-        if takeover["needed"]:
+        target_points = [
+            point for point in snapshot.access_points if point.bssid in selected
+        ]
+        takeovers = []
+        for point in target_points:
+            takeover = self._needs_radio_takeover(snapshot, point)
+            if takeover is None:
+                message = "目标或设备无线信息缺失，无法判断是否需要接管无线网卡，请重新扫描后再试。"
+                self.info_panel.append_info(message, "warning")
+                MessageDialog("信息缺失", message, self).exec()
+                return
+            if takeover["needed"]:
+                takeovers.append(takeover)
+        if takeovers:
+            bands = sorted({item["band"] for item in takeovers})
+            ap_channel = next(
+                (str(item["ap_channel"]) for item in takeovers if item["ap_channel"]),
+                "未知",
+            )
             if not confirm_radio_takeover(
                 self,
-                takeover["band"],
-                f"信道 {takeover['target_channel']}",
-                takeover["ap_channel"],
+                "/".join(bands),
+                f"{len(takeovers)} 个目标跨信道" if len(target_points) > 1 else f"信道 {takeovers[0]['target_channel']}",
+                ap_channel,
             ):
                 return
             settings["allow_radio_takeover"] = True
-        # 单次确认：开关在设置页（默认关闭），这里按开关如实说明本次行为，不再加弹窗。
+        # 单次确认：开关在设置页，这里按开关如实说明本次行为，不再加弹窗。
+        names = [point.ssid or point.bssid for point in target_points[:3]]
+        scope_text = "、".join(names)
+        if len(target_points) > 3:
+            scope_text += f"等 {len(target_points)} 个目标"
         if bool(settings.get("active_deauth", False)):
-            client_count = len(getattr(target_point, "clients", ()) or ())
-            ssid_text = target_point.ssid or target_point.bssid
+            client_count = sum(len(getattr(point, "clients", ()) or ()) for point in target_points)
             if client_count:
                 start_text = (
-                    f"将对目标 {ssid_text} 的 {client_count} 个已发现客户端逐个发送少量"
+                    f"将对 {scope_text} 的已发现客户端逐个发送少量"
                     "去认证帧，迫使其短暂断线重连以产生握手；同时被动采集原始 CAP。\n\n"
                     "这些客户端会短暂断网（通常几秒自动恢复）。"
                     "只能用于自有或已获明确授权的网络。\n\n"
@@ -398,8 +417,8 @@ class PacketCapturePage(QFrame):
                 )
             else:
                 start_text = (
-                    f"目标 {ssid_text} 当前没有已发现的客户端，本次等同被动等待，"
-                    "不会发送任何去认证帧；任务结束后只保留原始 CAP。\n\n"
+                    f"{scope_text}当前没有已发现的客户端，本次等同被动等待，"
+                    "不会发送任何去认证帧；任务结束后只保留含可跑包组合的原始 CAP。\n\n"
                     "请确认你拥有相关设备和网络的管理或测试授权。"
                 )
             if ConfirmDialog(
@@ -412,9 +431,9 @@ class PacketCapturePage(QFrame):
                 return
         elif ConfirmDialog(
             "开始定向任务",
-            "将对所选单个目标进行限定时间的被动定向数据采集。\n\n"
-            "当前实现为被动等待，不执行主动断连，不修改 UCI；任务结束后只保留原始 CAP，"
-            "在转换验证完成前不代表已经获得有效结果。\n\n"
+            f"将对{scope_text}进行限定时间的定向数据采集，逐个抓取，最多循环指定轮数。\n\n"
+            "当前实现为被动等待，不执行主动断连，不修改 UCI；任务结束后只保留含可跑包组合的原始 CAP，"
+            "凑不出组合的不保留，在转换验证完成前不代表已经获得有效结果。\n\n"
             "请确认你拥有相关设备和网络的管理或测试授权。",
             self,
             yes_text="确认并开始",
@@ -428,7 +447,7 @@ class PacketCapturePage(QFrame):
         except Exception as exc:
             self.info_panel.append_info(f"结果目录无效：{exc}", "error")
             return
-        if not self.capture_service.capture_openwrt_handshake_async(settings, selected):
+        if not self.capture_service.capture_openwrt_handshakes_async(settings, selected):
             self.info_panel.append_info("当前任务条件不满足或已有任务运行，不能开始定向任务。", "warning")
     def _report_unhandled_action(self, action):
         """未接入动作的防御性反馈，发到动作所在的页面信息窗。"""
@@ -584,7 +603,7 @@ class PacketCapturePage(QFrame):
     def apply_scale(self):
         """应用主窗口最新缩放管理器并刷新页面尺寸和字体。"""
 
-        for panel in (self.info_panel, self.settings_info_panel):
+        for panel in (self.info_panel, self.settings_info_panel, self.signal_info_panel):
             panel._scale_manager = self.scale_manager
         self.style_mgr.apply_scale()
 
@@ -596,6 +615,7 @@ class PacketCapturePage(QFrame):
     def dispose(self):
         """页面级空闲释放前断开长期服务信号，不停止后台抓包会话。"""
 
+        self.openwrt_tab.dispose()
         try:
             self.capture_service.messageGenerated.disconnect(self.info_panel.append_info)
             self.capture_service.settingsMessageGenerated.disconnect(

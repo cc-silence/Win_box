@@ -73,6 +73,10 @@ class ConnectionSection:
         )
         self.login_button = QPushButton("登录", self.card)
         self.login_button.setObjectName("captureSecondaryButton")
+        self.login_button.setToolTip(
+            "用上面的地址账号连接 OpenWrt，顺带查出版本、无线网卡和已装软件。\n"
+            "连上后按钮变“登出”；抓包、装软件都必须先登录。"
+        )
         self.fingerprint_check = QCheckBox("保存此设备的主机指纹", self.card)
         self.fingerprint_check.setObjectName("captureCheckBox")
         self.fingerprint_check.setChecked(False)

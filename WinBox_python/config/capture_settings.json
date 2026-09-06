@@ -8,7 +8,7 @@
     "auto_open_dir": true
   },
   "openwrt": {
-    "last_tab": "capture",
+    "last_tab": "signals",
     "host": "192.168.11.1",
     "port": 22,
     "user": "root",
@@ -16,7 +16,7 @@
     "auth_method": "password",
     "private_key_path": "",
     "trusted_host_fingerprints": {
-      "192.168.11.1:22": "SHA256:2VTgxtZb3E3yJNeDiCzabGzu2YNLqCgTfrHz5qF7QEw"
+      "192.168.11.1:22": "SHA256:gEhAKAEAT/KSBzHxzDIYdfcESyndfck9MFaJIaUT1aQ"
     },
     "remember_host_fingerprint": true,
     "mode": "filter",
@@ -26,21 +26,23 @@
     "access_point_column_widths": [
       110,
       150,
-      144,
+      127,
       88,
-      72,
+      59,
       80,
       66,
-      186
+      182
     ],
     "refresh_seconds": 10,
     "idle_timeout_seconds": 180,
+    "handshake_rounds": 3,
+    "handshake_rounds_infinite": true,
     "remote_work_root": "/tmp/winbox-capture",
     "output_dir": "{USER_DOWNLOADS}\\winbox抓包",
     "auto_open_dir": true,
-    "keep_raw_capture": true,
+    "keep_raw_capture": false,
     "generate_22000": true,
-    "active_deauth": false,
+    "active_deauth": true,
     "online_dependency_install": true,
     "memory_warning_mb": 32,
     "memory_stop_mb": 5,

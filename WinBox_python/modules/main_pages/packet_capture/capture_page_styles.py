@@ -42,11 +42,15 @@ class CapturePageStyleManager:
         page = self.page
         page.light_theme = bool(enabled)
         self._apply_styles()
-        for panel in (page.info_panel, page.settings_info_panel):
+        for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel):
             panel.set_light_theme(enabled)
         from modules.common_widgets.sweep_button import SweepButton
         for button in page.findChildren(SweepButton):
             button.set_light_theme(page.light_theme)
+        # 图标按钮（密码显示、私钥、目录选择等）走 setIcon，必须在这里显式刷新，
+        # 否则亮色主题下继续显示白色图标。
+        from modules.common_widgets.icon_button import refresh_tool_button_icons
+        refresh_tool_button_icons(page, page.light_theme)
         # 图标按钮（密码显示、私钥、目录选择等）走 setIcon，必须在这里显式刷新，
         # 否则亮色主题下继续显示白色图标。
         from modules.common_widgets.icon_button import refresh_tool_button_icons
@@ -97,5 +101,5 @@ class CapturePageStyleManager:
             # 深灰缓存再交给 QSS，否则白色上下箭头几乎不可见。
             stylesheet = replace_light_theme_qss_icons(stylesheet)
         page.setStyleSheet(stylesheet)
-        for panel in (page.info_panel, page.settings_info_panel):
+        for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel):
             panel.refresh_font()

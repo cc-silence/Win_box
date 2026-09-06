@@ -4,7 +4,7 @@ import ipaddress
 import json
 import re
 import shutil
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from modules.capture_services.backends.base import CaptureBackend, CaptureBackendError
@@ -14,7 +14,9 @@ from modules.capture_services.openwrt.dependency_manager import OpenWrtDependenc
 from modules.capture_services.openwrt.device_probe import OpenWrtDeviceProbe
 from modules.capture_services.openwrt.device_probe import read_iwdev_complete
 from modules.capture_services.openwrt.handshake_capture import OpenWrtHandshakeCapture
+from modules.capture_services.openwrt.handshake_capture import HandshakeCaptureResult
 from modules.capture_services.openwrt.models import (
+    AccessPointInfo,
     CaptureTaskType,
     OpenWrtConnectionResult,
     OpenWrtSessionSnapshot,
@@ -26,6 +28,7 @@ from modules.capture_services.openwrt.pmkid_capture import OpenWrtPmkidCapture
 from modules.capture_services.openwrt.radio_session import OpenWrtRadioSession
 from modules.capture_services.openwrt.radio_takeover import OpenWrtRadioTakeover
 from modules.capture_services.openwrt.result_converter import finalize_result_file, safe_result_stem
+from modules.capture_services.openwrt.result_converter import unique_result_path, write_22000
 from modules.capture_services.openwrt.wireless_diagnostics import (
     collect_tool_failure_diagnostics,
 )
@@ -64,9 +67,115 @@ def _parse_phy_frequency(line):
     return int(match.group(1)) if match else None
 
 
+# 多目标定向任务最多循环轮数；每轮跳过已出可跑包结论的目标。
+_MAX_HANDSHAKE_ROUNDS = 3
+
+# 可跑包结论：命中即视为该目标完成，后续轮次跳过。
+_CONVERTIBLE_VERDICTS = frozenset({"complete", "m1m2", "pmkid"})
+
+
+def _maybe_drop_raw_cap(final_path, verdict, hc_path, settings):
+    """“保留原始”关闭且 22000 已生成时删除原始 CAP，只留转换产物。
+
+    参数：final_path 是已落盘的原始包；verdict 是解析结论；hc_path 是已生成的
+    22000（为空表示没生成）；settings 是任务配置。返回应记入结果的 CAP 路径：
+    删除成功返回空串。22000 未生成时一定保留原始包，不能把唯一证据删掉；
+    删除失败同样保留，避免静默丢失。
+    """
+
+    if (
+        bool((settings or {}).get("keep_raw_capture", True))
+        or verdict not in _CONVERTIBLE_VERDICTS
+        or not hc_path
+    ):
+        return str(final_path)
+    try:
+        Path(str(final_path)).unlink()
+    except OSError:
+        return str(final_path)
+    return ""
+
+
+def _ordered_results(latest, order):
+    """按原始目标顺序返回每目标最新一条结局；中断时未尝试的目标没有条目。"""
+
+    return tuple(latest[bssid] for bssid in order if bssid in latest)
+
+
+def _resolve_max_rounds(settings):
+    """从配置读取多目标轮数上限；勾选无限返回 None（直到手动停止或全部完成）。
+
+    数字非法时回退默认 3 轮，保证执行器永远有明确上限或明确的无限语义。
+    """
+
+    try:
+        source = dict(settings or {})
+    except (TypeError, ValueError):
+        source = {}
+    if source.get("handshake_rounds_infinite"):
+        return None
+    try:
+        return max(1, min(int(source.get("handshake_rounds", _MAX_HANDSHAKE_ROUNDS)), 99))
+    except (TypeError, ValueError):
+        return _MAX_HANDSHAKE_ROUNDS
+
+
+def _emit_target_message(message_callback, entry):
+    """把单个目标结局转成信息窗一条播报，级别按结论确定性区分。
+
+    不传 message_callback 时直接跳过，保持与旧调用完全兼容。
+    """
+
+    if message_callback is None:
+        return
+    name = entry.target.ssid or entry.target.bssid
+    result = entry.result
+    if result is None:
+        text = f"{name}：{entry.error or '本次未能完成。'}"
+        level = "error"
+    elif result.verdict in _CONVERTIBLE_VERDICTS:
+        text = f"{name}：{result.verdict_detail}"
+        level = "success"
+    elif result.verdict == "none":
+        text = f"{name}：未发现 EAPOL，未保留文件。"
+        level = "warning"
+    elif result.verdict == "partial":
+        text = f"{name}：{result.verdict_detail}"
+        level = "warning"
+    else:
+        text = f"{name}：{result.verdict_detail}"
+        level = "info"
+    message_callback(text, level)
+
+
+class _BatchInterrupted(Exception):
+    """批量任务被取消或 SSH 中断时的内部控制流，已完成部分保留。"""
+
+
+@dataclass(frozen=True)
+class HandshakeTargetResult:
+    """单个目标在本批次中的结局：成功时 result 有效，失败时 error 说明原因。"""
+
+    target: AccessPointInfo
+    result: HandshakeCaptureResult | None = None
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class HandshakeBatchResult:
+    """一批次多目标定向任务的汇总。
+
+    cancelled 为真表示中途被取消或 SSH 中断（已完成部分保留，note 说明原因）；
+    results 是按完成顺序的 HandshakeTargetResult 元组。
+    """
+
+    cancelled: bool
+    results: tuple
+    note: str = ""
+
+
 def _fail_with_site(exc, workspace):
     """把本地会话现场目录附到失败信息中；该目录失败时保留、成功时清理。"""
-
     try:
         site = str(workspace.local_dir)
     except Exception:
@@ -411,30 +520,264 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 progress_callback,
                 bool(settings.get("active_deauth", False)),
             )
+            if result.verdict in ("none", "partial"):
+                # 包里没有 EAPOL，或有 EAPOL 但凑不出可跑包组合，密码学上无价值，
+                # 不落盘；会话临时目录在成功清理时一并消失。
+                return replace(result, cap_path="")
+            stem = safe_result_stem(target.ssid, target.bssid)
             final_path = finalize_result_file(
                 result.cap_path,
                 local_root,
-                safe_result_stem(target.ssid, target.bssid),
+                stem,
                 ".cap",
             )
-            return replace(result, cap_path=str(final_path))
+            hc_path, hc_note = "", ""
+            if result.verdict in {"complete", "m1m2", "pmkid"}:
+                if not bool(settings.get("generate_22000", True)):
+                    hc_note = "22000 开关已关闭，未生成。"
+                else:
+                    try:
+                        out22000 = unique_result_path(local_root, stem, ".22000")
+                        write_22000(str(final_path), target.ssid, target.bssid, out22000)
+                        hc_path = str(out22000)
+                    except Exception as exc:
+                        hc_note = f"22000 未生成：{exc}"
+            return replace(
+                result,
+                cap_path=_maybe_drop_raw_cap(final_path, result.verdict, hc_path, settings),
+                hc22000_path=hc_path,
+                hc22000_note=hc_note,
+            )
         except Exception as exc:
             primary_error = _ssh_lost_error(self.ssh_client, exc)
             raise _fail_with_site(primary_error, workspace) from exc
         finally:
             self._finish_capture_task(workspace, primary_error, takeover_record)
 
-    def _maybe_takeover(self, workspace, session_id, phy, settings, cancel_event):
+    def capture_handshakes_passive(
+        self,
+        session_id,
+        settings,
+        targets,
+        cancel_event=None,
+        progress_callback=None,
+        message_callback=None,
+    ):
+        """对多个已扫描目标逐个执行定向任务，最多循环指定轮数。
+
+        每轮跳过已出可跑包结论的目标；单个目标失败记录原因后继续下一个，只有取消
+        或 SSH 中断才整体中断（已完成部分保留在返回中）。返回 HandshakeBatchResult。
+        副作用与单目标一致，只是 M 接口按目标创建删除、接管按目标恢复、远端目录在
+        最后统一清理；任一确认都必须由页面层在主线程提前完成，本方法不创建弹窗。
+        message_callback(text, level) 是线程安全的过程播报，目标开始与结束时逐条通知。
+        """
+
+        targets = tuple(targets or ())
+        if not targets:
+            raise ValueError("多目标定向任务至少需要一个已扫描目标。")
+        if not self.ssh_client.connected:
+            raise RuntimeError("OpenWrt 尚未连接，不能开始定向握手任务。")
+        local_root = settings.get("resolved_output_dir")
+        if not local_root:
+            raise RuntimeError("结果目录无效，请重新选择 Windows 本地保存位置。")
+        Path(local_root).mkdir(parents=True, exist_ok=True)
+        workspace = CaptureWorkspaceFactory.create(session_id, local_session_root(), "/tmp/winbox-capture")
+        self._running = True
+        primary_error = None
+        latest = {}
+        order = [target.bssid for target in targets]
+        try:
+            self.workspace_manager.create(workspace, cancel_event)
+            pending = list(targets)
+            total = len(pending)
+            max_rounds = _resolve_max_rounds(settings)
+            round_no = 0
+            while True:
+                round_no += 1
+                if max_rounds is not None and round_no > max_rounds:
+                    break
+                if not pending:
+                    break
+                if message_callback is not None:
+                    message_callback(
+                        f"进入第 {round_no} 轮，还有 {len(pending)} 个目标未出可跑包结果。",
+                        "info",
+                    )
+                current = list(pending)
+                pending = []
+                for index, target in enumerate(current):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return HandshakeBatchResult(
+                            True, _ordered_results(latest, order), "任务已取消。"
+                        )
+                    if not self.ssh_client.connected:
+                        return HandshakeBatchResult(
+                            True,
+                            _ordered_results(latest, order),
+                            "OpenWrt SSH 连接已断开，任务被迫中断。",
+                        )
+                    if message_callback is not None:
+                        label = str(target.ssid or target.bssid)
+                        message_callback(
+                            f"正在抓取第 {index + 1}/{total} 个：{label}（第 {round_no} 轮）",
+                            "info",
+                        )
+                    try:
+                        entry, retry = self._capture_single_handshake(
+                            workspace,
+                            session_id,
+                            settings,
+                            local_root,
+                            target,
+                            index,
+                            total,
+                            round_no,
+                            cancel_event,
+                            progress_callback,
+                        )
+                    except _BatchInterrupted as interrupted:
+                        return HandshakeBatchResult(
+                            True, _ordered_results(latest, order), str(interrupted)
+                        )
+                    _emit_target_message(message_callback, entry)
+                    latest[target.bssid] = entry
+                    if retry:
+                        pending.append(target)
+            return HandshakeBatchResult(False, _ordered_results(latest, order))
+        except Exception as exc:
+            primary_error = _ssh_lost_error(self.ssh_client, exc)
+            raise _fail_with_site(primary_error, workspace) from exc
+        finally:
+            self._finish_capture_task(workspace, primary_error)
+
+    def _capture_single_handshake(
+        self,
+        workspace,
+        session_id,
+        settings,
+        local_root,
+        target,
+        index,
+        total,
+        round_no,
+        cancel_event,
+        progress_callback,
+    ):
+        """执行批次中的单个目标，返回 (HandshakeTargetResult, 是否值得再试)。
+
+        取消与 SSH 中断直接抛出，由批量循环转为部分返回；其他异常记入该目标后
+        继续下一个目标。wireless 恢复错误同样记入该目标，不中断批次。
+        """
+
+        label = str(target.ssid or target.bssid)
+        takeover_record = None
+        try:
+            phy = self._find_scan_radio(target.band, cancel_event)
+            takeover_record = self._maybe_takeover(
+                workspace,
+                session_id,
+                phy,
+                settings,
+                cancel_event,
+                f"r{round_no}t{index}",
+            )
+            record = self.radio_session.create(
+                session_id,
+                phy,
+                target.band,
+                cancel_event=cancel_event,
+            )
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise _BatchInterrupted("任务已取消。") from exc
+            if not self.ssh_client.connected:
+                raise _BatchInterrupted(f"OpenWrt SSH 连接已断开，任务被迫中断（原错误：{exc}）。") from exc
+            return HandshakeTargetResult(target, None, str(exc)), True
+
+        def labeled(progress):
+            if progress_callback is None:
+                return
+            progress_callback(
+                replace(
+                    progress,
+                    target_label=label,
+                    target_index=index,
+                    target_total=total,
+                    round_no=round_no,
+                )
+            )
+
+        errors = []
+        try:
+            result = self.handshake_capture.capture_passive(
+                workspace,
+                record.interface,
+                session_id,
+                target,
+                settings.get("idle_timeout_seconds", 180) or 180,
+                self.workspace_manager,
+                cancel_event,
+                labeled,
+                bool(settings.get("active_deauth", False)),
+                f"r{round_no}t{index}",
+            )
+        except Exception as exc:
+            errors.extend(self._restore_task_wireless(workspace, takeover_record))
+            if cancel_event is not None and cancel_event.is_set():
+                raise _BatchInterrupted("任务已取消。") from exc
+            if not self.ssh_client.connected:
+                raise _BatchInterrupted(f"OpenWrt SSH 连接已断开，任务被迫中断（原错误：{exc}）。") from exc
+            errors.insert(0, str(exc))
+            return HandshakeTargetResult(target, None, "；".join(errors)), True
+        errors.extend(self._restore_task_wireless(workspace, takeover_record))
+        if result.verdict in ("none", "partial"):
+            # 无 EAPOL 或凑不出可跑包组合都不落盘（无密码学价值），但都值得再试；
+            # 调用方按 verdict 区分显示，partial 标“有反应、值得再试”。
+            note = "；".join(errors)
+            return (
+                HandshakeTargetResult(target, replace(result, cap_path=""), note),
+                True,
+            )
+        stem = safe_result_stem(target.ssid, target.bssid)
+        try:
+            final_path = finalize_result_file(
+                result.cap_path, local_root, stem, ".cap"
+            )
+        except Exception as exc:
+            errors.insert(0, str(exc))
+            return HandshakeTargetResult(target, None, "；".join(errors)), True
+        hc_path, hc_note = "", ""
+        if result.verdict in _CONVERTIBLE_VERDICTS:
+            if not bool(settings.get("generate_22000", True)):
+                hc_note = "22000 开关已关闭，未生成。"
+            else:
+                try:
+                    out22000 = unique_result_path(local_root, stem, ".22000")
+                    write_22000(str(final_path), target.ssid, target.bssid, out22000)
+                    hc_path = str(out22000)
+                except Exception as exc:
+                    hc_note = f"22000 未生成：{exc}"
+        final_result = replace(
+            result,
+            cap_path=_maybe_drop_raw_cap(final_path, result.verdict, hc_path, settings),
+            hc22000_path=hc_path,
+            hc22000_note=hc_note,
+        )
+        error_text = "；".join(errors)
+        retry = result.verdict not in _CONVERTIBLE_VERDICTS
+        return HandshakeTargetResult(target, final_result, error_text), retry
+
+    def _maybe_takeover(self, workspace, session_id, phy, settings, cancel_event, tag=""):
         """用户已在主线程确认且 phy 被占用时快照并接管，否则返回 None。
 
         确认必须由页面层提前完成，本方法不创建弹窗；空闲 phy 直接返回 None，
-        不做任何事。"""
+        不做任何事。tag 用于区分同一会话内多个目标的快照文件名。"""
 
         if not bool(settings.get("allow_radio_takeover")):
             return None
         if self._phy_is_free(phy, cancel_event):
             return None
-        return self._takeover_phy_for_session(workspace, session_id, phy, cancel_event)
+        return self._takeover_phy_for_session(workspace, session_id, phy, cancel_event, tag)
 
     def _phy_is_free(self, phy, cancel_event):
         """判断指定 phy 上是否没有任何无线接口；无法判断时按被占用处理。
@@ -449,21 +792,25 @@ class OpenWrtCaptureBackend(CaptureBackend):
             return not phy_interfaces[phy]
         return phy in set(diag["expected"] or ())
 
-    def _takeover_phy_for_session(self, workspace, session_id, phy, cancel_event):
+    def _takeover_phy_for_session(self, workspace, session_id, phy, cancel_event, tag=""):
         """为本次任务快照并接管被占用的 phy，返回恢复凭据。
 
-        副作用：抓取无线快照并写入本次本地目录（wireless-snapshot.txt 与
-        takeover-journal.json，供失败排查与下次连接恢复）；随后临时关闭对应
-        radio。任一步失败都直接抛异常，不进入抓包。
+        参数 tag 区分同一会话内多个目标，避免快照与记录文件名互相覆盖；为空时
+        沿用旧文件名。副作用：抓取无线快照并写入本次本地目录（wireless-snapshot
+        与 takeover-journal，前缀按 tag 区分，供失败排查与下次连接恢复）；随后临
+        时关闭对应 radio。任一步失败都直接抛异常，不进入抓包。
         """
 
         snapshot_text = self.radio_takeover.snapshot_wireless(cancel_event)
         radio = self.radio_takeover.resolve_radio(phy, snapshot_text, cancel_event)
+        safe_tag = "".join(char for char in str(tag) if char.isalnum())[:8]
+        snapshot_name = f"wireless-snapshot-{safe_tag}.txt" if safe_tag else "wireless-snapshot.txt"
+        journal_name = f"takeover-journal-{safe_tag}.json" if safe_tag else "takeover-journal.json"
         try:
             workspace.local_dir.mkdir(parents=True, exist_ok=True)
             # 快照含路由器无线明文密码，落盘前脱敏；内存原文仅用于本次映射，不再外传。
             redacted = re.sub(r"\.key='[^']*'", ".key='***'", snapshot_text)
-            (workspace.local_dir / "wireless-snapshot.txt").write_text(
+            (workspace.local_dir / snapshot_name).write_text(
                 redacted, encoding="utf-8", errors="replace"
             )
         except OSError as exc:
@@ -474,13 +821,13 @@ class OpenWrtCaptureBackend(CaptureBackend):
             task_type=CaptureTaskType.HANDSHAKE.value,
             remote_work_dir=str(workspace.remote_dir),
             monitor_section="",
-            backup_path="wireless-snapshot.txt",
+            backup_path=snapshot_name,
             cleanup_stage=f"takeover:{radio}",
             radio=radio,
             interfaces=tuple(record.interfaces),
         )
         try:
-            (workspace.local_dir / "takeover-journal.json").write_text(
+            (workspace.local_dir / journal_name).write_text(
                 json.dumps(journal.to_dict(), ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
@@ -488,20 +835,17 @@ class OpenWrtCaptureBackend(CaptureBackend):
             raise RuntimeError(f"接管记录本地落盘失败，拒绝继续抓包：{exc}") from exc
         return record
 
-    def _finish_capture_task(self, workspace, primary_error=None, takeover_record=None):
-        """收尾本任务资源，并在失败时同时保留主错误和清理错误。
+    def _restore_task_wireless(self, workspace, takeover_record):
+        """恢复本任务 monitor 与接管 radio，返回清理错误列表，不抛异常。
 
-        参数：workspace 是本次唯一目录；primary_error 是任务主体异常或 None；
-        takeover_record 是本次接管的恢复凭据或 None。返回值：无。副作用：先删除本
-        任务 M 接口，再恢复被接管的 radio，最后清理远端目录；清理失败会抛出包含资源
-        名称的异常，M 接口删除失败时保留 radio_session.record，供后续恢复流程重试。
+        供单目标收尾与多目标逐个收尾共用；调用方决定错误如何合并上报。
         """
 
-        cleanup_errors = []
+        errors = []
         try:
             self.radio_session.restore(cancel_event=None)
         except Exception as exc:
-            cleanup_errors.append(f"临时无线接口：{exc}")
+            errors.append(f"临时无线接口：{exc}")
         if takeover_record is not None:
             try:
                 self.radio_takeover.restore(takeover_record, cancel_event=None)
@@ -514,7 +858,19 @@ class OpenWrtCaptureBackend(CaptureBackend):
                     cancel_event=None,
                 )
                 note = "；无线诊断已一并保留。" if diag_name else ""
-                cleanup_errors.append(f"无线恢复：{exc}{note}")
+                errors.append(f"无线恢复：{exc}{note}")
+        return errors
+
+    def _finish_capture_task(self, workspace, primary_error=None, takeover_record=None):
+        """收尾本任务资源，并在失败时同时保留主错误和清理错误。
+
+        参数：workspace 是本次唯一目录；primary_error 是任务主体异常或 None；
+        takeover_record 是本次接管的恢复凭据或 None。返回值：无。副作用：先删除本
+        任务 M 接口，再恢复被接管的 radio，最后清理远端目录；清理失败会抛出包含资源
+        名称的异常，M 接口删除失败时保留 radio_session.record，供后续恢复流程重试。
+        """
+
+        cleanup_errors = self._restore_task_wireless(workspace, takeover_record)
         try:
             if not self.workspace_manager.cleanup_remote(workspace, cancel_event=None):
                 cleanup_errors.append("远端工作目录：设备拒绝删除或命令执行失败")

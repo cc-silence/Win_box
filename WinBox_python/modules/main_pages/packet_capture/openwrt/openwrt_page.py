@@ -1,17 +1,15 @@
-"""OpenWrt 远程抓包两页容器。"""
+"""OpenWrt 远程抓包与路由器信号管理容器。"""
 
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QSplitter, QTabWidget, QVBoxLayout, QWidget
-
-from modules.main_pages.page_action_buttons import create_page_text_button
 
 from .access_point_table import AccessPointTable
 from .capture_settings_page import CaptureSettingsPage
 from .capture_tool_panel import CaptureToolPanel
 from .task_progress import CaptureTaskProgress
 from .wps_dialog import AdvancedWpsDialog
-from modules.main_pages.page_action_buttons import create_page_text_button
+from .router_signal_page import RouterSignalPage
 
 
 class OpenWrtCapturePage(QWidget):
@@ -39,14 +37,15 @@ class OpenWrtCapturePage(QWidget):
         upper_panel = QWidget(left_splitter)
         upper_layout = QVBoxLayout(upper_panel)
         upper_layout.setContentsMargins(0, 0, 0, 0)
-        # AP 表和任务状态属于同一块扫描结果区域，保持紧贴，避免表格底部出现
-        # 无意义的大块留白后才显示进度条。
+        # 表格贴顶、进度条钉底：中间弹性空白吸收 QSplitter 多余高度，进度条固定在
+        # 表格区最下方，不随表格行数上下漂移。
         upper_layout.setSpacing(0)
         self.access_points = AccessPointTable(upper_panel)
         self.access_points.set_column_widths(settings.get("access_point_column_widths", []))
         self.progress = CaptureTaskProgress(upper_panel)
         self.access_points.setSizeAdjustPolicy(AccessPointTable.AdjustToContents)
         upper_layout.addWidget(self.access_points)
+        upper_layout.addStretch(1)
         upper_layout.addWidget(self.progress)
         left_splitter.addWidget(upper_panel)
         if info_panel is not None:
@@ -95,6 +94,13 @@ class OpenWrtCapturePage(QWidget):
             enabled,
             snapshot.task_type.value,
         )
+        # 会话里一旦有已验证的可用产物（可跑包 CAP/22000），就把取结果入口置绿；
+        # 多目标任务中途已有目标出可用包时靠会话级标记提前变绿，不用等任务结束；
+        # 断开连接后快照清空，颜色自动恢复。
+        self.tools.set_result_available(
+            snapshot.has_verified_result
+            or any(artifact.verified for artifact in snapshot.artifacts)
+        )
 
     def show_advanced_wps(self):
         """在主线程显示高级 Pin 参数弹窗，不启动远程任务。"""
@@ -106,7 +112,7 @@ class OpenWrtCapturePage(QWidget):
 
 
 class OpenWrtPage(QWidget):
-    """OpenWrt 远程抓包页面，内部严格保留两个顶层标签。
+    """OpenWrt 三个顶层标签容器，业务分别由独立页面处理。
 
     参数：service 是 ResidentRuntime 持有的常驻服务；settings 是标准化配置。
     返回值：无。副作用：创建页面控件并订阅服务快照，不执行远程命令。
@@ -115,7 +121,7 @@ class OpenWrtPage(QWidget):
     actionRequested = Signal(str)
     settingsChanged = Signal()
 
-    def __init__(self, service, settings, info_panel=None, settings_info_panel=None, parent=None):
+    def __init__(self, service, settings, info_panel=None, settings_info_panel=None, parent=None, signal_info_panel=None):
         super().__init__(parent)
         self.service = service
         self.setObjectName("openwrtCapturePage")
@@ -133,12 +139,9 @@ class OpenWrtPage(QWidget):
         )
         self.tabs.addTab(self.capture_page, "常规抓包")
         self.tabs.addTab(self.settings_page, "抓包设置")
-        self.tabs.setCurrentIndex(1 if settings.get("last_tab") == "settings" else 0)
-        # 打开目录放在标签栏同一行右上角，两个内部标签下都可见。
-        self.open_dir_button = create_page_text_button(self.tabs, "打开目录", "打开抓包结果保存目录。")
-        self.open_dir_button.setFixedHeight(26)
-        self.open_dir_button.clicked.connect(lambda: self.actionRequested.emit("open_output_dir"))
-        self.tabs.setCornerWidget(self.open_dir_button, Qt.TopRightCorner)
+        self.signal_page = RouterSignalPage(service.router_signals, signal_info_panel, self.tabs)
+        self.tabs.addTab(self.signal_page, "路由器信号管理")
+        self.tabs.setCurrentIndex({"settings": 1, "signals": 2}.get(settings.get("last_tab"), 0))
         root.addWidget(self.tabs)
         self.capture_page.actionRequested.connect(self.actionRequested)
         self.capture_page.columnWidthsChanged.connect(self._column_widths_changed)
@@ -148,9 +151,9 @@ class OpenWrtPage(QWidget):
         self.tabs.currentChanged.connect(self._tab_changed)
 
     def _tab_changed(self, index):
-        """保存两个内部标签的最后位置；任务切换确认由后端接入阶段处理。"""
+        """保存三个内部标签的最后位置，不触发远程动作。"""
 
-        self.settings["last_tab"] = "settings" if index == 1 else "capture"
+        self.settings["last_tab"] = ("capture", "settings", "signals")[index]
         self.settingsChanged.emit()
 
     def _column_widths_changed(self, widths):
@@ -195,6 +198,7 @@ class OpenWrtPage(QWidget):
         """页面释放前断开服务快照信号。"""
 
         try:
+            self.signal_page.dispose()
             self.service.openwrtSnapshotChanged.disconnect(self.capture_page.apply_snapshot)
             self.service.openwrtSnapshotChanged.disconnect(self.settings_page._apply_snapshot)
         except (RuntimeError, TypeError):
