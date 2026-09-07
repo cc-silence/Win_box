@@ -507,6 +507,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 self.workspace_manager,
                 cancel_event,
                 progress_callback,
+                bool(settings.get("pmkid_active_beacon", False)),
             )
             final_path = finalize_result_file(
                 result.pcapng_path,

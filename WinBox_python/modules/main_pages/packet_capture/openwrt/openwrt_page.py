@@ -1,12 +1,14 @@
-"""OpenWrt 远程抓包与路由器信号管理容器。"""
+"""OpenWrt 远程抓包、登录与路由器信号管理容器。"""
 
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
+from modules.common_widgets.common_dialogs import ConfirmDialog
 from .access_point_table import AccessPointTable
 from .capture_settings_page import CaptureSettingsPage
 from .capture_tool_panel import CaptureToolPanel
+from .router_login_page import RouterLoginPage
 from .task_progress import CaptureTaskProgress
 from .wps_dialog import AdvancedWpsDialog
 from .router_signal_page import RouterSignalPage
@@ -113,7 +115,7 @@ class OpenWrtCapturePage(QWidget):
 
 
 class OpenWrtPage(QWidget):
-    """OpenWrt 三个顶层标签容器，业务分别由独立页面处理。
+    """OpenWrt 四个顶层标签容器，业务分别由独立页面处理。
 
     参数：service 是 ResidentRuntime 持有的常驻服务；settings 是标准化配置。
     返回值：无。副作用：创建页面控件并订阅服务快照，不执行远程命令。
@@ -131,32 +133,58 @@ class OpenWrtPage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("openwrtCaptureTabs")
-        self.capture_page = OpenWrtCapturePage(service, settings, info_panel, self.tabs)
-        self.settings_page = CaptureSettingsPage(
+        self.login_page = RouterLoginPage(
             service,
             settings,
             settings_info_panel,
             self.tabs,
         )
+        self.capture_page = OpenWrtCapturePage(service, settings, info_panel, self.tabs)
+        self.settings_page = CaptureSettingsPage(
+            service,
+            settings,
+            self.tabs,
+        )
+        self.tabs.addTab(self.login_page, "路由器登录")
         self.tabs.addTab(self.capture_page, "常规抓包")
         self.tabs.addTab(self.settings_page, "抓包设置")
         self.signal_page = RouterSignalPage(service.router_signals, signal_info_panel, self.tabs)
         self.tabs.addTab(self.signal_page, "路由器信号管理")
-        # 每次进入路由器抓包都先停在抓包设置，方便用户直接登录；页内切换仍会记住位置。
-        self.tabs.setCurrentIndex(1)
+        # 每次进入路由器抓包都先停在路由器登录，方便用户直接登录；页内切换仍会记住位置。
+        self.tabs.setCurrentIndex(0)
         root.addWidget(self.tabs)
         self.capture_page.actionRequested.connect(self.actionRequested)
         self.capture_page.columnWidthsChanged.connect(self._column_widths_changed)
-        self.capture_page.advancedWpsRequested.connect(self.capture_page.show_advanced_wps)
+        self.capture_page.advancedWpsRequested.connect(self._on_advanced_wps_requested)
+        self.login_page.actionRequested.connect(self.actionRequested)
+        self.login_page.settingsChanged.connect(self.settingsChanged)
         self.settings_page.actionRequested.connect(self.actionRequested)
         self.settings_page.settingsChanged.connect(self.settingsChanged)
+        self.signal_page.loginRequested.connect(lambda: self.tabs.setCurrentIndex(0))
         self.tabs.currentChanged.connect(self._tab_changed)
 
     def _tab_changed(self, index):
-        """保存三个内部标签的最后位置，不触发远程动作。"""
+        """保存四个内部标签的最后位置，不触发远程动作。"""
 
-        self.settings["last_tab"] = ("capture", "settings", "signals")[index]
+        self.settings["last_tab"] = ("login", "capture", "settings", "signals")[index]
         self.settingsChanged.emit()
+
+    def _on_advanced_wps_requested(self):
+        """高级 PIN 入口先过依赖门禁；缺依赖弹窗指引去登录页。"""
+
+        for item in self.service.openwrt_snapshot.dependencies:
+            if item.key == "wps" and item.state.value == "missing":
+                packages = "、".join(item.missing_packages or ()) or "对应软件包"
+                if ConfirmDialog(
+                    "WPS 缺少依赖",
+                    f"WPS 需要依赖：{packages}。\n\n请到“路由器登录”页安装依赖后再试。",
+                    self,
+                    yes_text="去登录页安装",
+                    no_text="取消",
+                ).exec() == ConfirmDialog.Accepted:
+                    self.tabs.setCurrentIndex(0)
+                return
+        self.capture_page.show_advanced_wps()
 
     def _column_widths_changed(self, widths):
         """保存用户拖动后的 AP 表列宽，页面重建后继续沿用。"""
@@ -173,6 +201,7 @@ class OpenWrtPage(QWidget):
 
         data = dict(self.settings)
         data.update(self.settings_page.collect_settings())
+        data.update(self.login_page.collect_settings())
         data.update(self.capture_page.tools.collect_settings())
         return data
 
@@ -203,5 +232,6 @@ class OpenWrtPage(QWidget):
             self.signal_page.dispose()
             self.service.openwrtSnapshotChanged.disconnect(self.capture_page.apply_snapshot)
             self.service.openwrtSnapshotChanged.disconnect(self.settings_page._apply_snapshot)
+            self.service.openwrtSnapshotChanged.disconnect(self.login_page._apply_snapshot)
         except (RuntimeError, TypeError):
             pass

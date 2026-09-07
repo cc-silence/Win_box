@@ -214,22 +214,28 @@ class OpenWrtDependencyManager:
             30, cancel_event, "准备传包目录")
         try:
             total = len(paths)
-            push = uploader or self._sftp_upload
-            for position, path in enumerate(paths, start=1):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise SignalError("cancelled", "依赖安装已取消。")
-                tell(f"正在传输 {path.name}（第 {position}/{total} 个）…", "info")
-                if sftp_ok:
-                    try:
-                        push(str(path), DEPENDENCY_PACKAGE_DIR + "/" + path.name)
-                    except SignalError:
-                        tell("文件传输中断，改用命令通道继续。", "warning")
-                        sftp_ok = False
+            if uploader is not None:
+                for position, path in enumerate(paths, start=1):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise SignalError("cancelled", "依赖安装已取消。")
+                    tell(f"正在传输 {path.name}（第 {position}/{total} 个）…", "info")
+                    uploader(str(path), DEPENDENCY_PACKAGE_DIR + "/" + path.name)
+            else:
+                for position, path in enumerate(paths, start=1):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise SignalError("cancelled", "依赖安装已取消。")
+                    tell(f"正在传输 {path.name}（第 {position}/{total} 个）…", "info")
+                    if sftp_ok:
+                        try:
+                            self._sftp_upload(str(path), DEPENDENCY_PACKAGE_DIR + "/" + path.name)
+                        except SignalError:
+                            tell("文件传输中断，改用命令通道继续。", "warning")
+                            sftp_ok = False
+                            self._exec_push(str(path), DEPENDENCY_PACKAGE_DIR + "/" + path.name,
+                                            cancel_event)
+                    else:
                         self._exec_push(str(path), DEPENDENCY_PACKAGE_DIR + "/" + path.name,
                                         cancel_event)
-                else:
-                    self._exec_push(str(path), DEPENDENCY_PACKAGE_DIR + "/" + path.name,
-                                    cancel_event)
             for position, path in enumerate(paths, start=1):
                 tell(f"正在安装 {path.name}（第 {position}/{total} 个）…", "info")
                 self._execute_stage(

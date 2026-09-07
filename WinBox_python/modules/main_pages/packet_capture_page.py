@@ -152,7 +152,7 @@ class PacketCapturePage(QFrame):
         if action == "fingerprint_preference_changed":
             # 用户取消“保存此设备的主机指纹”时，必须同时移除当前设备的旧记录。
             # 否则连接器仍会读取旧指纹，把用户主动改为临时信任误判成主机指纹变化。
-            connection = self.openwrt_tab.settings_page.connection
+            connection = self.openwrt_tab.login_page.connection
             if not connection.fingerprint_check.isChecked():
                 settings = self.openwrt_tab.connection_settings()
                 try:
@@ -229,7 +229,7 @@ class PacketCapturePage(QFrame):
         settings = self.openwrt_tab.connection_settings()
         # 登录瞬间直接读取当前可见密码框，不能只依赖 textChanged 曾经同步到服务内存。
         # 页面重建、凭据回显或 Qt 信号顺序变化时，界面已有密码仍必须能正常登录。
-        password = self.openwrt_tab.settings_page.connection.password_text()
+        password = self.openwrt_tab.login_page.connection.password_text()
         if settings.get("auth_method") == "password":
             self.capture_service.set_openwrt_password(password)
         try:
@@ -286,19 +286,42 @@ class PacketCapturePage(QFrame):
         if not self.capture_service.connect_openwrt_async(settings, expected):
             self.info_panel.append_info("当前已有抓包或连接任务，请等待完成后重试。", "warning")
 
+    def _require_feature_dependencies(self, feature, display):
+        """依赖缺失时弹窗指引去登录页安装；返回 True 表示已拦截。
+
+        只拦明确 MISSING 的功能；从未检测过直接放行，由后端如实报错。
+        """
+
+        snapshot = self.capture_service.openwrt_snapshot
+        for item in snapshot.dependencies:
+            if item.key == feature and item.state.value == "missing":
+                packages = "、".join(item.missing_packages or ()) or "对应软件包"
+                if ConfirmDialog(
+                    f"{display}缺少依赖",
+                    f"{display}需要依赖：{packages}。\n\n请到“路由器登录”页安装依赖后再试。",
+                    self,
+                    yes_text="去登录页安装",
+                    no_text="取消",
+                ).exec() == ConfirmDialog.Accepted:
+                    self.openwrt_tab.tabs.setCurrentIndex(0)
+                return True
+        return False
+
     def _start_openwrt_scan(self):
         """主线程确认无线运行态变更后启动扫描 worker。"""
 
         settings = self.openwrt_tab.connection_settings()
         snapshot = self.capture_service.openwrt_snapshot
         if snapshot.connection_state.value != "connected":
-            message = "开始 Wi-Fi 扫描前，请先在“抓包设置”中登录 OpenWrt 路由器。"
+            message = "开始 Wi-Fi 扫描前，请先在“路由器登录”中登录 OpenWrt 路由器。"
             self.info_panel.append_info(message, "warning")
             self.settings_info_panel.append_info(message, "warning")
             MessageDialog("请先登录路由器", message, self).exec()
             # 用户确认提示后直接进入 SSH 设置，避免还要手动寻找登录入口。
-            self.openwrt_tab.tabs.setCurrentIndex(1)
-            self.openwrt_tab.settings_page.connection.login_button.setFocus()
+            self.openwrt_tab.tabs.setCurrentIndex(0)
+            self.openwrt_tab.login_page.connection.login_button.setFocus()
+            return
+        if self._require_feature_dependencies("scan", "信号扫描"):
             return
         if not bool(settings.get("skip_scan_confirmation", False)):
             dialog = ConfirmDialog(
@@ -329,11 +352,13 @@ class PacketCapturePage(QFrame):
 
         snapshot = self.capture_service.openwrt_snapshot
         if snapshot.connection_state.value != "connected":
-            message = "开始 PMKID 任务前，请先在“抓包设置”中登录 OpenWrt 路由器。"
+            message = "开始 PMKID 任务前，请先在“路由器登录”中登录 OpenWrt 路由器。"
             self.info_panel.append_info(message, "warning")
             MessageDialog("请先登录路由器", message, self).exec()
-            self.openwrt_tab.tabs.setCurrentIndex(1)
-            self.openwrt_tab.settings_page.connection.login_button.setFocus()
+            self.openwrt_tab.tabs.setCurrentIndex(0)
+            self.openwrt_tab.login_page.connection.login_button.setFocus()
+            return
+        if self._require_feature_dependencies("pmkid", "PMKID"):
             return
         settings = self.openwrt_tab.connection_settings()
         selected = tuple(point.bssid for point in snapshot.access_points if point.selected)
@@ -359,6 +384,17 @@ class PacketCapturePage(QFrame):
             ):
                 return
             settings["allow_radio_takeover"] = True
+        elif bool(settings.get("pmkid_active_beacon", False)) and ConfirmDialog(
+            "开始 PMKID 任务（主动发射）",
+            f"将对{mode_text}进行限定时间的 PMKID 数据采集，并开启主动发射（伪装 AP 发 beacon 引诱客户端与 AP 交互）。\n\n"
+            "主动发射会暴露自身、需要网卡注入能力，mt76 等驱动可能直接起不来；不发送 deauth，不会修改 UCI；任务结束后会保留原始 PCAPNG，"
+            "但在转换验证完成前不代表已经获得有效 PMKID。\n\n"
+            "请确认你拥有相关设备和网络的管理或测试授权。",
+            self,
+            yes_text="确认并开始",
+            no_text="取消",
+        ).exec() != ConfirmDialog.Accepted:
+            return
         elif ConfirmDialog(
             "开始 PMKID 任务",
             f"将对{mode_text}进行限定时间的被动 PMKID 数据采集。\n\n"
@@ -407,11 +443,13 @@ class PacketCapturePage(QFrame):
 
         snapshot = self.capture_service.openwrt_snapshot
         if snapshot.connection_state.value != "connected":
-            message = "开始定向任务前，请先在“抓包设置”中登录 OpenWrt 路由器。"
+            message = "开始定向任务前，请先在“路由器登录”中登录 OpenWrt 路由器。"
             self.info_panel.append_info(message, "warning")
             MessageDialog("请先登录路由器", message, self).exec()
-            self.openwrt_tab.tabs.setCurrentIndex(1)
-            self.openwrt_tab.settings_page.connection.login_button.setFocus()
+            self.openwrt_tab.tabs.setCurrentIndex(0)
+            self.openwrt_tab.login_page.connection.login_button.setFocus()
+            return
+        if self._require_feature_dependencies("handshake", "常规抓包"):
             return
         settings = self.openwrt_tab.connection_settings()
         selected = tuple(point.bssid for point in snapshot.access_points if point.selected)
@@ -506,11 +544,13 @@ class PacketCapturePage(QFrame):
 
         snapshot = self.capture_service.openwrt_snapshot
         if snapshot.connection_state.value != "connected":
-            message = "开始猜密码前，请先在“抓包设置”中登录 OpenWrt 路由器。"
+            message = "开始猜密码前，请先在“路由器登录”中登录 OpenWrt 路由器。"
             self.info_panel.append_info(message, "warning")
             MessageDialog("请先登录路由器", message, self).exec()
-            self.openwrt_tab.tabs.setCurrentIndex(1)
-            self.openwrt_tab.settings_page.connection.login_button.setFocus()
+            self.openwrt_tab.tabs.setCurrentIndex(0)
+            self.openwrt_tab.login_page.connection.login_button.setFocus()
+            return
+        if self._require_feature_dependencies("password", "猜密码"):
             return
         settings = self.openwrt_tab.connection_settings()
         selected = tuple(point.bssid for point in snapshot.access_points if point.selected)
@@ -524,7 +564,7 @@ class PacketCapturePage(QFrame):
             message = "密码字典不存在，请先在“抓包设置 → 猜密码设置”中选择字典文件。"
             self.info_panel.append_info(message, "warning")
             MessageDialog("请选择字典", message, self).exec()
-            self.openwrt_tab.tabs.setCurrentIndex(1)
+            self.openwrt_tab.tabs.setCurrentIndex(2)
             return
         names = [
             point.ssid or point.bssid
@@ -561,7 +601,7 @@ class PacketCapturePage(QFrame):
 
         snapshot = self.capture_service.openwrt_snapshot
         if snapshot.connection_state.value != "connected":
-            message = "安装路由器依赖前，请先在“抓包设置”中登录 OpenWrt 路由器。"
+            message = "安装路由器依赖前，请先在“路由器登录”中登录 OpenWrt 路由器。"
             self.settings_info_panel.append_info(message, "warning")
             MessageDialog("请先登录路由器", message, self).exec()
             return
@@ -595,7 +635,7 @@ class PacketCapturePage(QFrame):
 
         panel = self.info_panel
         if action in {"install_dependencies"}:
-            settings_panel = self.openwrt_tab.settings_page.info_panel
+            settings_panel = self.openwrt_tab.login_page.info_panel
             if settings_panel is not None:
                 panel = settings_panel
         panel.append_info(f"功能尚未接入：{action}", "warning")

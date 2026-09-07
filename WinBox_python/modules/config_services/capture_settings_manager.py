@@ -52,6 +52,7 @@ class CaptureSettingsManager:
             "auto_open_dir": True,
             "keep_raw_capture": True,
             "generate_22000": True,
+            "pmkid_active_beacon": False,
             "active_deauth": True,
             "online_dependency_install": True,
             "memory_warning_mb": 32,
@@ -176,6 +177,7 @@ class CaptureSettingsManager:
         openwrt["auto_open_dir"] = self._bool(openwrt.get("auto_open_dir"), True)
         openwrt["keep_raw_capture"] = self._bool(openwrt.get("keep_raw_capture"), True)
         openwrt["generate_22000"] = self._bool(openwrt.get("generate_22000"), True)
+        openwrt["pmkid_active_beacon"] = self._bool(openwrt.get("pmkid_active_beacon"), False)
         openwrt["active_deauth"] = self._bool(openwrt.get("active_deauth"), True)
         openwrt["online_dependency_install"] = self._bool(openwrt.get("online_dependency_install"), True)
         openwrt["memory_warning_mb"] = self._clamp_int(openwrt.get("memory_warning_mb"), 8, 4096, 32)

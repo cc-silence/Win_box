@@ -471,8 +471,9 @@ class CaptureService(QObject):
             scope_text = "、".join(picked)
             if len(targets) > 3:
                 scope_text += f"等 {len(targets)} 个目标"
+        beacon_note = "，主动发射模式" if bool(options.get("pmkid_active_beacon", False)) else "，被动监听模式"
         self.messageGenerated.emit(
-            f"开始 PMKID 采集：{scope_text}，{band_text}频段，限时约 {idle} 秒。",
+            f"开始 PMKID 采集：{scope_text}，{band_text}频段，限时约 {idle} 秒{beacon_note}。",
             "info",
         )
         self._start_openwrt_worker(

@@ -35,11 +35,13 @@ WinBox 左侧主菜单必须有独立的“抓包”按钮，页面使用主窗�
    └─ 抓包设置
 ```
 
-OpenWrt 内部当前是三个顶层标签（用户 2026-09 新确认：在常规两项之外新增信号管理；仍不拆成五个标签）：
+OpenWrt 内部当前是四个顶层标签（用户陆续确认：常规三项之外先加信号管理，
+后加路由器登录；不拆成五个标签）：
 
+- `路由器登录`：SSH 连接、设备信息、依赖状态与安装、右侧信息窗口。
 - `常规抓包`：共享 Wi-Fi/AP 表和右侧工具栏，集中放模式、频段、扫描、PMKID、常规握手、
   秒 Pin、猜密码等功能入口。
-- `抓包设置`：SSH、设备信息、依赖安装、抓包参数、猜密码字典和相关设置。
+- `抓包设置`：只保留抓包参数与猜密码字典等纯设置项，无信息窗口。
 - `路由器信号管理`：只读白名单清单 + 主线程确认后的单个 wifi-iface 启停，后台核实；
   代码与隔离验证已完成，真实设备未验收（见下方未实现清单的信号管理一节）。
 
@@ -82,6 +84,7 @@ OpenWrt 子服务
 ```text
 WinBox_python/modules/capture_services/
 ├─ capture_service.py             # 常驻服务、状态回放、页面唯一业务入口
+├─ dependency_service.py          # 抓包依赖安装编排（借任务槽与 worker，消息进设置信息窗）
 ├─ router_signal_service.py       # 信号管理常驻服务、快照回放（代码与隔离验证已完成，真实设备未验收）
 ├─ task_controller.py             # 单任务互斥、取消、状态机
 ├─ task_worker.py                 # QThread worker，禁止创建 QWidget/QDialog
@@ -96,7 +99,7 @@ WinBox_python/modules/capture_services/
    ├─ command_runner.py           # 短命令统一执行、超时、取消、退出码
    ├─ command_builder.py          # POSIX 参数引用和 BSSID/信道校验
    ├─ device_probe.py             # OpenWrt 设备和无线能力探测
-   ├─ dependency_manager.py      # 依赖检测和确认后的 opkg 安装
+   ├─ dependency_manager.py      # 依赖检测、确认后的在线/离线安装、复测
    ├─ remote_process.py           # 本任务远端 PID 所有权和停止
    ├─ radio_session.py            # monitor 会话事务、备份和恢复
    ├─ workspace.py                # 唯一远端目录、本地目录、SFTP 原子同步
@@ -113,10 +116,11 @@ WinBox_python/modules/capture_services/
    └─ signal_package_feed.py      # PC 侧离线包索引解析/下载/缓存（纯函数，可单测）
 
 WinBox_python/modules/main_pages/packet_capture/openwrt/
-├─ openwrt_page.py                # 三个内部标签的容器
+├─ openwrt_page.py                # 四个内部标签的容器
+├─ router_login_page.py           # 登录页：SSH、设备、依赖、右侧信息窗
 ├─ access_point_table.py          # 共享 AP 表和目标选择
 ├─ capture_tool_panel.py          # 常规页右侧工具栏
-├─ capture_settings_page.py       # 设置页滚动表单
+├─ capture_settings_page.py       # 设置页滚动表单（纯策略与字典，无信息窗）
 ├─ router_signal_page.py          # 信号管理页：AP/STA 分组、互斥按钮、只读快照回放
 ├─ connection_section.py           # SSH 设置
 ├─ device_status_panel.py          # 设备信息
@@ -220,14 +224,18 @@ WinBox_python/modules/main_pages/packet_capture/openwrt/
 #### OpenWrt 依赖管理
 
 - 通过 SSH 检查 `aircrack-ng`、`airodump-ng`、`aireplay-ng`、`hcxdumptool`、`reaver` 等依赖。
-- 检查依赖版本、命令是否真正可执行和 OpenWrt 系统是否支持。
 - 根据已启用功能生成准确的依赖清单。
-- `opkg` 在线安装缺失依赖。
-- 安装前主线程确认，worker 内禁止创建弹窗。
-- 安装过程超时、取消、退出码和错误输出处理。
-- 安装后重新探测依赖状态。
+- 已完成（代码与离屏/mock 验证通过，真实设备尚未验收）：设置页“检查并安装路由器依赖”
+  接入真实动作——主线程确认（列出缺失包、体积大耗时长、不断电、只装列表不升级、
+  路由器没网转本机下载），后台按“预检（opkg/root/空间，抓包包按 32MB 底线）
+  →更新源→逐包安装（每包 600 秒，可取消，逐包播报“正在下载安装 X（第 i/N 个）/
+  X 安装完成”）→复测”执行；opkg 在线自动解依赖；路由器没网自动转本机下载
+  （按设备档案解析官方索引、闭包下载验 sha256 进缓存，SFTP 传包，SFTP 缺失先用
+  命令通道分片传 sftp-server 开路，本地逐包安装，清理远端目录）；worker 新增纯消息
+  分支；失败中途停报原因，已装的以重测为准；openssh-sftp-server 在确认单里显式列出，
+  不隐式安装；安装任务期间按钮禁用。
+- 检查依赖版本、命令是否真正可执行和 OpenWrt 系统是否支持。
 - 不修改、不降级、不永久替换 OpenWrt HTTPS 软件源。
-- 不在“下载依赖”动作中隐式安装 SFTP 服务。
 
 #### OpenWrt 无线环境
 
@@ -281,7 +289,7 @@ WinBox_python/modules/main_pages/packet_capture/openwrt/
 
 - 全局和手动过滤模式尚未完成真实设备验收。
 - 远端工具输出解析和运行中 PCAPNG 增量同步。
-- 当前实现明确不启用 `--active_beacon`；后续如改变该策略必须作为主动操作重新确认。
+- `--active_beacon` 已做成设置开关 `pmkid_active_beacon`（默认关闭）：打开后 PMKID 任务（含启动自检）追加该参数，确认框与启动播报如实分支为“主动发射模式”；每次开启仍需任务前二次确认。
 - PMKID 抓包进度和“无新结果超时”。
 - 所有选中 AP 完成后自动结束。
 - PCAPNG 内容验证和目标完成状态识别。
@@ -344,7 +352,7 @@ WinBox_python/modules/main_pages/packet_capture/openwrt/
 
 - 左侧独立“抓包”按钮和主窗口 `QStackedWidget` 动态页面。
 - 外层 `Windows 本机抓包`/`OpenWrt 远程抓包`两个标签。
-- OpenWrt 内部`常规抓包`/`抓包设置`/`路由器信号管理`三个标签（第三个为用户 2026-09 新确认）。
+- OpenWrt 内部`常规抓包`/`抓包设置`/`路由器信号管理`/`路由器登录`四个标签。
 - 路由器信号管理页面与常驻服务：AP/STA 分组、互斥启停按钮（只由核实后快照回放翻转）、
   主线程风险确认、复用 InfoPanel；代码与离屏/mock 验证通过，真实设备未验收。
 - 常规页共享 AP 表、右侧工具栏、进度区域和动作入口。
@@ -354,7 +362,7 @@ WinBox_python/modules/main_pages/packet_capture/openwrt/
 - OpenWrt 系统、架构、radio、内存、存储、SFTP 和抓包命令只读探测。
 - Windows 凭据管理器保存按地址、端口、用户名隔离的 SSH 密码，密码不写入 JSON 或日志。
 - 单次 Wi-Fi 扫描：临时 `iw` monitor、按会话 PID 管理 airodump-ng、CSV 原子 SFTP 同步、AP/客户端解析、结束后删除本任务 monitor 和远端目录。
-- 被动 PMKID 全局/过滤任务：安全过滤文件、有限总时长、启动前校验 monitor 状态、原始 PCAPNG 同步、页面进度、取消和临时资源清理；目标频段无空闲 radio 时同样经主线程二次确认后接管（跳频需要信道自由）；远端启动改用 `/dev/null` 标准输入；早退自动采集无线诊断（iw/ip/进程/dmesg/logread）。hcxdumptool 6.2.4 在当前 mt76 设备上初始化失败（报错与上游 mt76 issue 逐字节一致，驱动侧问题；同链路 airodump 正常），P 在此驱动暂不可用，内容识别与 22000 仍待实现。
+- 被动 PMKID 全局/过滤任务：安全过滤文件、有限总时长、启动前校验 monitor 状态、原始 PCAPNG 同步、页面进度、取消和临时资源清理；目标频段无空闲 radio 时同样经主线程二次确认后接管（跳频需要信道自由）；远端启动改用 `/dev/null` 标准输入；早退自动采集无线诊断（iw/ip/进程/dmesg/logread）。hcxdumptool 6.2.4 在当前 mt76 设备上初始化失败（此前结论依据不足，已修正：启动前加 6 秒空跑自检，与正式抓包同参数，把远端日志原文抛出来再定是驱动、接口还是参数问题；同链路 airodump 正常），P 在此驱动暂不可用，内容识别与 22000 仍待实现。与 Mint 的差异（Mint 全局带 --active_beacon、UCI 建 monitor）在拿到自检原文前不改：前者是主动发射需单独确认，后者改 UCI 风险大且无证据表明在此设备上能行。
 - 远端进程按 PID 与 `/proc` 启动标记双重确认所有权；停止失败保留句柄，禁止 `killall` 和 PID 复用后的误操作。
 - SSH 短命令退出后继续收尾排空（宽限收飞行中的输出分段），避免截断导致解析丢键（如 phy 或信道凭空消失）；`iw dev` 视为不可靠快照，关键缺失时重试 3 次；以 sysfs phy 清单为独立基准校验完整性（某设备固定先吐 phy#1，截断恒丢 phy#0），持续缺失走单接口重建兜底；phy 缺失报错附带输出摘要；快照落盘前脱敏 `key` 字段。
 - monitor 创建后立即登记所有权；删除失败保留恢复记录，任务主体和清理异常会合并反馈，不吞掉原始失败。
@@ -495,6 +503,11 @@ WinBox_python/modules/main_pages/packet_capture/openwrt/
   切主题即时重刷全行，不再残留旧色（此前亮色下误用薄荷绿是检测与重刷双 bug）。
 - 信息窗口（共享 InfoPanel，下载/更新/抓包全站生效）右键菜单保留系统复制/全选，
   追加“清空信息窗口”。
+- 抓包依赖安装：设置页按钮接入真实动作，主线程确认后后台逐包安装并播报进度，
+  装完复测刷新标签；任务期间按钮禁用；代码与离屏/mock 验证通过，真实设备未验收。
+- 路由器登录页独立：SSH、设备、依赖整卡搬家，设置页只留纯策略与字典、无信息窗；
+  默认进登录页，last_tab 四元组，旧存档字符串继续有效；缺依赖点功能按钮弹窗指引
+  去登录页安装（从未检测过放行）。信号分组内已启用运行中置顶。
 - 2026-09-06 用户新确认：OpenWrt 内部新增第三个标签 `路由器信号管理`（“只有两个标签”
   的旧记录以本次最新要求为准）。列表在抓包页内部分“自身发射的信号（AP）”和
   “连接上级网络的信号（STA）”两组、组间标题分隔（STA 组再按 2.4G/5G 拆子组，
@@ -505,6 +518,7 @@ WinBox_python/modules/main_pages/packet_capture/openwrt/
   与“停止核实”复用 `create_page_text_button`；深浅两版 QSS 新增
   `captureSignalSectionTitle`/`captureSignalEmpty`/`captureSignalRow` 规则，颜色只进 QSS；
   代码与离屏/mock 验证通过，真实设备未验收（见未实现清单的信号管理一节）。
+- 未登录不断刷新按钮：点后弹窗提示去登录，确定跳抓包设置页；行按钮仍禁用。
 - 2026-09-06 信号依赖改为 WinBox 确认后自动安装，不再要求用户手动装：缺依赖时顶部
   出现“安装信号依赖”按钮（平时隐藏），主线程确认后后台安装并复测，通过自动重读；
   附带修了两个阻塞 bug：刷新按钮曾要求 `stale=False` 导致连接后永远点不了（现只要求

@@ -4,7 +4,7 @@
 的脱敏快照。按钮文字只在进行并核实后由快照回放翻转，失败不假装切换。
 """
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -25,6 +25,9 @@ class RouterSignalPage(QWidget):
 
     信号只来自 service.snapshot.inventory.rows；不读取或保存路由器敏感配置。
     """
+
+    loginRequested = Signal()
+    """未登录时用户确认去登录，容器切到抓包设置页。"""
 
     def __init__(self, service, info_panel, parent=None):
         """创建无网络副作用的页面；信息通道只订阅本模块服务。
@@ -104,8 +107,16 @@ class RouterSignalPage(QWidget):
         self.apply_snapshot(service.snapshot)
 
     def _on_refresh(self):
-        """主线程申请只读刷新；请求失败只给提示，不伪装切换。"""
+        """主线程申请只读刷新；未登录先弹窗指引去登录，不断按钮。"""
 
+        if not self.service.snapshot.connected:
+            if MessageDialog(
+                "请先登录路由器",
+                "刷新信号列表前，请先在“路由器登录”中登录 OpenWrt 路由器。",
+                self,
+            ).exec() == MessageDialog.Accepted:
+                self.loginRequested.emit()
+            return
         if not self.service.refresh():
             self.status_label.setText("无法刷新：未连接、已有任务运行或服务正在退出。")
             if self.info_panel is not None:
@@ -194,9 +205,10 @@ class RouterSignalPage(QWidget):
         """回放白名单快照：重建两组列表并同步按钮可用性，不修改配置。"""
 
         self.status_label.setText(snapshot.detail)
+        # 刷新按钮只看忙闲：未登录不断按钮，点后弹窗指引去登录。
         # stale 只锁单行启停：刷新是解除 stale 的唯一入口，连接空闲时必须可用。
         idle = bool(snapshot.connected and not snapshot.busy)
-        self.refresh_button.setEnabled(idle)
+        self.refresh_button.setEnabled(bool(not snapshot.busy))
         self.stop_button.setEnabled(bool(snapshot.busy and self.service.active))
         # 安装入口只在缺依赖且能立即开工时出现，其他时间隐藏不占注意力。
         # 出现即置绿（QSS 用 needsDependencyInstall 区分），给用户明确指引。
