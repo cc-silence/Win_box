@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from modules.common_widgets.bounce_scroll_area import BounceScrollArea
 from modules.common_widgets.common_dialogs import ConfirmDialog, MessageDialog
 from modules.main_pages.page_action_buttons import create_page_text_button
 
@@ -60,7 +61,8 @@ class RouterSignalPage(QWidget):
             left, "安装信号依赖",
             "路由器缺少信号管理运行环境时才出现。确认后自动安装 "
             "lua、libuci-lua、libubus-lua、luci-lib-jsonc（官方源小包，约几百 KB），"
-            "需要路由器能联网；不改任何配置，不断网，装完自动重新读取。",
+            "路由器能上网就直接装；路由器上不了网时自动使用 WinBox 下载安装"
+            "（需要这台电脑能联网）；不改任何配置，不断网，装完自动重新读取。",
         )
         self.install_button.setFixedHeight(26)
         self.install_button.hide()
@@ -73,7 +75,7 @@ class RouterSignalPage(QWidget):
         top_row.addWidget(self.stop_button)
         left_layout.addLayout(top_row)
 
-        self.scroll = QScrollArea(left)
+        self.scroll = BounceScrollArea(left)
         self.scroll.setObjectName("captureScrollArea")
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.NoFrame)
@@ -127,7 +129,9 @@ class RouterSignalPage(QWidget):
             "路由器缺少信号管理运行环境，WinBox 可以自动安装：\n\n"
             "lua、libuci-lua、libubus-lua、luci-lib-jsonc\n\n"
             "官方软件源小包（共约几百 KB），只加解释器和库文件，不改任何配置、"
-            "不断网。安装需要路由器能联网，耗时约几十秒，完成后自动重新读取列表。",
+            "不断网。路由器能上网时直接安装；路由器上不了网时自动使用 "
+            "WinBox 下载安装（需要这台电脑能联网，WinBox 下载后传到路由器安装），"
+            "完成后自动重新读取列表。",
             self,
             yes_text="确认安装",
             no_text="取消",
@@ -195,8 +199,13 @@ class RouterSignalPage(QWidget):
         self.refresh_button.setEnabled(idle)
         self.stop_button.setEnabled(bool(snapshot.busy and self.service.active))
         # 安装入口只在缺依赖且能立即开工时出现，其他时间隐藏不占注意力。
+        # 出现即置绿（QSS 用 needsDependencyInstall 区分），给用户明确指引。
         needs_install = bool(getattr(self.service, "dependencies_missing", False) and idle)
         self.install_button.setVisible(needs_install)
+        if bool(self.install_button.property("needsDependencyInstall")) != needs_install:
+            self.install_button.setProperty("needsDependencyInstall", needs_install)
+            self.install_button.style().unpolish(self.install_button)
+            self.install_button.style().polish(self.install_button)
         self._rebuild_rows(snapshot)
 
     def _rebuild_rows(self, snapshot):
@@ -211,10 +220,27 @@ class RouterSignalPage(QWidget):
         sta_rows = [row for row in snapshot.inventory.rows if row.mode == "sta" and not row.reason]
         unsupported = [row for row in snapshot.inventory.rows if row.reason]
         # 未连接/快照过期时保留旧行仅标注，不删除用户可见的信息。
-        self._add_section("自身发射的信号（AP）", ap_rows, snapshot, editable=bool(snapshot.connected))
-        self._add_section("连接上级网络的信号（STA）", sta_rows, snapshot, editable=bool(snapshot.connected))
+        editable = bool(snapshot.connected)
+        self._add_section("自身发射的信号（AP）",
+                          sorted(ap_rows, key=self._activity_key),
+                          snapshot, editable=editable)
+        self._add_section("连接上级网络的信号（STA · 2.4G）",
+                          sorted((row for row in sta_rows if row.band == "2g"),
+                                 key=self._activity_key),
+                          snapshot, editable=editable)
+        self._add_section("连接上级网络的信号（STA · 5G）",
+                          sorted((row for row in sta_rows if row.band == "5g"),
+                                 key=self._activity_key),
+                          snapshot, editable=editable)
+        sta_other = [row for row in sta_rows if row.band not in ("2g", "5g")]
+        if sta_other:
+            self._add_section("连接上级网络的信号（STA · 未知频段）",
+                              sorted(sta_other, key=self._activity_key),
+                              snapshot, editable=editable)
         if unsupported:
-            self._add_section("暂不支持操作的信号", unsupported, snapshot, editable=False)
+            self._add_section("暂不支持操作的信号",
+                              sorted(unsupported, key=self._activity_key),
+                              snapshot, editable=False)
         if not snapshot.inventory.rows:
             placeholder = QLabel("尚未读取到无线配置；连接路由器后点击“刷新信号列表”。", self.content)
             placeholder.setObjectName("captureDescription")
@@ -225,7 +251,6 @@ class RouterSignalPage(QWidget):
 
     def _add_section(self, title, rows, snapshot, editable):
         """添加一个分组标题和若干行；每组之间自然分隔。"""
-
         header = QLabel(title, self.content)
         header.setObjectName("captureSignalSectionTitle")
         self.rows_layout.addWidget(header)
@@ -293,7 +318,10 @@ class RouterSignalPage(QWidget):
 
     @staticmethod
     def _state_text(row):
-        """组合“配置状态 + 实际运行状态”，避免把未运行误显示成已禁用。"""
+        """组合“配置状态 + 实际运行状态”，避免把未运行误显示成已禁用。
+
+        不支持的行直接把原因缀在状态后，按钮为什么点不了用户一眼可见。
+        """
         config = "已禁用" if row.disabled else "已启用"
         if row.radio_disabled:
             run = "父 radio 已关闭"
@@ -303,7 +331,10 @@ class RouterSignalPage(QWidget):
             run = "未运行"
         else:
             run = "状态未知"
-        return f"{config} · {run}"
+        text = f"{config} · {run}"
+        if row.reason:
+            text += f"（{row.reason}）"
+        return text
 
     @staticmethod
     def _state_kind(row):
@@ -312,6 +343,11 @@ class RouterSignalPage(QWidget):
         if row.running == "active":
             return "ready"
         return "unknown"
+
+    @staticmethod
+    def _activity_key(row):
+        """组内置顶键：已启用且运行中排前面，其余保持原有相对顺序。"""
+        return 0 if (not row.disabled and row.running == "active") else 1
 
     @staticmethod
     def _button_text(row):

@@ -164,6 +164,14 @@ class OpenWrtSshClient:
                     self._connecting_client = None
         with self._lock:
             self._client = client
+            transport = client.get_transport()
+            try:
+                # 长扫描/抓包期间控制连接可能长时间只有零星流量，中间设备会掐
+                # 空闲 TCP；15 秒保活包把连接吊住，失败不影响本次登录。
+                if transport is not None:
+                    transport.set_keepalive(15)
+            except Exception:
+                pass
             key = client.get_transport().get_remote_server_key()
             return HostKeyInfo(self.fingerprint_for_key(key), key.get_name())
 

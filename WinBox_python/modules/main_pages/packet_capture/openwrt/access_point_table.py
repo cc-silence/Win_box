@@ -2,13 +2,23 @@
 
 from contextlib import contextmanager
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
 
 from modules.capture_services.openwrt.models import AccessPointCaptureState
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 from modules.dialog_theme import create_themed_menu, detect_light_theme
+
+
+class _NumberItem(QTableWidgetItem):
+    """序号列数字项；按整数比较，避免 "10" 排在 "9" 前面。"""
+
+    def __lt__(self, other):
+        try:
+            return int(self.data(Qt.UserRole)) < int(other.data(Qt.UserRole))
+        except (TypeError, ValueError):
+            return super().__lt__(other)
 
 
 class AccessPointTable(QTableWidget):
@@ -20,7 +30,9 @@ class AccessPointTable(QTableWidget):
 
     selectionChangedByUser = Signal(object)
     columnWidthsChanged = Signal(object)
-    HEADERS = ("状态", "路由器 Mac", "Wi-Fi 名称", "信号强度", "客户端", "WPS", "信道", "加密")
+    HEADERS = ("序号", "状态", "路由器 Mac", "Wi-Fi 名称", "信号强度", "客户端", "WPS", "信道", "加密")
+    STATUS_COLUMN = 1
+    NUMBER_COLUMN = 0
 
     def __init__(self, parent=None):
         super().__init__(0, len(self.HEADERS), parent)
@@ -43,22 +55,25 @@ class AccessPointTable(QTableWidget):
         for index in range(self.columnCount()):
             self.horizontalHeaderItem(index).setFont(header_font)
         header.setFixedHeight(QFontMetrics(header_font).height() + 8)
-        # 左侧行号栏只放序号：按当前字体算出三位数宽度，避免写死像素在高 DPI 下被夹。
-        self.verticalHeader().setFixedWidth(self.fontMetrics().horizontalAdvance("999") + 12)
-        for index, width in enumerate((86, 150, 180, 88, 72, 80, 66, 100)):
+        # 序号是普通列，左侧特殊行号栏不再使用，直接隐藏。
+        self.verticalHeader().setVisible(False)
+        for index, width in enumerate((48, 86, 150, 180, 88, 72, 80, 66, 100)):
             self.setColumnWidth(index, width)
+        header.sortIndicatorChanged.connect(self._on_sort_indicator_changed)
+        header.setSortIndicator(-1, Qt.AscendingOrder)
         self._points = ()
         self._updating = False
         self._restoring_column_widths = False
+        self._light_theme = False
         self._fit_height_to_content()
         self.itemChanged.connect(self._on_item_changed)
         self.customContextMenuRequested.connect(self._open_context_menu)
         header.sectionResized.connect(self._column_width_changed)
 
     def set_column_widths(self, widths):
-        """恢复用户保存的列宽；数量不完整或非法时保留当前默认宽度。"""
+        """恢复用户保存的列宽；列数对不上（旧存档）时直接用默认，不错位。"""
 
-        if not isinstance(widths, (list, tuple)):
+        if not isinstance(widths, (list, tuple)) or len(widths) != self.columnCount():
             return
         self._restoring_column_widths = True
         try:
@@ -70,6 +85,41 @@ class AccessPointTable(QTableWidget):
                 self.setColumnWidth(index, normalized)
         finally:
             self._restoring_column_widths = False
+
+    def set_light_theme(self, is_light):
+        """记录主题并按模型重刷所有行前景；不等下次数据到达。"""
+
+        self._light_theme = bool(is_light)
+        self.refresh_highlight()
+
+    def refresh_highlight(self):
+        """遍历现有行重算高亮；主题切换后调用，消除旧颜色残留。"""
+
+        self._updating = True
+        try:
+            for row in range(self.rowCount()):
+                status_item = self.item(row, self.STATUS_COLUMN)
+                if status_item is None:
+                    continue
+                point = next(
+                    (entry for entry in self._points
+                     if entry.bssid == str(status_item.data(Qt.UserRole))),
+                    None,
+                )
+                if point is None:
+                    continue
+                self._refresh_status_cell(row, point)
+                self._apply_row_highlight(
+                    (self.item(row, 2), self.item(row, 3), self.item(row, 5)), point
+                )
+        finally:
+            self._updating = False
+        self.viewport().update()
+
+    def _highlight_green(self):
+        """有客户端/已出包的主题绿；亮色取深值保证白底可读。"""
+
+        return QColor("#7ee2a8" if not self._light_theme else "#0a5c2e")
 
     def column_widths(self):
         """返回当前各列像素宽度，供页面保存到抓包配置。"""
@@ -92,7 +142,7 @@ class AccessPointTable(QTableWidget):
         points = tuple(access_points)
         old_ids = []
         for row in range(self.rowCount()):
-            item = self.item(row, 0)
+            item = self.item(row, self.STATUS_COLUMN)
             old_ids.append(str(item.data(Qt.UserRole)) if item is not None else "")
         if old_ids and sorted(old_ids) == sorted(point.bssid for point in points):
             self._update_rows_in_place(points)
@@ -133,7 +183,7 @@ class AccessPointTable(QTableWidget):
 
         rows_by_bssid = {}
         for row in range(self.rowCount()):
-            item = self.item(row, 0)
+            item = self.item(row, self.STATUS_COLUMN)
             if item is not None:
                 rows_by_bssid[str(item.data(Qt.UserRole))] = row
         with self._stable_update(False):
@@ -143,23 +193,23 @@ class AccessPointTable(QTableWidget):
                 if row is None:
                     continue
                 self._refresh_status_cell(row, point)
-                status_item = self.item(row, 0)
+                status_item = self.item(row, self.STATUS_COLUMN)
                 if status_item.checkState() != (Qt.Checked if point.selected else Qt.Unchecked):
                     status_item.setCheckState(Qt.Checked if point.selected else Qt.Unchecked)
-                self.item(row, 2).setText(point.ssid or "<隐藏网络>")
-                self.item(row, 3).setText("未知" if point.power is None else str(point.power))
+                self.item(row, 3).setText(point.ssid or "<隐藏网络>")
+                self.item(row, 4).setText("未知" if point.power is None else str(point.power))
                 self._refresh_client_cell(row, point)
-                self.item(row, 5).setText(self._wps_text(point))
-                self.item(row, 6).setText(str(point.channel or ""))
-                self.item(row, 7).setText(point.encryption)
+                self.item(row, 6).setText(self._wps_text(point))
+                self.item(row, 7).setText(str(point.channel or ""))
+                self.item(row, 8).setText(point.encryption)
 
     def _refresh_client_cell(self, row, point):
         """刷新客户端数及三列高亮；无客户端时恢复默认前景。"""
 
-        client_item = self.item(row, 4)
+        client_item = self.item(row, 5)
         client_item.setText(str(len(point.clients)))
         self._apply_row_highlight(
-            (self.item(row, 1), self.item(row, 2), client_item), point
+            (self.item(row, 2), self.item(row, 3), client_item), point
         )
 
     def _apply_row_highlight(self, items, point):
@@ -169,10 +219,9 @@ class AccessPointTable(QTableWidget):
         """
 
         if point.clients:
-            color = QColor("#7ee2a8" if not detect_light_theme(self) else "#0f7a3d")
             for item in items:
                 if item is not None:
-                    item.setForeground(color)
+                    item.setForeground(self._highlight_green())
             client_item = items[-1]
             if client_item is not None:
                 client_item.setToolTip(
@@ -193,9 +242,12 @@ class AccessPointTable(QTableWidget):
         self.setSortingEnabled(False)
         self.setRowCount(0)
         self._points = tuple(points)
-        for point in self._points:
+        for position, point in enumerate(self._points, start=1):
             row = self.rowCount()
             self.insertRow(row)
+            number_item = _NumberItem(str(position))
+            number_item.setData(Qt.UserRole, position)
+            number_item.setTextAlignment(Qt.AlignCenter)
             status_item = QTableWidgetItem()
             status_item.setData(Qt.UserRole, point.bssid)
             status_item.setFlags(status_item.flags() | Qt.ItemIsUserCheckable)
@@ -205,6 +257,7 @@ class AccessPointTable(QTableWidget):
             ssid_item = self._item(point.ssid or "<隐藏网络>")
             client_item = self._item(str(len(point.clients)), center=True)
             values = (
+                number_item,
                 status_item,
                 bssid_item,
                 ssid_item,
@@ -219,6 +272,7 @@ class AccessPointTable(QTableWidget):
             self._refresh_status_cell(row, point)
             self._apply_row_highlight((bssid_item, ssid_item, client_item), point)
         self.setSortingEnabled(True)
+        self._renumber_rows()
         self._updating = False
         self._fit_height_to_content()
 
@@ -276,13 +330,11 @@ class AccessPointTable(QTableWidget):
         避免旧高亮残留。QSS 写不出按行条件，只能在代码里按当前主题设前景色。
         """
 
-        status_item = self.item(row, 0)
+        status_item = self.item(row, self.STATUS_COLUMN)
         status_item.setText(self._status_text(point.capture_state))
         status_item.setToolTip(self._status_tooltip(point.capture_state))
         if point.capture_state == AccessPointCaptureState.CAPTURED:
-            status_item.setForeground(
-                QColor("#7ee2a8" if not detect_light_theme(self) else "#0f7a3d")
-            )
+            status_item.setForeground(self._highlight_green())
         else:
             status_item.setData(Qt.ForegroundRole, None)
 
@@ -292,18 +344,49 @@ class AccessPointTable(QTableWidget):
             return "不支持"
         return "已锁定" if point.wps_locked else "支持"
 
+    def _renumber_rows(self):
+        """按当前显示顺序重写序号，永远 1..N；只改文本，不碰勾选。"""
+
+        self._updating = True
+        try:
+            for row in range(self.rowCount()):
+                item = self.item(row, self.NUMBER_COLUMN)
+                if item is None:
+                    continue
+                if item.text() != str(row + 1):
+                    item.setText(str(row + 1))
+                    item.setData(Qt.UserRole, row + 1)
+        finally:
+            self._updating = False
+
+    def _on_sort_indicator_changed(self, section, _order):
+        """序号列不可排序：点它只清除指示器；其他列排序后重排序号。
+
+        指示器信号先于视图实际搬行，重排号必须 deferred，否则排的是旧顺序。
+        """
+
+        if section == self.NUMBER_COLUMN:
+            header = self.horizontalHeader()
+            header.blockSignals(True)
+            try:
+                header.setSortIndicator(-1, Qt.AscendingOrder)
+            finally:
+                header.blockSignals(False)
+            return
+        QTimer.singleShot(0, self._renumber_rows)
+
     def selected_bssids(self):
         """返回当前勾选的 BSSID 元组，不读取服务层。"""
 
         selected = []
         for row in range(self.rowCount()):
-            item = self.item(row, 0)
+            item = self.item(row, self.STATUS_COLUMN)
             if item is not None and item.checkState() == Qt.Checked:
                 selected.append(str(item.data(Qt.UserRole)))
         return tuple(selected)
 
     def _on_item_changed(self, item):
-        if self._updating or item.column() != 0:
+        if self._updating or item.column() != self.STATUS_COLUMN:
             return
         point = next((entry for entry in self._points if entry.bssid == item.data(Qt.UserRole)), None)
         if point is not None and item.checkState() == Qt.Checked:
@@ -345,7 +428,7 @@ class AccessPointTable(QTableWidget):
 
         with self._stable_update(True):
             for row in range(self.rowCount()):
-                item = self.item(row, 0)
+                item = self.item(row, self.STATUS_COLUMN)
                 if item is None:
                     continue
                 bssid = str(item.data(Qt.UserRole))
@@ -373,7 +456,7 @@ class AccessPointTable(QTableWidget):
     def _select_matching(self, predicate):
         with self._stable_update(True):
             for row in range(self.rowCount()):
-                item = self.item(row, 0)
+                item = self.item(row, self.STATUS_COLUMN)
                 if item is None:
                     continue
                 bssid = str(item.data(Qt.UserRole))

@@ -47,6 +47,13 @@ class CapturePageStyleManager:
         from modules.common_widgets.sweep_button import SweepButton
         for button in page.findChildren(SweepButton):
             button.set_light_theme(page.light_theme)
+        # AP 表格内高亮是代码写的前景色，QSS 换肤够不着；切主题必须按模型重刷，
+        # 否则旧颜色残留在格子里（亮色下尤为明显）。
+        from modules.main_pages.packet_capture.openwrt.access_point_table import (
+            AccessPointTable,
+        )
+        for table in page.findChildren(AccessPointTable):
+            table.set_light_theme(page.light_theme)
         # 图标按钮（密码显示、私钥、目录选择等）走 setIcon，必须在这里显式刷新，
         # 否则亮色主题下继续显示白色图标。
         from modules.common_widgets.icon_button import refresh_tool_button_icons

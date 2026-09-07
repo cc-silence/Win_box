@@ -4,7 +4,7 @@ import copy
 import json
 from pathlib import Path
 
-from modules.config_manager import CONFIG_DIR, USER_DOWNLOADS_TOKEN, make_portable_path, resolve_portable_path
+from modules.config_manager import APP_DIR_TOKEN, CONFIG_DIR, USER_DOWNLOADS_TOKEN, make_portable_path, resolve_portable_path
 
 
 CAPTURE_SETTINGS_FILE = CONFIG_DIR / "capture_settings.json"
@@ -63,6 +63,7 @@ class CaptureSettingsManager:
                 "wps": True,
                 "password": True,
             },
+            "verified_bssids": {},
             "wps_defaults": {
                 "pin_speed": 1.0,
                 "pin_timeout": 5.0,
@@ -77,7 +78,7 @@ class CaptureSettingsManager:
                 "resume_file": "",
                 "mode": "normal",
             },
-            "password_dictionary": "",
+            "password_dictionary": f"{APP_DIR_TOKEN}\\bin\\crack_password.txt",
         },
     }
 
@@ -210,7 +211,43 @@ class CaptureSettingsManager:
         wps["mode"] = wps.get("mode") if wps.get("mode") in {"normal", "quick", "offline"} else "normal"
         openwrt["wps_defaults"] = wps
         openwrt["password_dictionary"] = self._portable_optional_path(openwrt.get("password_dictionary"))
+        openwrt["verified_bssids"] = self._verified_history(openwrt.get("verified_bssids"))
         return result
+
+    @classmethod
+    def _verified_history(cls, value):
+        """清洗已抓出可用包的 BSSID 名单，只保留可显示的非敏感字段。
+
+        参数 value 是外部传入的原始字典。返回值是 {大写BSSID: {ssid, first_seen,
+        cap_path, hc22000_path, hccapx_path}}，键非法、字段多余的一律丢弃；超过
+        200 条时按 first_seen 只留最新的，防止配置文件无限膨胀。
+        """
+
+        import re
+
+        cleaned = []
+        if isinstance(value, dict):
+            for key, entry in value.items():
+                bssid = str(key or "").strip().upper()
+                if not re.fullmatch(r"[0-9A-F]{2}(?::[0-9A-F]{2}){5}", bssid):
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                cleaned.append(
+                    (
+                        str(entry.get("first_seen", "")),
+                        bssid,
+                        {
+                            "ssid": str(entry.get("ssid", ""))[:64],
+                            "first_seen": str(entry.get("first_seen", ""))[:32],
+                            "cap_path": str(entry.get("cap_path", ""))[:512],
+                            "hc22000_path": str(entry.get("hc22000_path", ""))[:512],
+                            "hccapx_path": str(entry.get("hccapx_path", ""))[:512],
+                        },
+                    )
+                )
+        cleaned.sort(key=lambda item: item[0])
+        return {bssid: record for _, bssid, record in cleaned[-200:]}
 
     @staticmethod
     def resolve_path(value):

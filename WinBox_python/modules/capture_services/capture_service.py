@@ -13,6 +13,7 @@ from modules.capture_services.backends.openwrt_backend import (
 from modules.capture_services.models import CaptureSessionState, WindowsCaptureCapabilities
 from modules.capture_services.task_controller import CaptureTaskController
 from modules.capture_services.task_worker import CaptureTaskWorker
+from modules.capture_services.dependency_service import OpenWrtDependencyService
 from modules.capture_services.router_signal_service import RouterSignalService
 from modules.capture_services.openwrt.models import (
     AccessPointCaptureState,
@@ -22,6 +23,7 @@ from modules.capture_services.openwrt.models import (
     OpenWrtConnectionState,
 )
 from dataclasses import replace
+from datetime import datetime, timezone
 from uuid import uuid4
 
 
@@ -43,6 +45,8 @@ class CaptureService(QObject):
     activityChanged = Signal()
     openwrtSnapshotChanged = Signal(object)
     openwrtFingerprintRequired = Signal(object)
+    verifiedHistoryChanged = Signal(object)
+    taskFinishedNotice = Signal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -66,8 +70,14 @@ class CaptureService(QObject):
         # _pmkid_keep_raw 是 PMKID 是否保留原始（H 由后端按设置直接处理）。
         self._openwrt_auto_open = (True, "")
         self._pmkid_keep_raw = True
+        # 已抓出可用包的 BSSID 名单（内存）：{大写BSSID: {ssid, first_seen,
+        # cap_path, hc22000_path}}。页面构造/重建时从配置载入，记/清后发
+        # verifiedHistoryChanged 由页面转存落盘；重扫回显和状态列都读这一份。
+        self._verified_history = {}
         # 信号管理独立持有业务状态，只共享连接和后台任务生命周期。
         self.router_signals = RouterSignalService(self)
+        # 抓包依赖安装同样独立编排，只借任务槽与 worker，不进本文件。
+        self.dependency_service = OpenWrtDependencyService(self)
 
     @property
     def is_busy(self):
@@ -93,6 +103,15 @@ class CaptureService(QObject):
         )
         self._pmkid_keep_raw = bool(options.get("keep_raw_capture", True))
 
+    def _notify_task_result(self, title, text):
+        """任务终局弹窗通知，由页面在主线程显示。
+
+        参数 title/text 是标题与正文。文本绝不含候选密码等敏感内容；
+        用户主动取消不调用（取消是已知动作，不打扰）。
+        """
+
+        self.taskFinishedNotice.emit(str(title), str(text))
+
     def _maybe_auto_open_dir(self, produced):
         """任务成功且有文件落盘时，按开关自动打开结果目录。
 
@@ -110,6 +129,99 @@ class CaptureService(QObject):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory)))
         except Exception as exc:
             self.messageGenerated.emit(f"结果目录已生成，但自动打开失败：{exc}", "warning")
+
+    def set_verified_history(self, history):
+        """从配置载入已抓可用包名单，只收合法 BSSID 条目，不发信号。
+
+        参数 history 是配置中的 verified_bssids 原始字典。页面构造/重建时调用；
+        最终清洗由配置管理器落盘时执行，这里只做键规范化，避免脏数据进内存。
+        """
+
+        cleaned = {}
+        if isinstance(history, dict):
+            for key, entry in history.items():
+                bssid = str(key or "").strip().upper()
+                if not bssid:
+                    continue
+                record = dict(entry) if isinstance(entry, dict) else {}
+                record.setdefault("ssid", "")
+                record.setdefault("first_seen", "")
+                record.setdefault("cap_path", "")
+                record.setdefault("hc22000_path", "")
+                cleaned[bssid] = record
+        self._verified_history = cleaned
+
+    def verified_history_snapshot(self):
+        """返回内存名单的深拷贝，供页面收集落盘，不暴露内部对象。"""
+
+        return {key: dict(value) for key, value in self._verified_history.items()}
+
+    def record_verified_result(self, bssid, ssid, cap_path, hc22000_path, hccapx_path=""):
+        """记一条已抓出可用包的目标，主线程调用。
+
+        参数 bssid/ssid 是目标标识，cap_path/hc22000_path/hccapx_path 是本次产物
+        （可能为空，例如关闭保留原始后只剩转换产物）。同 BSSID 重复抓取时更新信号名、
+        时间和文件，first_seen 保留首次。调用后发 verifiedHistoryChanged，由页面转存落盘。
+        """
+
+        key = str(bssid or "").strip().upper()
+        if not key:
+            return
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        previous = self._verified_history.get(key, {})
+        self._verified_history[key] = {
+            "ssid": str(ssid or previous.get("ssid", "")),
+            "first_seen": str(previous.get("first_seen", "") or now),
+            "cap_path": str(cap_path or ""),
+            "hc22000_path": str(hc22000_path or ""),
+            "hccapx_path": str(hccapx_path or ""),
+        }
+        # 最多保留 200 条，超了删最旧的，与配置管理器清洗上限一致。
+        if len(self._verified_history) > 200:
+            ordered = sorted(
+                self._verified_history.items(),
+                key=lambda item: str(item[1].get("first_seen", "")),
+            )
+            self._verified_history = dict(ordered[-200:])
+        self.verifiedHistoryChanged.emit(self.verified_history_snapshot())
+
+    def _apply_verified_history(self, point, existing_selection):
+        """扫描回显单个 AP：保留勾选，命中已抓名单的标“已有可用包”。"""
+
+        updated = point.with_selected(point.bssid in existing_selection)
+        if (
+            updated.capture_state != AccessPointCaptureState.CAPTURED
+            and point.bssid.upper() in self._verified_history
+        ):
+            return replace(updated, capture_state=AccessPointCaptureState.CAPTURED)
+        return updated
+
+    def clear_verified_history(self):
+        """清空已抓可用包名单，返回清掉的条数，主线程调用。
+
+        本次会话产物快照里有已验证产物的目标保持“已有可用包”，其余靠记忆标绿的
+        打回“待处理”；快照和名单变更都发信号，页面转存落盘并刷新表格。
+        """
+
+        removed = len(self._verified_history)
+        self._verified_history = {}
+        kept = {
+            str(artifact.bssid or "").strip().upper()
+            for artifact in self.openwrt_backend.snapshot.artifacts
+            if artifact.verified and str(artifact.bssid or "").strip()
+        }
+        snapshot = self.openwrt_backend.snapshot
+        access_points = tuple(
+            point
+            if point.capture_state != AccessPointCaptureState.CAPTURED
+            or point.bssid.upper() in kept
+            else replace(point, capture_state=AccessPointCaptureState.PENDING)
+            for point in snapshot.access_points
+        )
+        self.openwrt_backend.snapshot = replace(snapshot, access_points=access_points)
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self.verifiedHistoryChanged.emit({})
+        return removed
 
     def probe_windows_capabilities_async(self):
         """在后台执行 Windows 抓包能力探测。
@@ -554,15 +666,17 @@ class CaptureService(QObject):
                 access_points = self._set_capture_state(
                     access_points, entry.target.bssid, AccessPointCaptureState.CAPTURED
                 )
-                artifacts = artifacts + (
-                    CaptureArtifact(
-                        "handshake_cap",
-                        entry.result.cap_path,
-                        bssid=entry.target.bssid,
-                        ssid=entry.target.ssid,
-                        verified=True,
-                    ),
-                )
+                # 原始包被按设置删除时路径为空，不建空路径产物。
+                if entry.result.cap_path:
+                    artifacts = artifacts + (
+                        CaptureArtifact(
+                            "handshake_cap",
+                            entry.result.cap_path,
+                            bssid=entry.target.bssid,
+                            ssid=entry.target.ssid,
+                            verified=True,
+                        ),
+                    )
                 if entry.result.hc22000_path:
                     artifacts = artifacts + (
                         CaptureArtifact(
@@ -573,13 +687,38 @@ class CaptureService(QObject):
                             verified=True,
                         ),
                     )
-                # 有 22000、无原始 CAP，说明原始包已按“保留原始”设置删除。
+                if entry.result.hccapx_path:
+                    artifacts = artifacts + (
+                        CaptureArtifact(
+                            "handshake_hccapx",
+                            entry.result.hccapx_path,
+                            bssid=entry.target.bssid,
+                            ssid=entry.target.ssid,
+                            verified=True,
+                        ),
+                    )
+                made = []
+                if entry.result.hc22000_path:
+                    made.append("22000")
+                if entry.result.hccapx_path:
+                    made.append("HCCAPX")
+                conv_note = f"已生成 {'、'.join(made)}。" if made else ""
+                # 有转换产物、无原始 CAP，说明原始包已按“保留原始”设置删除。
+                converted = entry.result.hc22000_path or entry.result.hccapx_path
                 raw_note = (
-                    "原始包已按“保留原始”设置删除，只保留 22000。"
-                    if entry.result.hc22000_path and not entry.result.cap_path
+                    "原始包已按“保留原始”设置删除，只留转换产物。"
+                    if converted and not entry.result.cap_path
                     else ""
                 )
-                lines.append(f"{name}：{entry.result.verdict_detail}{raw_note}")
+                lines.append(f"{name}：{entry.result.verdict_detail}{conv_note}{raw_note}")
+                # 可跑包结论记入已抓名单，重扫后状态列继续显示。
+                self.record_verified_result(
+                    entry.target.bssid,
+                    entry.target.ssid,
+                    entry.result.cap_path,
+                    entry.result.hc22000_path,
+                    entry.result.hccapx_path,
+                )
             elif entry.result is not None and entry.result.verdict == "none":
                 access_points = self._set_capture_state(
                     access_points, entry.target.bssid, AccessPointCaptureState.FAILED
@@ -597,16 +736,20 @@ class CaptureService(QObject):
                 access_points = self._set_capture_state(
                     access_points, entry.target.bssid, AccessPointCaptureState.PARTIAL
                 )
-                artifacts = artifacts + (
-                    CaptureArtifact(
-                        "handshake_cap",
-                        entry.result.cap_path,
-                        bssid=entry.target.bssid,
-                        ssid=entry.target.ssid,
-                        verified=False,
-                    ),
-                )
-                lines.append(f"{name}：{entry.result.verdict_detail}")
+                # 开关关闭导致 unknown 未保留时路径为空，不建空路径产物。
+                if entry.result.cap_path:
+                    artifacts = artifacts + (
+                        CaptureArtifact(
+                            "handshake_cap",
+                            entry.result.cap_path,
+                            bssid=entry.target.bssid,
+                            ssid=entry.target.ssid,
+                            verified=False,
+                        ),
+                    )
+                    lines.append(f"{name}：{entry.result.verdict_detail}")
+                else:
+                    lines.append(f"{name}：{entry.result.verdict_detail}按设置未保留文件。")
             else:
                 access_points = self._set_capture_state(
                     access_points,
@@ -633,9 +776,21 @@ class CaptureService(QObject):
             head + ("\n" + "\n".join(lines) if lines else ""),
             "success" if good else "warning",
         )
-        # 至少一个目标有文件落盘（原始 CAP 或 22000）才考虑自动打开目录。
+        # 弹窗按目标数裁剪：超过 8 个只放前 8 条，其余看信息窗。
+        shown = lines[:8]
+        if len(lines) > len(shown):
+            shown = shown + [f"等共 {len(lines)} 个目标，详情见信息窗。"]
+        self._notify_task_result(
+            "定向抓包结果", head + ("\n" + "\n".join(shown) if shown else "")
+        )
+        # 至少一个目标有文件落盘（原始 CAP、22000 或 HCCAPX）才考虑自动打开目录。
         produced = any(
-            entry.result is not None and (entry.result.cap_path or entry.result.hc22000_path)
+            entry.result is not None
+            and (
+                entry.result.cap_path
+                or entry.result.hc22000_path
+                or entry.result.hccapx_path
+            )
             for entry in batch.results
         )
         self._maybe_auto_open_dir(produced)
@@ -663,7 +818,166 @@ class CaptureService(QObject):
         self.openwrt_backend.snapshot = snapshot
         self.openwrtSnapshotChanged.emit(snapshot)
         self.messageGenerated.emit(f"多目标定向任务未完成：{summary}", level)
+        if level != "info":
+            self._notify_task_result("定向抓包结果", f"多目标定向任务未完成：{summary}")
         self.task_controller.finish(failed=level == "error")
+
+    def capture_openwrt_password_async(self, settings, selected_bssids=()):
+        """在后台对已选目标逐个在线试密码，高风险，调用前页面必须已确认。
+
+        返回 True 表示任务已启动。字典路径为空直接提示不启动。
+        产物只标记已找到密码的结果文件，密码内容永不进快照或消息。
+        """
+
+        if self._shutting_down or self.task_controller.busy:
+            return False
+        if self.openwrt_backend.snapshot.connection_state != OpenWrtConnectionState.CONNECTED:
+            return False
+        selected = {str(value).upper() for value in selected_bssids}
+        targets = tuple(
+            point
+            for point in self.openwrt_backend.snapshot.access_points
+            if point.bssid.upper() in selected
+        )
+        if not targets:
+            return False
+        if not str(settings.get("password_dictionary") or "").strip():
+            self.messageGenerated.emit("密码字典未设置，请先在抓包设置中选择字典文件。", "warning")
+            return False
+        session_id = uuid4().hex
+        cancel_event = self.task_controller.begin(
+            CaptureTaskType.PASSWORD_VERIFY.value,
+            session_id,
+            CaptureSessionState.STARTING,
+        )
+        if cancel_event is None:
+            return False
+        options = dict(settings)
+        self._stash_result_prefs(options)
+        names = [point.ssid or point.bssid for point in targets[:3]]
+        scope_text = "、".join(names)
+        if len(targets) > 3:
+            scope_text += f"等 {len(targets)} 个目标"
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            progress=CaptureProgress(
+                "准备在线验证",
+                0,
+                0,
+                "正在创建临时工作目录。",
+                True,
+            ),
+            last_error="",
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self.messageGenerated.emit(
+            f"开始在线密码验证：{scope_text}。路由器无线配置会被临时修改，结束自动恢复。",
+            "info",
+        )
+        self._start_openwrt_worker(
+            session_id,
+            lambda event, progress, message: self.openwrt_backend.verify_passwords(
+                session_id,
+                options,
+                targets,
+                event,
+                progress,
+                message,
+            ),
+            cancel_event,
+            self._on_openwrt_password_succeeded,
+            lambda summary, detail: self._on_openwrt_password_failed(summary, detail),
+            self._on_openwrt_password_progress,
+            self._on_openwrt_password_message,
+        )
+        return True
+
+    def _on_openwrt_password_succeeded(self, packed):
+        """汇总验证结局：成功只报结果文件路径，密码永不进消息。"""
+
+        results, restore_errors = packed
+        artifacts = self.openwrt_backend.snapshot.artifacts
+        good = 0
+        for entry in results:
+            if entry.found:
+                good += 1
+                artifacts = artifacts + (
+                    CaptureArtifact(
+                        "password_result",
+                        entry.password_file,
+                        bssid=entry.bssid,
+                        ssid=entry.ssid,
+                        verified=True,
+                    ),
+                )
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            artifacts=artifacts,
+            has_verified_result=self.openwrt_backend.snapshot.has_verified_result or good > 0,
+            last_error="",
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        total = len(results)
+        head = f"在线密码验证结束：{good}/{total} 个已找到密码。"
+        if restore_errors:
+            head += f"配置恢复异常：{restore_errors}"
+        self.messageGenerated.emit(head, "success" if good else "warning")
+        # 弹窗只报文件路径，密码永不出现。
+        found_files = [entry.password_file for entry in results if entry.found][:5]
+        notice = head
+        if found_files:
+            notice += "\n密码已写入：\n" + "\n".join(found_files)
+            if good > len(found_files):
+                notice += f"\n等共 {good} 个文件，详情见信息窗。"
+        self._notify_task_result("猜密码结果", notice)
+        self._maybe_auto_open_dir(good > 0)
+        self.task_controller.finish(failed=not good)
+
+    def _on_openwrt_password_failed(self, summary, detail):
+        """验证失败保留连接；取消与 SSH 中断按 info 处理。"""
+
+        snapshot = self._task_failure_snapshot(summary)
+        self.openwrt_backend.snapshot = snapshot
+        self.openwrtSnapshotChanged.emit(snapshot)
+        level = "info" if "已取消" in str(summary) or "SSH 连接已断开" in str(summary) else "error"
+        self.messageGenerated.emit(f"在线密码验证未完成：{summary}", level)
+        if level != "info":
+            self._notify_task_result("猜密码结果", f"在线密码验证未完成：{summary}")
+        self.task_controller.finish(failed=level == "error")
+
+    def _on_openwrt_password_progress(self, update):
+        """发布逐密码进度：标题带第几个目标与第几个候选。"""
+
+        snapshot = self.openwrt_backend.snapshot
+        if snapshot.task_type != CaptureTaskType.PASSWORD_VERIFY:
+            return
+        if snapshot.task_state == CaptureSessionState.STARTING.value:
+            self.task_controller.set_state(CaptureSessionState.CAPTURING)
+            snapshot = self.openwrt_backend.snapshot
+        total_targets = max(1, int(update.target_total or 1))
+        index = min(max(0, int(update.target_index or 0)), total_targets - 1)
+        label = str(update.target_label or "")
+        title = f"正在验证第{index + 1}/{total_targets}个"
+        if label:
+            title += f"：{label}"
+        total = max(1, int(update.total or 0))
+        tried = min(max(0, int(update.tried or 0)), total)
+        self.openwrt_backend.snapshot = replace(
+            snapshot,
+            progress=CaptureProgress(
+                title,
+                tried,
+                total,
+                f"已试 {tried}/{total} 个候选。",
+                False,
+            ),
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+
+    def _on_openwrt_password_message(self, text, level):
+        """把逐目标验证播报转发到常规页信息窗，属于任务过程消息。"""
+
+        self.messageGenerated.emit(str(text), str(level))
 
     def _on_openwrt_handshakes_progress(self, update):
         """发布多目标进度：标题带第 X/Y 个与轮次。"""
@@ -819,8 +1133,10 @@ class CaptureService(QObject):
         """
 
         existing_selection = {item.bssid for item in self.openwrt_backend.snapshot.access_points if item.selected}
+        # 重扫回显：历史上已抓出可用包的 BSSID 直接标“已有可用包”，勾选保留逻辑不变。
         access_points = tuple(
-            point.with_selected(point.bssid in existing_selection) for point in result.access_points
+            self._apply_verified_history(point, existing_selection)
+            for point in result.access_points
         )
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
@@ -990,21 +1306,42 @@ class CaptureService(QObject):
             convert_note = result.hc22000_note
         else:
             convert_note = ""
-        if result.verdict in {"complete", "m1m2", "pmkid"}:
-            artifacts = self.openwrt_backend.snapshot.artifacts + (
-                CaptureArtifact(
-                    "handshake_cap",
-                    result.cap_path,
-                    bssid=result.bssid,
-                    ssid=result.ssid,
-                    verified=True,
-                ),
+        if result.hccapx_path:
+            hcx_note = (
+                f"已生成 HCCAPX：{result.hccapx_path}，可用 hashcat -m 2500 跑包。"
             )
+        elif result.hccapx_note:
+            hcx_note = result.hccapx_note
+        else:
+            hcx_note = ""
+        if result.verdict in {"complete", "m1m2", "pmkid"}:
+            artifacts = self.openwrt_backend.snapshot.artifacts
+            # 原始包被按设置删除时路径为空，不建空路径产物。
+            if result.cap_path:
+                artifacts = artifacts + (
+                    CaptureArtifact(
+                        "handshake_cap",
+                        result.cap_path,
+                        bssid=result.bssid,
+                        ssid=result.ssid,
+                        verified=True,
+                    ),
+                )
             if result.hc22000_path:
                 artifacts = artifacts + (
                     CaptureArtifact(
                         "handshake_22000",
                         result.hc22000_path,
+                        bssid=result.bssid,
+                        ssid=result.ssid,
+                        verified=True,
+                    ),
+                )
+            if result.hccapx_path:
+                artifacts = artifacts + (
+                    CaptureArtifact(
+                        "handshake_hccapx",
+                        result.hccapx_path,
                         bssid=result.bssid,
                         ssid=result.ssid,
                         verified=True,
@@ -1021,16 +1358,24 @@ class CaptureService(QObject):
                 has_verified_result=True,
             )
             self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-            # 可跑包、有 22000、原始 CAP 为空，说明原始包已按“保留原始”设置删除。
+            # 可跑包结论记入已抓名单，重扫后状态列继续显示。
+            self.record_verified_result(
+                result.bssid,
+                result.ssid,
+                result.cap_path,
+                result.hc22000_path,
+                result.hccapx_path,
+            )
+            # 可跑包、有转换产物、原始 CAP 为空，说明原始包已按“保留原始”设置删除。
+            converted = result.hc22000_path or result.hccapx_path
             raw_note = (
-                "原始包已按“保留原始”设置删除，只保留 22000。"
-                if result.hc22000_path and not result.cap_path
+                "原始包已按“保留原始”设置删除，只留转换产物。"
+                if converted and not result.cap_path
                 else ""
             )
-            self.messageGenerated.emit(
-                f"定向采集结束：{result.verdict_detail}{rounds_note}{convert_note}{raw_note}",
-                "success",
-            )
+            end_text = f"定向采集结束：{result.verdict_detail}{rounds_note}{convert_note}{hcx_note}{raw_note}"
+            self.messageGenerated.emit(end_text, "success")
+            self._notify_task_result("定向抓包结果", end_text)
             self._maybe_auto_open_dir(True)
             self.task_controller.finish()
             return
@@ -1044,10 +1389,9 @@ class CaptureService(QObject):
                 ),
             )
             self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-            self.messageGenerated.emit(
-                f"定向采集结束：包中未发现 EAPOL，本次空中没有发生握手，未保留文件。{rounds_note}",
-                "warning",
-            )
+            end_text = f"定向采集结束：包中未发现 EAPOL，本次空中没有发生握手，未保留文件。{rounds_note}"
+            self.messageGenerated.emit(end_text, "warning")
+            self._notify_task_result("定向抓包结果", end_text)
             self.task_controller.finish()
             return
         if result.verdict == "partial":
@@ -1062,20 +1406,27 @@ class CaptureService(QObject):
                 ),
             )
             self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-            self.messageGenerated.emit(
-                f"定向采集结束：{result.verdict_detail}{rounds_note}",
-                "warning",
-            )
+            end_text = f"定向采集结束：{result.verdict_detail}{rounds_note}"
+            self.messageGenerated.emit(end_text, "warning")
+            self._notify_task_result("定向抓包结果", end_text)
             self.task_controller.finish()
             return
-        # 文件格式无法解析：不能证明包里没有可跑包内容，保守保留原始包。
-        artifact = CaptureArtifact(
-            "handshake_cap",
-            result.cap_path,
-            bssid=result.bssid,
-            ssid=result.ssid,
-            verified=False,
-        )
+        # 文件格式无法解析：开关默认开时保守保留（不能证明无价值）；开关关闭时
+        # 按用户要求不保留，后端已删除文件，这里只标状态、不建空路径产物。
+        artifacts = self.openwrt_backend.snapshot.artifacts
+        if result.cap_path:
+            artifacts = artifacts + (
+                CaptureArtifact(
+                    "handshake_cap",
+                    result.cap_path,
+                    bssid=result.bssid,
+                    ssid=result.ssid,
+                    verified=False,
+                ),
+            )
+            end_text = f"定向采集结束：原始包已保留：{result.cap_path}。文件格式无法解析，内容尚未验证。{rounds_note}"
+        else:
+            end_text = f"定向采集结束：{result.verdict_detail}按“保留原始”设置未保留文件。{rounds_note}"
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
             access_points=self._set_capture_state(
@@ -1083,14 +1434,12 @@ class CaptureService(QObject):
                 result.bssid,
                 AccessPointCaptureState.PARTIAL,
             ),
-            artifacts=self.openwrt_backend.snapshot.artifacts + (artifact,),
+            artifacts=artifacts,
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-        self.messageGenerated.emit(
-            f"定向采集结束：原始包已保留：{result.cap_path}。文件格式无法解析，内容尚未验证。{rounds_note}",
-            "warning",
-        )
-        self._maybe_auto_open_dir(True)
+        self.messageGenerated.emit(end_text, "warning")
+        self._notify_task_result("定向抓包结果", end_text)
+        self._maybe_auto_open_dir(bool(result.cap_path))
         self.task_controller.finish()
 
     def _on_openwrt_handshake_failed(self, summary, detail, target_bssid):
@@ -1111,6 +1460,8 @@ class CaptureService(QObject):
         self.openwrt_backend.snapshot = snapshot
         self.openwrtSnapshotChanged.emit(snapshot)
         self.messageGenerated.emit(f"定向任务未完成：{summary}", level)
+        if level != "info":
+            self._notify_task_result("定向抓包结果", f"定向任务未完成：{summary}")
         self.task_controller.finish(failed=level == "error")
 
     @staticmethod

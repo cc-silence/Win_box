@@ -168,8 +168,6 @@ class CaptureToolPanel(QWidget):
         self.band_combo.setCurrentText(str(settings.get("band", "2.4G")))
         self.scan_seconds.setValue(int(settings.get("scan_seconds", 24)))
         self.capture_seconds.setValue(int(settings.get("idle_timeout_seconds", 180)))
-        self._apply_mode_visibility()
-        self.mode_combo.currentIndexChanged.connect(self._apply_mode_visibility)
 
     def collect_settings(self):
         """返回工具栏控制的配置字段。"""
@@ -181,11 +179,6 @@ class CaptureToolPanel(QWidget):
             "idle_timeout_seconds": self.capture_seconds.value(),
         }
 
-    def _apply_mode_visibility(self):
-        global_mode = self.mode_combo.currentData() == "global"
-        self.band_combo.setEnabled(not global_mode)
-        if global_mode:
-            self.band_combo.setCurrentText("2.4G")
 
     def set_action_availability(self, connected, busy, enabled_features, task_type=""):
         """按连接、任务和功能开关统一控制动作，不自行判断依赖细节。"""

@@ -7,7 +7,7 @@
 """
 
 from PySide6.QtCore import Qt, QSize, QTimer
-from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QAction, QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from modules.dialog_theme import create_themed_menu
 from modules.icon_utils import get_theme_icon
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 
@@ -118,8 +119,23 @@ class InfoPanel(QFrame):
 
         self.zoom_out_btn.clicked.connect(lambda: self._change_font_size(-1))
         self.zoom_in_btn.clicked.connect(lambda: self._change_font_size(1))
+        self.info_box.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.info_box.customContextMenuRequested.connect(self._show_context_menu)
 
         self._apply_font()
+
+    def _show_context_menu(self, pos):
+        """信息框右键菜单：保留系统复制/全选，只追加清空信息窗口。"""
+
+        standard = self.info_box.createStandardContextMenu()
+        menu = create_themed_menu(self.info_box, self._light_theme)
+        menu.addActions(standard.actions())
+        standard.deleteLater()
+        menu.addSeparator()
+        clear_action = QAction("清空信息窗口", menu)
+        clear_action.triggered.connect(self.clear)
+        menu.addAction(clear_action)
+        menu.exec(self.info_box.viewport().mapToGlobal(pos))
 
     def append_info(self, text, level="info"):
         """按信息层级写入带颜色的文本到信息框。

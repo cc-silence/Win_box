@@ -7,12 +7,24 @@ from uuid import uuid4
 
 from .signal_commands import (
     _LUA_BINS,
+    REMOTE_PACKAGE_DIR,
     SIGNAL_PACKAGES,
+    signal_cleanup_command,
     signal_command,
     signal_install_command,
+    signal_list_installed_command,
+    signal_offline_install_command,
     signal_probe_command,
+    signal_update_command,
 )
 from .signal_models import RouterSignal, SignalInventory
+from .signal_package_feed import (
+    default_cache_dir,
+    download_profile_packages,
+    is_safe_filename,
+    normalize_profile,
+    parse_installed,
+)
 
 
 class SignalError(RuntimeError):
@@ -24,6 +36,11 @@ class SignalError(RuntimeError):
         self.code = code or "internal"
 
 
+def _looks_like_network(message):
+    """判断在线安装失败是否像没网：更新源阶段失败或明确联网原因。"""
+    return "更新软件源" in message or "联网或 DNS" in message
+
+
 _REASONS = {
     "mode": "此无线模式不支持启停，仅展示配置。",
     "anonymous": "匿名配置不能稳定定位；请在路由器管理界面处理。",
@@ -31,7 +48,7 @@ _REASONS = {
     "disabled": "disabled 字段不是标准 0/1，拒绝猜测。",
 }
 _ERRORS = {
-    "dependencies": "缺少 lua、Lua uci/ubus 或 luci.jsonc；请由管理员安装对应 OpenWrt 软件包后刷新。",
+    "dependencies": "缺少 lua、Lua uci/ubus 或 luci.jsonc；请点“安装信号依赖”自动安装。",
     "read": "无法完整读取 wireless；请检查读取权限及 sha256sum 工具。",
     "pending": "wireless 存在未提交 UCI 改动；请先在原管理工具中提交或撤销后刷新。",
     "runtime": "ubus 无线运行状态不可用；请检查 ubus 权限与 netifd 服务。",
@@ -56,44 +73,207 @@ class RouterSignalManager:
         self._lua_bin = "lua"
 
     def probe_dependencies(self, cancel_event):
-        """纯 shell 探针：逐项返回 lua/uci/ubus/jsonc/sha256sum 是否可用。
+        """纯 shell 探针：逐项返回运行环境与安装前置是否可用。
 
-        不依赖 lua 也能运行；输出只含固定键和 0/1，不解析敏感内容。
+        不依赖 lua 也能运行；输出只含固定键和数字，不解析敏感内容。
+        overlay_kb 取不到时为 -1，调用方不得因此拦截。
         """
         try:
             data = json.loads(self._execute(
                 "router_signal_probe", signal_probe_command(), 20, cancel_event,
             ))
             result = data["result"]
-            flags = {key: result[key] for key in ("lua", "uci", "ubus", "jsonc", "sha256sum")}
+            flags = {key: result[key] for key in (
+                "lua", "uci", "ubus", "jsonc", "sha256sum", "opkg", "root")}
             if any(type(value) is not int or value not in (0, 1) for value in flags.values()):
+                raise ValueError()
+            overlay_kb = result.get("overlay_kb", -1)
+            if type(overlay_kb) is not int:
                 raise ValueError()
             lua_bin = result.get("lua_bin", "")
             if type(lua_bin) is not str or (lua_bin and lua_bin not in _LUA_BINS):
                 raise ValueError()
-            return {key: bool(value) for key, value in flags.items()} | {"lua_bin": lua_bin}
+            return {key: bool(value) for key, value in flags.items()} | {
+                "overlay_kb": overlay_kb, "lua_bin": lua_bin}
         except (ValueError, TypeError, KeyError, AttributeError):
             raise SignalError("internal", "路由器依赖探针响应异常；请检查连接后刷新。") from None
 
     def install_dependencies(self, cancel_event):
-        """确认后安装白名单信号依赖，装完复测；缺项仍在则诚实报错。
+        """确认后在线安装白名单信号依赖，装完复测；缺项仍在则诚实报错。
 
-        包名写死 4 个，不拼用户输入；需要路由器联网、opkg 无锁、有剩余空间。
+        包名写死 4 个，不拼用户输入。先预检 opkg/root/空间，分“更新源”“装包”
+        两步执行，每步失败都给出具体原因，不共用一句糊话。
+        联网类失败转 offline_retry，由上层决定是否走离线安装。
         """
         before = self.probe_dependencies(cancel_event)
         if all(before[key] for key in ("lua", "uci", "ubus", "jsonc")):
             return before
-        self._execute(
-            "router_signal_install", signal_install_command(), 240, cancel_event,
-        )
+        if not before["opkg"]:
+            raise SignalError(
+                "environment",
+                "该固件没有 opkg 包管理器，无法自动安装；请换用带 opkg 的固件或手动处理。",
+            )
+        if not before["root"]:
+            raise SignalError(
+                "environment",
+                "当前远程连接用户不是 root，无权安装软件包；请用 root 连接后重试。",
+            )
+        if 0 <= before["overlay_kb"] < 1024:
+            raise SignalError(
+                "environment",
+                "路由器剩余空间不足 1MB，无法安装；请清理空间后重试。",
+            )
+        try:
+            self._execute_stage(
+                "router_signal_update", signal_update_command(), 180, cancel_event, "更新软件源",
+            )
+            self._execute_stage(
+                "router_signal_install", signal_install_command(), 240, cancel_event, "安装信号依赖",
+            )
+        except SignalError as exc:
+            if exc.code == "transport" and _looks_like_network(str(exc)):
+                raise SignalError("offline_retry", str(exc)) from None
+            raise
         after = self.probe_dependencies(cancel_event)
         missing = [key for key in ("lua", "uci", "ubus", "jsonc") if not after[key]]
         if missing:
             raise SignalError(
                 "dependencies",
-                "依赖安装后仍缺少：" + "、".join(missing) + "；请检查路由器联网、软件源和剩余空间后重试。",
+                "安装后仍缺少：" + "、".join(missing) + "；请检查路由器联网、软件源和剩余空间后重试。",
             )
         return after
+
+    def install_auto(self, device, cache_dir, cancel_event, uploader=None):
+        """先在线装；路由器没网则自动转离线（本机下载→传包→本地装）。
+
+        device 取探测到的设备档案（版本/架构/包管理）；cache_dir 为空用默认缓存。
+        uploader 只用于单测注入，生产走 SSH 文件传输。
+        """
+        try:
+            return self.install_dependencies(cancel_event)
+        except SignalError as exc:
+            if exc.code != "offline_retry":
+                raise
+        return self.install_offline(device, cache_dir, cancel_event, uploader)
+
+    def install_offline(self, device, cache_dir, cancel_event, uploader=None):
+        """离线安装：本机按档案下载闭包→SFTP 传包→路由器本地安装→复测。
+
+        device 需 version/package_architecture/package_manager 三字段；
+        uploader 为空则用执行器的 SSH 客户端，可注入替身单测。
+        """
+        try:
+            profile = normalize_profile(
+                getattr(device, "version", ""),
+                getattr(device, "package_architecture", ""),
+                getattr(device, "package_manager", ""),
+            )
+        except ValueError as exc:
+            raise SignalError("environment", str(exc)) from None
+        installed_text = self._execute_stage(
+            "router_signal_list_installed", signal_list_installed_command(),
+            30, cancel_event, "读取已装软件包",
+        )
+        try:
+            paths = download_profile_packages(
+                profile, parse_installed(installed_text),
+                cache_dir or default_cache_dir(), cancel_event=cancel_event,
+            )
+        except ValueError as exc:
+            raise SignalError("environment", str(exc)) from None
+        except RuntimeError as exc:
+            raise SignalError("transport", f"本机下载安装包失败：{exc}") from None
+        if not paths:
+            return self.probe_dependencies(cancel_event)
+        push = uploader or self._sftp_upload
+        self._execute_stage(
+            "router_signal_mkdir", "mkdir -p " + REMOTE_PACKAGE_DIR,
+            30, cancel_event, "准备传包目录",
+        )
+        try:
+            for path in paths:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
+                push(str(path), REMOTE_PACKAGE_DIR + "/" + path.name)
+            self._execute_stage(
+                "router_signal_offline_install",
+                signal_offline_install_command([path.name for path in paths]),
+                240, cancel_event, "WinBox 下载安装信号依赖",
+            )
+        finally:
+            try:
+                self._execute(
+                    "router_signal_cleanup", signal_cleanup_command(), 30, cancel_event,
+                )
+            except SignalError:
+                pass
+        after = self.probe_dependencies(cancel_event)
+        missing = [key for key in ("lua", "uci", "ubus", "jsonc") if not after[key]]
+        if missing:
+            raise SignalError(
+                "dependencies",
+                "WinBox 下载安装后仍缺少：" + "、".join(missing) + "；请确认本机联网正常、设备档案匹配后重试。",
+            )
+        return after
+
+    def _sftp_upload(self, local_path, remote_path):
+        """经执行器 SSH 客户端上传单个文件；无客户端时诚实报错。"""
+        ssh_client = getattr(self.runner, "ssh_client", None)
+        if ssh_client is None:
+            raise SignalError("transport", "远程连接不可用，无法传输安装包。")
+        try:
+            sftp = ssh_client.open_sftp(timeout=30)
+        except Exception:
+            raise SignalError("transport", "文件传输通道打开失败；请重新登录后重试。") from None
+        try:
+            sftp.put(local_path, remote_path)
+        except Exception:
+            raise SignalError("transport", "安装包传输中断；请检查连接后重试。") from None
+        finally:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _stage_reason(stderr):
+        """按 opkg 常见错误关键字给具体原因；只做子串匹配，不回传原始输出。"""
+        text = (stderr or "")[-2048:].lower()
+        if "could not lock" in text:
+            return "opkg 正被其他任务占用，稍后重试"
+        if "no space left on device" in text:
+            return "路由器空间不足"
+        if "unknown package" in text:
+            return "软件源中没有该软件包，固件源可能过旧"
+        if any(key in text for key in (
+                "bad address", "couldn't resolve", "failed to download",
+                "wget returned", "connection timed out", "network is unreachable")):
+            return "路由器联网或 DNS 异常"
+        if "permission denied" in text:
+            return "当前用户权限不足"
+        return "请检查联网、空间与 opkg 状态"
+
+    def _execute_stage(self, command_name, command, timeout, cancel_event, stage):
+        """分阶段执行安装命令；取消/超时/失败各自给明确说法。"""
+        if cancel_event is not None and cancel_event.is_set():
+            raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
+        try:
+            result = self.runner.run(
+                command_name, command, timeout=timeout, cancel_event=cancel_event,
+            )
+        except Exception:
+            raise SignalError("transport", "路由器远程连接异常；请重新登录后刷新核对。") from None
+        if result.cancelled:
+            raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
+        if result.timed_out:
+            raise SignalError(
+                "transport", f"{stage}超时（超过 {timeout} 秒）；请检查路由器负载与网速后重试。",
+            )
+        if result.exit_code != 0:
+            raise SignalError(
+                "transport", f"{stage}失败：{self._stage_reason(result.stderr)}；请处理后重试。",
+            )
+        return result.stdout
 
     def read(self, cancel_event):
         """后台读取全部 wifi-iface，包括禁用项；只返回白名单，不写本地文件。"""

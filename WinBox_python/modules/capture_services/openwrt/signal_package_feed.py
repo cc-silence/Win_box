@@ -1,0 +1,258 @@
+"""PC 侧 OpenWrt 软件源解析与离线包缓存；不依赖 Qt，可单测。
+
+路由器离线时，WinBox 在有网的电脑上按设备档案解析官方源索引，
+只下载缺失的依赖闭包并校验 sha256，再由执行层传包安装。
+"""
+
+import re
+import hashlib
+import urllib.request
+import urllib.error
+from dataclasses import dataclass
+from pathlib import Path
+
+
+_FEEDS = ("base", "packages", "luci")
+_MIRRORS = ("https://downloads.openwrt.org", "https://archive.openwrt.org")
+_WANTED = ("lua", "libuci-lua", "libubus-lua", "luci-lib-jsonc")
+_MAX_INDEX_BYTES = 8 * 1024 * 1024
+_MAX_PACKAGE_BYTES = 16 * 1024 * 1024
+_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+_SAFE_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
+_SAFE_FILENAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\+\-]*\.ipk")
+_SHA256 = re.compile(r"[a-fA-F0-9]{64}")
+
+
+@dataclass(frozen=True)
+class DeviceProfile:
+    """已校验的设备档案；非法字符、SNAPSHOT、非 opkg 直接拒绝。"""
+
+    release: str
+    package_arch: str
+
+
+@dataclass(frozen=True)
+class FeedPackage:
+    """索引中解析出的单个软件包；url 与 sha256 来自同一份索引快照。"""
+
+    name: str
+    version: str
+    filename: str
+    sha256: str
+    size: int
+    url: str
+    depends: tuple = ()
+
+
+def is_safe_filename(name):
+    """离线包文件名白名单：无路径、无空格、无 shell 元字符的 .ipk。"""
+    return bool(_SAFE_FILENAME.fullmatch(str(name or "")))
+
+
+def default_cache_dir():
+    """离线包本机缓存根；随系统可写目录，不进项目配置。"""
+    import os
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.cache")
+    return str(Path(base) / "WinBox" / "offline-signal-pkgs")
+
+
+def normalize_profile(version, package_arch, package_manager):
+    """校验设备档案；SNAPSHOT 源天天变，不支持离线装。"""
+    release = str(version or "").strip()
+    arch = str(package_arch or "").strip()
+    if str(package_manager or "").strip() != "opkg":
+        raise ValueError("WinBox 下载安装只支持 opkg 设备。")
+    if not release or not arch:
+        raise ValueError("设备版本或软件包架构信息不完整。")
+    if "SNAPSHOT" in release.upper():
+        raise ValueError("SNAPSHOT 版本软件源每日变化，不支持 WinBox 下载安装。")
+    if not _SAFE_SEGMENT.fullmatch(release) or not _SAFE_SEGMENT.fullmatch(arch):
+        raise ValueError("设备档案含不安全字符，已拒绝。")
+    return DeviceProfile(release, arch)
+
+
+def index_urls(profile):
+    """按 feed 与镜像展开 Packages 索引地址；主源优先，归档兜底。"""
+    urls = []
+    for feed in _FEEDS:
+        for mirror in _MIRRORS:
+            urls.append((
+                feed,
+                f"{mirror}/releases/{profile.release}/packages/"
+                f"{profile.package_arch}/{feed}/Packages",
+            ))
+    return urls
+
+
+def parse_packages_index(text, base_url):
+    """解析 Debian 风格索引；文件名与哈希非法直接丢弃该条。"""
+    packages = {}
+    provides = {}
+    for stanza in str(text or "").split("\n\n"):
+        fields = {}
+        for line in stanza.splitlines():
+            if line[:1] in (" ", "\t") or ":" not in line:
+                continue
+            key, _, value = line.partition(":")
+            fields[key.strip()] = value.strip()
+        name = fields.get("Package", "")
+        filename = fields.get("Filename", "")
+        sha256 = fields.get("SHA256sum", "")
+        try:
+            size = int(fields.get("Size", "0") or "0")
+        except ValueError:
+            continue
+        if not name or not _SAFE_FILENAME.fullmatch(filename):
+            continue
+        if not _SHA256.fullmatch(sha256) or size <= 0 or size > _MAX_PACKAGE_BYTES:
+            continue
+        depends = []
+        for chunk in fields.get("Depends", "").split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            alternative = chunk.split("|")[0].strip().split(" ")[0].strip()
+            if alternative and alternative not in depends:
+                depends.append(alternative)
+        packages[name] = FeedPackage(
+            name, fields.get("Version", ""), filename,
+            sha256.lower(), size, base_url.rsplit("/", 1)[0] + "/" + filename,
+            tuple(depends),
+        )
+        for chunk in fields.get("Provides", "").split(","):
+            provided = chunk.strip().split(" ")[0].strip()
+            if provided and provided not in packages:
+                provides.setdefault(provided, name)
+    for provided, name in provides.items():
+        packages.setdefault(provided, packages[name])
+    return packages
+
+
+def parse_installed(text):
+    """解析 `opkg list-installed` 输出；只要包名集合。"""
+    installed = set()
+    for line in str(text or "").splitlines():
+        name = line.split(" - ")[0].strip()
+        if name and _SAFE_SEGMENT.fullmatch(name):
+            installed.add(name)
+    return installed
+
+
+def resolve_closure(index, wanted=_WANTED, installed=frozenset()):
+    """按 Depends 展开缺失闭包；依赖优先排序，未知包名直接拒绝。"""
+    ordered = []
+    seen = set(installed)
+
+    def visit(name, chain):
+        if name in seen:
+            return
+        package = index.get(name)
+        if package is None:
+            raise ValueError(f"软件源中没有软件包：{name}。")
+        canonical = package.name
+        if canonical in seen:
+            return
+        if canonical in chain or len(ordered) > 64:
+            raise ValueError(f"依赖闭包异常：{canonical}。")
+        for dependency in package.depends:
+            visit(dependency, chain + (canonical,))
+        seen.add(canonical)
+        ordered.append(package)
+
+    for name in wanted:
+        visit(name, ())
+    return ordered
+
+
+def fetch_bytes(url, timeout=60, cancel_event=None, limit=_MAX_INDEX_BYTES):
+    """拉取远程文件；分块限长，取消事件置位即停。"""
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("下载已取消。")
+    request = urllib.request.Request(url, headers={"User-Agent": "WinBox-offline/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            if getattr(response, "status", 200) != 200:
+                raise RuntimeError(f"下载失败：HTTP {getattr(response, 'status', '?')}。")
+            chunks = []
+            received = 0
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("下载已取消。")
+                block = response.read(256 * 1024)
+                if not block:
+                    break
+                received += len(block)
+                if received > limit:
+                    raise RuntimeError("下载内容超过上限，已中止。")
+                chunks.append(block)
+            return b"".join(chunks)
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"下载失败：{exc.reason}。") from None
+
+
+def _check_cancel(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("下载已取消。")
+
+
+def fetch_index(profile, fetch=fetch_bytes, cancel_event=None):
+    """逐 feed 拉第一份可用索引并合并；同名包取先命中的 feed。"""
+    merged = {}
+    for feed in _FEEDS:
+        for mirror in _MIRRORS:
+            _check_cancel(cancel_event)
+            url = (
+                f"{mirror}/releases/{profile.release}/packages/"
+                f"{profile.package_arch}/{feed}/Packages"
+            )
+            try:
+                raw = fetch(url, timeout=60, cancel_event=cancel_event,
+                            limit=_MAX_INDEX_BYTES)
+            except RuntimeError:
+                continue
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            for name, package in parse_packages_index(text, url).items():
+                merged.setdefault(name, package)
+            break
+    return merged
+
+
+def download_profile_packages(profile, installed, cache_dir, fetch=fetch_bytes,
+                               cancel_event=None, wanted=_WANTED):
+    """解析缺失闭包并下载验收入缓存；返回依赖优先的本地路径列表。"""
+    index = fetch_index(profile, fetch, cancel_event)
+    missing = resolve_closure(
+        index, [package for package in wanted if package not in installed],
+        frozenset(installed))
+    total = sum(package.size for package in missing)
+    if total > _MAX_TOTAL_BYTES:
+        raise RuntimeError("待下载超过 64MB 上限，已中止。")
+    root = Path(cache_dir) / profile.release / profile.package_arch
+    root.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for package in missing:
+        _check_cancel(cancel_event)
+        target = root / package.filename
+        if not _valid_cached(target, package):
+            raw = fetch(package.url, timeout=120, cancel_event=cancel_event,
+                        limit=_MAX_PACKAGE_BYTES)
+            target.write_bytes(raw)
+            if not _valid_cached(target, package):
+                target.unlink(missing_ok=True)
+                raise RuntimeError(f"安装包校验失败：{package.filename}。")
+        paths.append(target)
+    return paths
+
+
+def _valid_cached(path, package):
+    """缓存命中必须大小与 sha256 双对，否则视为未命中。"""
+    try:
+        if not path.is_file() or path.stat().st_size != package.size:
+            return False
+        digest = hashlib.sha256(path.read_bytes()).hexdigest().lower()
+        return digest == package.sha256
+    except OSError:
+        return False

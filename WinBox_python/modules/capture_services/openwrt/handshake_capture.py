@@ -41,6 +41,8 @@ class HandshakeCaptureResult:
     deauth_rounds: int = 0
     hc22000_path: str = ""
     hc22000_note: str = ""
+    hccapx_path: str = ""
+    hccapx_note: str = ""
 
 
 @dataclass(frozen=True)

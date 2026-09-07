@@ -1,7 +1,7 @@
 """OpenWrt 抓包设置页。"""
 
 from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from modules.main_pages.page_action_buttons import create_page_icon_button
 from modules.main_pages.packet_capture.ui_helpers import create_capture_card, create_form_row, create_path_row
@@ -116,7 +116,8 @@ class CaptureSettingsPage(QWidget):
         self.keep_raw.setToolTip(
             "默认保留原始包。\n"
             "关闭后：定向抓包在 22000 成功生成时删除原始 CAP、只留 22000；22000 没生成"
-            "（开关关闭或生成失败）时仍保留原始包，不会把唯一证据删掉。\n"
+            "（开关关闭或生成失败）时仍保留原始包，不会把唯一证据删掉；连无法解析的"
+            "包也不保留（有丢证据风险，默认开启保留）。\n"
             "PMKID 的 22000 转换还没实现，暂时不受影响，原始包仍保留。"
         )
         self.generate_22000 = QCheckBox("生成 Hashcat 22000", card)
@@ -149,6 +150,17 @@ class CaptureSettingsPage(QWidget):
         layout.addWidget(self.generate_22000)
         layout.addWidget(self.auto_open)
         layout.addWidget(self.active_deauth)
+        self.clear_history_button = QPushButton(card)
+        self.clear_history_button.setObjectName("captureSecondaryButton")
+        self.clear_history_button.setToolTip(
+            "清除已抓出可用包的信号记忆（BSSID 名单），状态列恢复为待处理。\n"
+            "只删记忆名单，不删除任何包文件；下次抓出可用包会重新记住。\n"
+            "BSSID 变了（如换网卡）就认不出，需要重抓。"
+        )
+        self.clear_history_button.clicked.connect(
+            lambda: self._request("clear_verified_history")
+        )
+        layout.addWidget(self.clear_history_button)
         root.addWidget(card)
         self.output_dir.setText(
             str(
@@ -166,6 +178,7 @@ class CaptureSettingsPage(QWidget):
         self.generate_22000.setChecked(bool(settings.get("generate_22000", True)))
         self.auto_open.setChecked(bool(settings.get("auto_open_dir", True)))
         self.active_deauth.setChecked(bool(settings.get("active_deauth", True)))
+        self._refresh_history_button()
         self.output_dir.editingFinished.connect(self._normalize_output_dir)
         self.output_dir_button.clicked.connect(lambda: self.resource_picker.choose_output_dir(self.output_dir))
         self.refresh_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
@@ -179,6 +192,18 @@ class CaptureSettingsPage(QWidget):
 
         self.handshake_rounds.setEnabled(not bool(infinite))
         self.settingsChanged.emit()
+
+    def _refresh_history_button(self):
+        """按已抓名单条数刷新清除按钮文字与可用状态，无记录时禁用。"""
+
+        try:
+            count = len(self.service.verified_history_snapshot())
+        except (AttributeError, TypeError):
+            count = 0
+        self.clear_history_button.setText(
+            f"清除已抓可用包记录（{count} 条）" if count else "清除已抓可用包记录"
+        )
+        self.clear_history_button.setEnabled(count > 0)
 
     def _build_password_options(self, parent, root, settings):
         """创建在线密码验证的独立设置分组；这里只保存字典路径，不运行验证。"""
@@ -302,8 +327,11 @@ class CaptureSettingsPage(QWidget):
             else:
                 self.connection.password.clear()
         self.dependencies.set_connected(connected)
+        self.dependencies.set_busy(snapshot.task_state not in {"idle", "failed"})
         self.device_status.apply_snapshot(snapshot)
         self.dependencies.apply_snapshot(snapshot)
+        # 名单条数变化（记/清）时同步按钮文字与可用状态。
+        self._refresh_history_button()
         # 控件启用状态和设备信息会触发布局重算；下一轮事件循环恢复用户原滚动位置。
         QTimer.singleShot(
             0,

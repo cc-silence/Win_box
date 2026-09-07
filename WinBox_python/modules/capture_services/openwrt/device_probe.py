@@ -3,6 +3,7 @@
 import re
 import time
 
+from modules.capture_services.openwrt.command_builder import quote_argument
 from modules.capture_services.openwrt.models import OpenWrtDeviceInfo, OpenWrtRadioInfo
 
 
@@ -67,6 +68,54 @@ def read_expected_phys(command_runner, cancel_event=None):
     return frozenset(
         token for token in (result.stdout or "").split() if re.fullmatch(r"phy\d+", token)
     )
+
+
+def read_iface_types(command_runner, cancel_event=None):
+    """读取各无线接口类型，返回 {接口名: 小写类型}，失败返回空字典。
+
+    只读 `iw dev` 一次，用于判断某 phy 是否全是 STA 接口；读不到时调用方保守处理。
+    """
+
+    try:
+        result = command_runner.run(
+            "list_iface_types", "iw dev 2>/dev/null", timeout=10, cancel_event=cancel_event
+        )
+    except Exception:
+        return {}
+    if result.cancelled or result.exit_code != 0:
+        return {}
+    types = {}
+    current = ""
+    for line in (result.stdout or "").splitlines():
+        match = re.match(r"\s*Interface\s+(\S+)", line)
+        if match:
+            current = match.group(1)
+            continue
+        match = re.match(r"\s*type\s+(\S+)", line)
+        if match and current:
+            types[current] = match.group(1).lower()
+    return types
+
+
+def sta_link_down(command_runner, interface, cancel_event=None):
+    """判断 STA 接口是否处于未连接状态，未明确显示未连接时按已连接处理。
+
+    参数 interface 是远端接口名（内部引用转义）。`iw dev <iface> link` 明确打出
+    Not connected 才返回 True；命令失败或输出含糊一律返回 False，调用方保守拒绝。
+    """
+
+    try:
+        result = command_runner.run(
+            "check_sta_link",
+            f"iw dev {quote_argument(interface)} link 2>&1",
+            timeout=10,
+            cancel_event=cancel_event,
+        )
+    except Exception:
+        return False
+    if result.cancelled:
+        return False
+    return "Not connected" in (result.stdout or "")
 
 
 def read_iwdev_complete(command_runner, command_name, cancel_event=None, attempts=4):

@@ -8,7 +8,7 @@
     "auto_open_dir": true
   },
   "openwrt": {
-    "last_tab": "signals",
+    "last_tab": "capture",
     "host": "192.168.11.1",
     "port": 22,
     "user": "root",
@@ -24,14 +24,14 @@
     "scan_seconds": 24,
     "skip_scan_confirmation": true,
     "access_point_column_widths": [
-      110,
+      48,
+      86,
       150,
-      127,
+      180,
       88,
-      59,
+      72,
       80,
-      66,
-      182
+      66
     ],
     "refresh_seconds": 10,
     "idle_timeout_seconds": 180,
@@ -40,7 +40,7 @@
     "remote_work_root": "/tmp/winbox-capture",
     "output_dir": "{USER_DOWNLOADS}\\winbox抓包",
     "auto_open_dir": true,
-    "keep_raw_capture": false,
+    "keep_raw_capture": true,
     "generate_22000": true,
     "active_deauth": true,
     "online_dependency_install": true,
@@ -52,6 +52,15 @@
       "pmkid": true,
       "wps": true,
       "password": true
+    },
+    "verified_bssids": {
+      "72:85:C4:88:8A:FB": {
+        "ssid": "@Ruijie-s8AF9",
+        "first_seen": "2026-09-07T05:07:35+00:00",
+        "cap_path": "",
+        "hc22000_path": "C:\\Users\\CC\\Downloads\\winbox抓包\\@Ruijie-s8AF9.22000",
+        "hccapx_path": "C:\\Users\\CC\\Downloads\\winbox抓包\\@Ruijie-s8AF9.hccapx"
+      }
     },
     "wps_defaults": {
       "pin_speed": 1.0,
@@ -67,6 +76,6 @@
       "resume_file": "",
       "mode": "normal"
     },
-    "password_dictionary": ""
+    "password_dictionary": "{APP_DIR}\\bin\\crack_password.txt"
   }
 }

@@ -116,7 +116,8 @@ class _PairFrames:
     """同一对 AP/STA 收集到的各类 EAPOL-Key 帧详情。
 
     每个 kind 存帧详情字典列表：nonce、replay、mic（16 字节）、eapol（完整
-    802.1X 报文）；pmkid 为该对是否见过带 PMKID 的 M1；other 为其他 EAPOL 计数。
+    802.1X 报文）、keyver（密钥描述符版本）；pmkid 为该对是否见过带 PMKID 的
+    M1；other 为其他 EAPOL 计数。
     """
 
     m1: list = field(default_factory=list)
@@ -192,6 +193,8 @@ def _parse_eapol_key_frame(frame, has_radiotap):
     replay = int.from_bytes(frame[key_off + 5:key_off + 13], "big")
     nonce = bytes(frame[key_off + 13:key_off + 45])
     mic = bytes(frame[key_off + 77:key_off + 93])
+    # 密钥描述符版本（Key Info 低 3 位）：1=WPA、2=WPA2；HCCAPX 需要原样记录。
+    keyver = info & 0x0007
     if descriptor not in _KEY_DESCRIPTOR_IDS:
         return {"kind": "other"}
     if (info & _KEY_TYPE_PAIRWISE) == 0:
@@ -230,6 +233,7 @@ def _parse_eapol_key_frame(frame, has_radiotap):
         "replay": replay,
         "mic": mic,
         "eapol": eapol,
+        "keyver": keyver,
         "has_pmkid": has_pmkid,
         "pmkid_hex": pmkid_hex,
     }
@@ -313,6 +317,7 @@ def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
                 "replay": parsed["replay"],
                 "mic": parsed["mic"],
                 "eapol": parsed["eapol"],
+                "keyver": parsed["keyver"],
             }
         )
         if parsed["has_pmkid"]:
@@ -507,6 +512,81 @@ def write_22000(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(seen) + "\n", encoding="ascii")
+    return out_path
+
+
+def _mac_bytes(text):
+    """把冒号分隔的 MAC 字符串转成 6 字节；格式非法时抛 ValueError。"""
+
+    return bytes.fromhex(str(text or "").replace(":", "").replace("-", ""))
+
+
+def write_hccapx(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
+    """把 CAP 中的 M1+M2 组合写成 Hashcat HCCAPX 文件（兼容格式，非主格式）。
+
+    参数：ssid 是目标信号名（隐藏或空则拒绝，跑包离不开 SSID）；bssid 限定目标
+    AP；out_path 是输出路径。返回值：输出 Path。每条记录 393 字节
+    （签名 HCCAPX、版本 4、message_pair 固定 0 即 M1+M2 取 M2 的 EAPOL）。
+    只有 M1+M2 配对成功的组合可写：纯 PMKID 或 EAPOL 超 256 字节的跳过；
+    一对 AP/STA 都写不出时抛 RuntimeError，调用方保留原始包。
+    """
+
+    ssid_bytes = str(ssid or "").strip().encode("utf-8", errors="replace")
+    if not ssid_bytes or ssid_bytes == b"__hidden__":
+        raise RuntimeError("SSID 未知，无法生成 HCCAPX（跑包需要 SSID）。")
+    if len(ssid_bytes) > 32:
+        raise RuntimeError("SSID 超过 32 字节，HCCAPX 装不下。")
+    analysis, pairs = _analyze_detailed(cap_path, bssid, max_bytes)
+    if analysis.status == "unknown":
+        raise RuntimeError(f"原始包无法解析，不能生成 HCCAPX：{analysis.detail}")
+    records = []
+    skipped_eapol = 0
+    for (ap, sta), entry in pairs.items():
+        if str(ap).upper() != str(bssid or "").strip().upper() and bssid:
+            continue
+        combo = _find_complete(entry)
+        if combo is not None:
+            first, second = combo[0], combo[1]
+        else:
+            found = _find_m1m2(entry)
+            if found is None:
+                continue
+            first, second = found
+        eapol = bytes(second["eapol"])
+        if len(eapol) > 256:
+            skipped_eapol += 1
+            continue
+        keyver = int(second.get("keyver", 0) or 0)
+        if keyver not in (1, 2, 3):
+            keyver = 2
+        records.append(
+            struct.pack(
+                "<4sIBB32sB16s6s6s32s32sH256s",
+                b"HCCAPX",
+                4,
+                0,
+                len(ssid_bytes),
+                ssid_bytes.ljust(32, b"\x00"),
+                keyver,
+                bytes(second["mic"]),
+                _mac_bytes(ap),
+                _mac_bytes(sta),
+                bytes(first["nonce"]),
+                bytes(second["nonce"]),
+                len(eapol),
+                eapol.ljust(256, b"\x00"),
+            )
+        )
+    seen = []
+    for record in records:
+        if record not in seen:
+            seen.append(record)
+    if not seen:
+        reason = "M2 的 EAPOL 超长" if skipped_eapol else "需要 M1+M2（纯 PMKID 写不出 hccapx）"
+        raise RuntimeError(f"包中没有可写 HCCAPX 的组合（{reason}），不生成 HCCAPX。")
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(b"".join(seen))
     return out_path
 
 

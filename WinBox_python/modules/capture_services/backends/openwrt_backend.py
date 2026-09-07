@@ -12,7 +12,8 @@ from modules.capture_services.openwrt.command_builder import quote_argument
 from modules.capture_services.openwrt.command_runner import OpenWrtCommandRunner
 from modules.capture_services.openwrt.dependency_manager import OpenWrtDependencyManager
 from modules.capture_services.openwrt.device_probe import OpenWrtDeviceProbe
-from modules.capture_services.openwrt.device_probe import read_iwdev_complete
+from modules.capture_services.openwrt.device_probe import read_iface_types, read_iwdev_complete
+from modules.capture_services.openwrt.device_probe import sta_link_down
 from modules.capture_services.openwrt.handshake_capture import OpenWrtHandshakeCapture
 from modules.capture_services.openwrt.handshake_capture import HandshakeCaptureResult
 from modules.capture_services.openwrt.models import (
@@ -29,6 +30,7 @@ from modules.capture_services.openwrt.radio_session import OpenWrtRadioSession
 from modules.capture_services.openwrt.radio_takeover import OpenWrtRadioTakeover
 from modules.capture_services.openwrt.result_converter import finalize_result_file, safe_result_stem
 from modules.capture_services.openwrt.result_converter import unique_result_path, write_22000
+from modules.capture_services.openwrt.result_converter import write_hccapx
 from modules.capture_services.openwrt.wireless_diagnostics import (
     collect_tool_failure_diagnostics,
 )
@@ -75,25 +77,56 @@ _CONVERTIBLE_VERDICTS = frozenset({"complete", "m1m2", "pmkid"})
 
 
 def _maybe_drop_raw_cap(final_path, verdict, hc_path, settings):
-    """“保留原始”关闭且 22000 已生成时删除原始 CAP，只留转换产物。
+    """“保留原始”关闭时删除无用原始 CAP，只留转换产物。
 
     参数：final_path 是已落盘的原始包；verdict 是解析结论；hc_path 是已生成的
-    22000（为空表示没生成）；settings 是任务配置。返回应记入结果的 CAP 路径：
-    删除成功返回空串。22000 未生成时一定保留原始包，不能把唯一证据删掉；
-    删除失败同样保留，避免静默丢失。
+    转换产物（22000 或 HCCAPX，为空表示没生成）；settings 是任务配置。返回应记入
+    结果的 CAP 路径：删除成功返回空串。可跑包结论在转换产物齐全时删原始；无法解析
+    的包按用户要求也不保留（开关默认开，此时仍保留）。转换产物缺失、有且仅有的
+    证据一定保留；删除失败同样保留，避免静默丢失。
     """
 
-    if (
-        bool((settings or {}).get("keep_raw_capture", True))
-        or verdict not in _CONVERTIBLE_VERDICTS
-        or not hc_path
-    ):
+    if bool((settings or {}).get("keep_raw_capture", True)):
+        return str(final_path)
+    if verdict in _CONVERTIBLE_VERDICTS and not hc_path:
+        return str(final_path)
+    if verdict not in _CONVERTIBLE_VERDICTS and verdict != "unknown":
         return str(final_path)
     try:
         Path(str(final_path)).unlink()
     except OSError:
         return str(final_path)
     return ""
+
+
+def _convert_handshake_products(final_path, target, local_root, stem, verdict, settings):
+    """可跑包结论的转换产物：22000（尊重开关）加 HCCAPX（兼容格式同步生成）。
+
+    参数：final_path 是已落盘原始 CAP；target 是目标；local_root 是输出根目录；
+    stem 是安全文件名词干；verdict 是解析结论；settings 是任务配置。
+    返回 (hc22000_path, hc22000_note, hccapx_path, hccapx_note)；单项失败只记因
+    不抛错。HCCAPX 只有 M1+M2 配对成功才写得出，纯 PMKID 会记因跳过。
+    """
+
+    hc_path, hc_note, hcx_path, hcx_note = "", "", "", ""
+    if verdict not in _CONVERTIBLE_VERDICTS:
+        return hc_path, hc_note, hcx_path, hcx_note
+    if not bool((settings or {}).get("generate_22000", True)):
+        hc_note = "22000 开关已关闭，未生成。"
+    else:
+        try:
+            out22000 = unique_result_path(local_root, stem, ".22000")
+            write_22000(str(final_path), target.ssid, target.bssid, out22000)
+            hc_path = str(out22000)
+        except Exception as exc:
+            hc_note = f"22000 未生成：{exc}"
+    try:
+        out_hcx = unique_result_path(local_root, stem, ".hccapx")
+        write_hccapx(str(final_path), target.ssid, target.bssid, out_hcx)
+        hcx_path = str(out_hcx)
+    except Exception as exc:
+        hcx_note = f"HCCAPX 未生成：{exc}"
+    return hc_path, hc_note, hcx_path, hcx_note
 
 
 def _ordered_results(latest, order):
@@ -174,6 +207,27 @@ class HandshakeBatchResult:
     note: str = ""
 
 
+def _emit_password_message(message_callback, entry):
+    """把单个目标的验证结局转成信息窗播报，绝不携带候选密码内容。
+
+    不传 message_callback 时直接跳过。成功只报结果文件路径，密码只在文件中。
+    """
+
+    if message_callback is None:
+        return
+    name = entry.ssid or entry.bssid
+    if entry.found:
+        message_callback(f"{name}：已找到密码并写入：{entry.password_file}。", "success")
+    elif entry.tried:
+        message_callback(
+            f"{name}：试了 {entry.tried}/{entry.total} 个候选，未连上。"
+            + (entry.note or ""),
+            "warning",
+        )
+    else:
+        message_callback(f"{name}：{entry.note or '未能验证。'}", "warning")
+
+
 def _fail_with_site(exc, workspace):
     """把本地会话现场目录附到失败信息中；该目录失败时保留、成功时清理。"""
     try:
@@ -186,6 +240,21 @@ def _fail_with_site(exc, workspace):
     return exc
 
 
+# 传输层已死的典型签名：异常瞬间 is_active() 可能还没翻转，不能只看连接状态，
+# 见到这些直接判连接已断开，避免英文原文捅到界面。
+_LOST_SOCKET_MARKERS = (
+    "socket is closed",
+    "socket exception",
+    "connection reset",
+    "broken pipe",
+    "connection aborted",
+    "session not active",
+    "transport is closed",
+    "channel closed",
+    "no existing session",
+)
+
+
 def _ssh_lost_error(ssh_client, exc):
     """SSH 已断开时把级联报错翻译成明确结论，附带原始错误；连接正常则原样返回。"""
 
@@ -193,7 +262,8 @@ def _ssh_lost_error(ssh_client, exc):
         connected = ssh_client.connected
     except Exception:
         connected = True
-    if connected:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    if connected and not any(marker in text for marker in _LOST_SOCKET_MARKERS):
         return exc
     return RuntimeError(f"OpenWrt SSH 连接已断开，任务被迫中断（原错误：{exc}）。")
 
@@ -531,28 +601,97 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 stem,
                 ".cap",
             )
-            hc_path, hc_note = "", ""
-            if result.verdict in {"complete", "m1m2", "pmkid"}:
-                if not bool(settings.get("generate_22000", True)):
-                    hc_note = "22000 开关已关闭，未生成。"
-                else:
-                    try:
-                        out22000 = unique_result_path(local_root, stem, ".22000")
-                        write_22000(str(final_path), target.ssid, target.bssid, out22000)
-                        hc_path = str(out22000)
-                    except Exception as exc:
-                        hc_note = f"22000 未生成：{exc}"
+            hc_path, hc_note, hcx_path, hcx_note = _convert_handshake_products(
+                final_path, target, local_root, stem, result.verdict, settings
+            )
+            # 原始包删除看“有没有转换产物剩下”，22000 与 HCCAPX 任一成功即可。
+            kept_cap = _maybe_drop_raw_cap(
+                final_path, result.verdict, hc_path or hcx_path, settings
+            )
             return replace(
                 result,
-                cap_path=_maybe_drop_raw_cap(final_path, result.verdict, hc_path, settings),
+                cap_path=kept_cap,
                 hc22000_path=hc_path,
                 hc22000_note=hc_note,
+                hccapx_path=hcx_path,
+                hccapx_note=hcx_note,
             )
         except Exception as exc:
             primary_error = _ssh_lost_error(self.ssh_client, exc)
             raise _fail_with_site(primary_error, workspace) from exc
         finally:
             self._finish_capture_task(workspace, primary_error, takeover_record)
+
+    def verify_passwords(
+        self,
+        session_id,
+        settings,
+        targets,
+        cancel_event=None,
+        progress_callback=None,
+        message_callback=None,
+    ):
+        """对多个已扫描目标逐个在线试密码，返回 (结局元组, 恢复异常说明)。
+
+        高风险任务：临时 STA 会改动路由器 wireless/network/firewall，验证器先唯一
+        备份、finally 手术恢复；本方法不做 radio 接管（STA 需在业务 radio 上关联），
+        确认必须由页面层在主线程提前完成。字典为空直接抛错，已试部分保留计数。
+        """
+
+        targets = tuple(targets or ())
+        if not targets:
+            raise ValueError("在线密码验证至少需要一个已扫描目标。")
+        if not self.ssh_client.connected:
+            raise RuntimeError("OpenWrt 尚未连接，不能开始在线密码验证。")
+        local_root = settings.get("resolved_output_dir")
+        if not local_root:
+            raise RuntimeError("结果目录无效，请重新选择 Windows 本地保存位置。")
+        dictionary = str(settings.get("password_dictionary") or "").strip()
+        if not dictionary or not Path(dictionary).is_file():
+            raise RuntimeError("密码字典不存在，请先在抓包设置中选择字典文件。")
+        Path(local_root).mkdir(parents=True, exist_ok=True)
+        workspace = CaptureWorkspaceFactory.create(session_id, local_session_root(), "/tmp/winbox-capture")
+        self._running = True
+        primary_error = None
+        restore_errors = ""
+        try:
+            self.workspace_manager.create(workspace, cancel_event)
+            candidates, skipped = OpenWrtPasswordVerifier.load_candidates(dictionary)
+            if not candidates:
+                raise RuntimeError("字典中没有可用候选（只要 8-64 字符的非空行）。")
+            if message_callback is not None:
+                skip_note = f"，跳过 {skipped} 行" if skipped else ""
+                message_callback(
+                    f"字典载入 {len(candidates)} 个候选{skip_note}，开始逐个试连。",
+                    "info",
+                )
+            results = self.password_verifier.verify_targets(
+                targets,
+                candidates,
+                session_id,
+                Path(local_root),
+                cancel_event,
+                progress_callback,
+            )
+            restore_errors = self.password_verifier.last_restore_errors
+            for entry in results:
+                _emit_password_message(message_callback, entry)
+        except Exception as exc:
+            primary_error = _ssh_lost_error(self.ssh_client, exc)
+            raise _fail_with_site(primary_error, workspace) from exc
+        finally:
+            # V 结尾的网络重启本来就可能闪断 SSH：主体成功时远端临时目录清不掉
+            # 只记入恢复备注，不推翻“已找到密码”的成功结论；主体失败仍按原链路抛错。
+            try:
+                self._finish_capture_task(workspace, primary_error)
+            except RuntimeError as cleanup_exc:
+                if primary_error is None:
+                    restore_errors = "；".join(
+                        filter(None, [restore_errors, f"远端临时目录未清理：{cleanup_exc}"])
+                    )
+                else:
+                    raise
+        return results, restore_errors
 
     def capture_handshakes_passive(
         self,
@@ -746,22 +885,18 @@ class OpenWrtCaptureBackend(CaptureBackend):
         except Exception as exc:
             errors.insert(0, str(exc))
             return HandshakeTargetResult(target, None, "；".join(errors)), True
-        hc_path, hc_note = "", ""
-        if result.verdict in _CONVERTIBLE_VERDICTS:
-            if not bool(settings.get("generate_22000", True)):
-                hc_note = "22000 开关已关闭，未生成。"
-            else:
-                try:
-                    out22000 = unique_result_path(local_root, stem, ".22000")
-                    write_22000(str(final_path), target.ssid, target.bssid, out22000)
-                    hc_path = str(out22000)
-                except Exception as exc:
-                    hc_note = f"22000 未生成：{exc}"
+        hc_path, hc_note, hcx_path, hcx_note = _convert_handshake_products(
+            final_path, target, local_root, stem, result.verdict, settings
+        )
         final_result = replace(
             result,
-            cap_path=_maybe_drop_raw_cap(final_path, result.verdict, hc_path, settings),
+            cap_path=_maybe_drop_raw_cap(
+                final_path, result.verdict, hc_path or hcx_path, settings
+            ),
             hc22000_path=hc_path,
             hc22000_note=hc_note,
+            hccapx_path=hcx_path,
+            hccapx_note=hcx_note,
         )
         error_text = "；".join(errors)
         retry = result.verdict not in _CONVERTIBLE_VERDICTS
@@ -945,6 +1080,11 @@ class OpenWrtCaptureBackend(CaptureBackend):
         )
         if candidates:
             return candidates[0]
+        # 最后兜底：phy 上如果全是未连接的 STA（如用户已停用本频段业务，仅剩断开的
+        # 上行 STA），同样没有实际业务可扰；频段能力用 iw phy 实测确认，不猜。
+        idle_sta = self._find_idle_sta_phy(band, phy_interfaces, cancel_event)
+        if idle_sta is not None:
+            return idle_sta
         name = "2.4G" if band == "2.4G" else "5G"
         if free_phys:
             raise RuntimeError(
@@ -978,6 +1118,42 @@ class OpenWrtCaptureBackend(CaptureBackend):
             if low[0] <= freq <= low[1]:
                 return True
         return False
+
+    def _find_idle_sta_phy(self, band, phy_interfaces, cancel_event):
+        """找全是未连接 STA 的 phy，返回首个频段能力匹配的，否则返回 None。
+
+        参数 band 是目标频段。逐个 phy 检查：接口必须全部是 managed(STA) 类型且
+        `iw dev <iface> link` 明确未连接，有一个已连接或类型不明就跳过；频段用
+        iw phy 实测，不猜。类型读不到时整条兜底放弃，保守报 402。
+        """
+
+        try:
+            iface_types = read_iface_types(self.command_runner, cancel_event)
+        except Exception:
+            return None
+        if not iface_types:
+            return None
+        for phy in sorted(phy_interfaces):
+            ifaces = phy_interfaces.get(phy) or ()
+            if not ifaces:
+                continue
+            if any(iface_types.get(iface, "") != "managed" for iface in ifaces):
+                continue
+            try:
+                idle = all(
+                    sta_link_down(self.command_runner, iface, cancel_event)
+                    for iface in ifaces
+                )
+            except Exception:
+                continue
+            if not idle:
+                continue
+            try:
+                if self._phy_supports_band(phy, band, cancel_event):
+                    return phy
+            except Exception:
+                continue
+        return None
 
     def is_running(self):
         """返回是否存在本后端启动的远程抓包任务。"""

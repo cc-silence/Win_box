@@ -8,6 +8,7 @@ POSIX 引用双重隔离；不拼接 SSID、密码或用户提供的命令。
 import json
 
 from modules.capture_services.openwrt.command_builder import quote_argument
+from modules.capture_services.openwrt.signal_package_feed import is_safe_filename
 
 
 _LUA_BINS = ("lua", "lua5.4", "lua5.3", "lua5.1")
@@ -211,16 +212,57 @@ def signal_probe_command():
         "esac; fi; "
         "lua=0; [ -n \"$lua_bin\" ] && lua=1; "
         "sha=0; command -v sha256sum >/dev/null 2>&1 && sha=1; "
+        "opkg=0; command -v opkg >/dev/null 2>&1 && opkg=1; "
+        "root=0; [ \"$(id -u 2>/dev/null)\" = \"0\" ] && root=1; "
+        "overlay_kb=$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}'); "
+        "case \"$overlay_kb\" in ''|*[!0-9]*) overlay_kb=$(df -k / 2>/dev/null | awk 'NR==2 {print $4}');; esac; "
+        "case \"$overlay_kb\" in ''|*[!0-9]*) overlay_kb=-1;; esac; "
         "case \"$lua_bin\" in lua|lua5.4|lua5.3|lua5.1) bin=\"\\\"$lua_bin\\\"\";; *) bin='\"\"';; esac; "
         "printf '{\"ok\":true,\"result\":{\"lua\":%s,\"uci\":%s,\"ubus\":%s,\"jsonc\":%s,"
-        "\"sha256sum\":%s,\"lua_bin\":%s}}' \"$lua\" \"$uci\" \"$ubus\" \"$jsonc\" \"$sha\" \"$bin\""
+        "\"sha256sum\":%s,\"lua_bin\":%s,\"opkg\":%s,\"root\":%s,\"overlay_kb\":%s}}' "
+        "\"$lua\" \"$uci\" \"$ubus\" \"$jsonc\" \"$sha\" \"$bin\" \"$opkg\" \"$root\" \"$overlay_kb\""
     )
+
+
+def signal_update_command():
+    """刷新 opkg 软件源；失败非零退出，由调用方按阶段报错。"""
+    return "opkg update"
+
+
+REMOTE_PACKAGE_DIR = "/tmp/winbox-signal-pkgs"
+
+
+def signal_list_installed_command():
+    """只读已装软件包清单，用于离线闭包求差；不修改任何状态。"""
+    return "opkg list-installed"
+
+
+def signal_offline_install_command(filenames):
+    """安装已传到路由器固定目录的离线包；文件名逐个白名单校验。
+
+    只接受落在本目录的 .ipk，不接受路径、空格或 shell 元字符。
+    """
+    names = [str(name or "") for name in filenames]
+    if not names:
+        raise ValueError("离线安装包列表为空。")
+    for name in names:
+        if not is_safe_filename(name):
+            raise ValueError(f"离线包文件名非法：{name}。")
+    parts = " ".join(
+        quote_argument(REMOTE_PACKAGE_DIR + "/" + name) for name in names
+    )
+    return "opkg install " + parts
+
+
+def signal_cleanup_command():
+    """删除本次离线传包目录；固定路径，不接受参数。"""
+    return "rm -rf " + quote_argument(REMOTE_PACKAGE_DIR)
 
 
 def signal_install_command():
     """opkg 安装白名单信号依赖；包名写死，不接受任何外部输入。
 
-    更新失败则整个命令非零退出，不继续安装；是否联网、有锁、有空间都由退出码诚实反映。
+    只做安装不更新源，更新由独立命令先行；源失败时这里不再背锅。
     """
     parts = " ".join(quote_argument(package) for package in SIGNAL_PACKAGES)
     return "opkg update && opkg install " + parts

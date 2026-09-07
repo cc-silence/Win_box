@@ -16,6 +16,7 @@ class DependencySection:
         )
         self.checks = {}
         self.statuses = {}
+        self._busy = False
         # 各功能总开关：关掉后常规页对应入口停用（下次检查依赖后生效）。
         # 悬停提示只讲人话：这个开关管哪个按钮、关掉有啥影响。
         features = (
@@ -64,7 +65,15 @@ class DependencySection:
 
         for control in self.checks.values():
             control.setEnabled(connected)
-        self.install_button.setEnabled(connected)
+        self.install_button.setEnabled(connected and not self._busy)
+
+    def set_busy(self, busy):
+        """任务执行中禁用安装按钮；结束后恢复。"""
+
+        self._busy = bool(busy)
+        self.install_button.setEnabled(
+            all(control.isEnabled() for control in self.checks.values())
+            and not self._busy)
 
     def apply_snapshot(self, snapshot):
         """刷新依赖状态标签，不改变用户功能开关。"""

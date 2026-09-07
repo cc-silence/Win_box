@@ -35,6 +35,7 @@ class OpenWrtCapturePage(QWidget):
         left_splitter.setChildrenCollapsible(False)
         left_splitter.setHandleWidth(5)
         upper_panel = QWidget(left_splitter)
+        upper_panel.setObjectName("openwrtCaptureUpperPanel")
         upper_layout = QVBoxLayout(upper_panel)
         upper_layout.setContentsMargins(0, 0, 0, 0)
         # 表格贴顶、进度条钉底：中间弹性空白吸收 QSplitter 多余高度，进度条固定在
@@ -141,7 +142,8 @@ class OpenWrtPage(QWidget):
         self.tabs.addTab(self.settings_page, "抓包设置")
         self.signal_page = RouterSignalPage(service.router_signals, signal_info_panel, self.tabs)
         self.tabs.addTab(self.signal_page, "路由器信号管理")
-        self.tabs.setCurrentIndex({"settings": 1, "signals": 2}.get(settings.get("last_tab"), 0))
+        # 每次进入路由器抓包都先停在抓包设置，方便用户直接登录；页内切换仍会记住位置。
+        self.tabs.setCurrentIndex(1)
         root.addWidget(self.tabs)
         self.capture_page.actionRequested.connect(self.actionRequested)
         self.capture_page.columnWidthsChanged.connect(self._column_widths_changed)

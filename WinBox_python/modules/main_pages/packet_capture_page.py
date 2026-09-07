@@ -1,5 +1,7 @@
 """WinBox 抓包主页面。"""
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFrame, QTabWidget, QHBoxLayout
@@ -87,6 +89,16 @@ class PacketCapturePage(QFrame):
         self.tabs.currentChanged.connect(self._save_current_tab)
         self.openwrt_tab.settingsChanged.connect(self._save_openwrt_settings)
         self.openwrt_tab.actionRequested.connect(self._handle_openwrt_action)
+        # 已抓名单进常驻服务内存；记/清后由服务信号触发同一套配置保存链落盘。
+        # 设置页构造时内存还是空的，载完必须手动刷一次按钮，否则有记录也一直灰着。
+        self.capture_service.set_verified_history(
+            self.settings.get("openwrt", {}).get("verified_bssids", {})
+        )
+        self.openwrt_tab.settings_page._refresh_history_button()
+        self.capture_service.verifiedHistoryChanged.connect(
+            lambda _history: self._save_openwrt_settings()
+        )
+        self.capture_service.taskFinishedNotice.connect(self._show_task_result_notice)
         self.capture_service.openwrtFingerprintRequired.connect(
             self._confirm_openwrt_fingerprint
         )
@@ -119,10 +131,19 @@ class PacketCapturePage(QFrame):
             self.settings["last_tab"] = self.TAB_KEYS[index]
             self._save_settings_with_feedback()
 
+    def _show_task_result_notice(self, title, text):
+        """任务终局弹窗告知最终结果，主线程调用，不展示敏感内容。"""
+
+        MessageDialog(str(title), str(text), self).exec()
+
     def _save_openwrt_settings(self):
         """保存 OpenWrt 普通设置，明确不收集密码控件内容。"""
 
         self.settings["openwrt"].update(self.openwrt_tab.collect_settings())
+        # 已抓名单由常驻服务维护，这里合并后一起落盘，不经过页面表单。
+        self.settings["openwrt"]["verified_bssids"] = (
+            self.capture_service.verified_history_snapshot()
+        )
         self._save_settings_with_feedback()
 
     def _handle_openwrt_action(self, action):
@@ -142,6 +163,24 @@ class PacketCapturePage(QFrame):
                     pass
             self._save_openwrt_settings()
             return
+        if action == "clear_verified_history":
+            count = len(self.capture_service.verified_history_snapshot())
+            if count <= 0:
+                self.info_panel.append_info("当前没有已抓可用包记录，无需清除。", "info")
+                return
+            if ConfirmDialog(
+                "清除已抓可用包记录",
+                f"将清除 {count} 条已抓出可用包的信号记忆，状态列恢复为待处理。\n\n"
+                "只删记忆名单，不删除任何包文件；下次抓出可用包会重新记住。",
+                self,
+                yes_text="确认清除",
+                no_text="取消",
+            ).exec() != ConfirmDialog.Accepted:
+                return
+            # 清空方法内部已发名单变更信号，保存链自动落盘，这里不再重复保存。
+            removed = self.capture_service.clear_verified_history()
+            self.info_panel.append_info(f"已清除 {removed} 条已抓可用包记录。", "success")
+            return
         if action == "scan":
             self._start_openwrt_scan()
             return
@@ -150,6 +189,12 @@ class PacketCapturePage(QFrame):
             return
         if action == "handshake":
             self._start_openwrt_handshake()
+            return
+        if action == "password":
+            self._start_openwrt_password()
+            return
+        if action == "install_dependencies":
+            self._install_openwrt_dependencies()
             return
         if action == "open_output_dir":
             self._open_output_dir()
@@ -161,6 +206,8 @@ class PacketCapturePage(QFrame):
                     task_name = "PMKID 任务"
                 elif task_type == "handshake":
                     task_name = "定向任务"
+                elif task_type == "password_verify":
+                    task_name = "猜密码任务"
                 else:
                     task_name = "Wi-Fi 扫描"
                 self.info_panel.append_info(
@@ -449,6 +496,100 @@ class PacketCapturePage(QFrame):
             return
         if not self.capture_service.capture_openwrt_handshakes_async(settings, selected):
             self.info_panel.append_info("当前任务条件不满足或已有任务运行，不能开始定向任务。", "warning")
+
+    def _start_openwrt_password(self):
+        """验证连接、目标和字典后，在主线程确认授权并启动在线密码验证。
+
+        支持一次勾选多个目标：逐个试字典，找到即写结果文件。候选密码永不进日志
+        和消息，成功只报文件路径。路由器无线配置会被临时修改，结束自动恢复。
+        """
+
+        snapshot = self.capture_service.openwrt_snapshot
+        if snapshot.connection_state.value != "connected":
+            message = "开始猜密码前，请先在“抓包设置”中登录 OpenWrt 路由器。"
+            self.info_panel.append_info(message, "warning")
+            MessageDialog("请先登录路由器", message, self).exec()
+            self.openwrt_tab.tabs.setCurrentIndex(1)
+            self.openwrt_tab.settings_page.connection.login_button.setFocus()
+            return
+        settings = self.openwrt_tab.connection_settings()
+        selected = tuple(point.bssid for point in snapshot.access_points if point.selected)
+        if not selected:
+            message = "猜密码需要至少选择一个已扫描目标，请先扫描并在结果表中勾选目标。"
+            self.info_panel.append_info(message, "warning")
+            MessageDialog("请选择目标", message, self).exec()
+            return
+        dictionary = str(settings.get("password_dictionary") or "").strip()
+        if not dictionary or not Path(dictionary).is_file():
+            message = "密码字典不存在，请先在“抓包设置 → 猜密码设置”中选择字典文件。"
+            self.info_panel.append_info(message, "warning")
+            MessageDialog("请选择字典", message, self).exec()
+            self.openwrt_tab.tabs.setCurrentIndex(1)
+            return
+        names = [
+            point.ssid or point.bssid
+            for point in snapshot.access_points
+            if point.bssid in selected
+        ][:3]
+        scope_text = "、".join(names)
+        if len(selected) > 3:
+            scope_text += f"等 {len(selected)} 个目标"
+        if ConfirmDialog(
+            "开始猜密码（高风险）",
+            f"将对{scope_text}逐个在线试字典密码。\n\n"
+            "路由器会被临时改成客户端去连目标：无线配置先备份、结束自动恢复；"
+            "期间路由器自身 Wi-Fi 会中断，耗时很长（每个密码约十几秒）。"
+            "只能用于自有或已获明确授权的网络。\n\n"
+            "请确认你拥有相关设备和网络的管理或测试授权。",
+            self,
+            yes_text="确认并开始",
+            no_text="取消",
+        ).exec() != ConfirmDialog.Accepted:
+            return
+        try:
+            settings["resolved_output_dir"] = str(
+                CaptureSettingsManager.normalized_output_dir(settings.get("output_dir"))
+            )
+        except Exception as exc:
+            self.info_panel.append_info(f"结果目录无效：{exc}", "error")
+            return
+        if not self.capture_service.capture_openwrt_password_async(settings, selected):
+            self.info_panel.append_info("当前任务条件不满足或已有任务运行，不能开始猜密码。", "warning")
+
+    def _install_openwrt_dependencies(self):
+        """主线程列出缺失包并确认后启动后台安装；播报进设置信息窗。"""
+
+        snapshot = self.capture_service.openwrt_snapshot
+        if snapshot.connection_state.value != "connected":
+            message = "安装路由器依赖前，请先在“抓包设置”中登录 OpenWrt 路由器。"
+            self.settings_info_panel.append_info(message, "warning")
+            MessageDialog("请先登录路由器", message, self).exec()
+            return
+        missing = []
+        for item in snapshot.dependencies:
+            for package in item.missing_packages or ():
+                if package not in missing:
+                    missing.append(str(package))
+        if not missing:
+            self.settings_info_panel.append_info("路由器依赖齐全，无需安装。", "success")
+            return
+        settings = self.openwrt_tab.connection_settings()
+        if ConfirmDialog(
+            "安装路由器依赖",
+            "将在路由器上安装：" + "、".join(missing) + "。\n\n"
+            "抓包包体积较大，逐包安装耗时较长（数分钟）；安装中不要断电或重启路由器，"
+            "也不要在其他界面操作路由器。只装列表中的包，不升级已有软件、不改任何配置。\n\n"
+            "路由器能上网时直接安装；上不了网时自动改用本机下载安装"
+            "（需要这台电脑能联网）。",
+            self,
+            yes_text="确认安装",
+            no_text="取消",
+        ).exec() != ConfirmDialog.Accepted:
+            return
+        features = settings.get("enabled_features", {})
+        if not self.capture_service.dependency_service.install_async(features):
+            self.settings_info_panel.append_info(
+                "当前已有任务运行或连接已断开，不能开始安装。", "warning")
     def _report_unhandled_action(self, action):
         """未接入动作的防御性反馈，发到动作所在的页面信息窗。"""
 

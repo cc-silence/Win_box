@@ -56,6 +56,9 @@ QTabWidget#openwrtCaptureTabs QTabBar::tab { background: transparent; color: #ae
 QTabWidget#openwrtCaptureTabs QTabBar::tab:selected { color: #ffffff; background: #343a43; }
 QTabWidget#openwrtCaptureTabs QTabBar::tab:hover:!selected { color: #ffffff; background: #242a31; }
 QTableWidget#captureAccessPointTable { background: #181b1f; alternate-background-color: #1d2228; border: none; color: #f4f6f8; selection-background-color: #26364c; selection-color: #ffffff; }
+QTableWidget#captureAccessPointTable::indicator { border: 1px solid rgb(62, 70, 84); width: 14px; height: 14px; border-radius: 7px; background: rgb(44, 49, 60); }
+QTableWidget#captureAccessPointTable::indicator:hover { border: 1px solid rgb(58, 66, 81); }
+QTableWidget#captureAccessPointTable::indicator:checked { background: #4a8db7; border: 1px solid #3d7da8; background-image: url(:/icons/images/icons/cil-check-alt.png); background-position: center; background-repeat: no-repeat; }
 QTableWidget#captureAccessPointTable::item { padding: 5px; border: none; }
 QTableWidget#captureAccessPointTable QTableCornerButton::section { background: #181b1f; border: none; }
 QLabel#captureProgressTitle { color: #f4f6f8; font: __BODY_PT__pt "__FONT_FAMILY__"; }
@@ -72,7 +75,9 @@ QGroupBox#captureToolGroup::title { subcontrol-origin: margin; subcontrol-positi
 QLabel#captureToolFieldLabel { color: #8794a5; background: transparent; border: none; padding: 1px 1px 0 1px; }
 QLabel#captureToolSubsectionLabel { color: #9eabb9; background: transparent; border: none; padding: 3px 1px 1px 1px; }
 QLabel#captureToolSubsectionLabel[risk="true"] { color: #d2a64c; }
+QSplitter#captureContentSplitter { background: transparent; }
 QSplitter#captureContentSplitter::handle { background: #303945; border-radius: 2px; }
+QWidget#openwrtCaptureUpperPanel { background: transparent; border: none; }
 QSplitter#captureContentSplitter::handle:hover { background: #0078d4; }
 QWidget#captureToolPanel QLineEdit#captureLineEdit, QWidget#captureToolPanel QSpinBox#captureSpinBox, QWidget#captureToolPanel QComboBox#captureComboBox { min-height: 25px; padding-left: 4px; padding-right: 4px; }
 QWidget#captureToolPanel QPushButton#downloadActionButton {
@@ -84,6 +89,8 @@ QWidget#captureToolPanel QPushButton#downloadActionButton[riskAction="true"] { c
 QWidget#captureToolPanel QPushButton#downloadActionButton[riskAction="true"]:hover { background: #3a3020; border-color: #a88339; }
 QWidget#captureToolPanel QPushButton#downloadActionButton[hasCaptureResult="true"] { color: #7ee2a8; border-color: #2e6b47; }
 QWidget#captureToolPanel QPushButton#downloadActionButton[hasCaptureResult="true"]:hover { background: #1d2f26; border-color: #3f9c63; }
+QWidget#openwrtSignalPage QPushButton#downloadActionButton[needsDependencyInstall="true"] { color: #7ee2a8; border-color: #2e6b47; }
+QWidget#openwrtSignalPage QPushButton#downloadActionButton[needsDependencyInstall="true"]:hover { background: #1d2f26; border-color: #3f9c63; }
 QFrame#captureDependencyRow { background: transparent; }
 /* 路由器信号管理列表：分组标题、空提示和单行卡片。 */
 QLabel#captureSignalSectionTitle { color: #f4f6f8; font: __BODY_PT__pt "__FONT_FAMILY__"; padding-top: 8px; border: none; background: transparent; }
