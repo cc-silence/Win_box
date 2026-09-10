@@ -1,7 +1,9 @@
 """OpenWrt 抓包依赖展示分组。"""
 
-from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QCheckBox, QLabel
 
+from modules.common_widgets.sweep_button import SweepButton
 from modules.main_pages.packet_capture.ui_helpers import create_capture_card
 
 
@@ -14,6 +16,7 @@ class DependencySection:
             "OpenWrt 路由器依赖",
             "这些软件安装在 OpenWrt 路由器上，不安装到 Windows。登录后检查 aircrack-ng、hcxdumptool、reaver 和 SFTP；安装前会显示 opkg 软件包清单并要求确认。",
         )
+        self._action_callback = action_callback
         self.checks = {}
         self.statuses = {}
         self._busy = False
@@ -45,15 +48,35 @@ class DependencySection:
             line.addWidget(status)
             self.layout.addLayout(line)
             checkbox.toggled.connect(lambda _checked, feature=key: action_callback(f"feature:{feature}"))
-        self.install_button = QPushButton("检查并安装路由器依赖", self.card)
-        self.install_button.setObjectName("captureSecondaryButton")
-        self.install_button.setToolTip(
+        self.install_button = self._make_button(
+            "检查并安装路由器依赖", "install_dependencies",
             "检查路由器上缺哪些抓包软件，安装前会列出清单让你确认。\n"
-            "装的是路由器端软件，不动 Windows；连不上路由器时点不了。"
+            "装的是路由器端软件，不动 Windows；连不上路由器时点不了。",
         )
-        self.install_button.setEnabled(False)
-        self.install_button.clicked.connect(lambda: action_callback("install_dependencies"))
         self.layout.addWidget(self.install_button)
+        self.uninstall_button = self._make_button(
+            "卸载路由器依赖", "uninstall_dependencies",
+            "卸载已装的抓包软件，测试安装流程时用。只卸 4 个具名工具包，"
+            "不碰依赖库；卸掉文件同步后它不可用，重装即恢复。",
+        )
+        self.uninstall_button.setProperty("riskAction", True)
+        self.layout.addWidget(self.uninstall_button)
+        self.install_button.setEnabled(False)
+        self.uninstall_button.setEnabled(False)
+
+    def _make_button(self, text, action, tooltip):
+        """创建扫光操作按钮；点击动作走 captureAction 属性，运行态可切换。"""
+        button = SweepButton(text, self.card)
+        button.setObjectName("captureSecondaryButton")
+        button.setAttribute(Qt.WA_StyledBackground, True)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setToolTip(tooltip)
+        button.set_light_theme(getattr(self.card, "light_theme", False))
+        button.setProperty("captureAction", action)
+        button.clicked.connect(
+            lambda _checked=False, control=button: self._action_callback(
+                str(control.property("captureAction"))))
+        return button
 
     def enabled_features(self):
         """返回功能开关快照。"""
@@ -61,22 +84,26 @@ class DependencySection:
         return {key: control.isChecked() for key, control in self.checks.items()}
 
     def set_connected(self, connected):
-        """只有 SSH 连接建立后允许修改依赖开关或安装。"""
+        """只有 SSH 连接建立后允许修改依赖开关或安装/卸载。"""
 
         for control in self.checks.values():
             control.setEnabled(connected)
         self.install_button.setEnabled(connected and not self._busy)
+        self.uninstall_button.setEnabled(connected and not self._busy)
 
     def set_busy(self, busy):
-        """任务执行中禁用安装按钮；结束后恢复。"""
+        """任务执行中禁用安装/卸载按钮；结束后恢复。"""
 
         self._busy = bool(busy)
-        self.install_button.setEnabled(
-            all(control.isEnabled() for control in self.checks.values())
-            and not self._busy)
+        enabled_controls = all(control.isEnabled() for control in self.checks.values())
+        self.install_button.setEnabled(enabled_controls and not self._busy)
+        self.uninstall_button.setEnabled(enabled_controls and not self._busy)
 
     def apply_snapshot(self, snapshot):
-        """刷新依赖状态标签，不改变用户功能开关。"""
+        """刷新依赖状态标签，不改变用户功能开关。
+
+        依赖任务执行中对应按钮变“停止…”并扫光，点即停止；结束自动恢复。
+        """
 
         for item in snapshot.dependencies:
             status = self.statuses.get(item.key)
@@ -89,3 +116,29 @@ class DependencySection:
                 "checking": "检测中",
             }.get(item.state.value, "未检测")
             status.setText(text)
+            # 版本与缺失详情进悬停提示，状态列只放四个短词。
+            status.setToolTip(str(item.detail or ""))
+        connected = snapshot.connection_state.value == "connected"
+        busy = snapshot.task_state not in {"idle", "failed"}
+        task_type = getattr(snapshot.task_type, "value", snapshot.task_type)
+        self._sync_task_button(
+            self.install_button, "install_dependencies",
+            "检查并安装路由器依赖", "停止安装",
+            connected and busy and task_type == "dependency_install")
+        self._sync_task_button(
+            self.uninstall_button, "uninstall_dependencies",
+            "卸载路由器依赖", "停止卸载",
+            connected and busy and task_type == "dependency_uninstall")
+
+    @staticmethod
+    def _sync_task_button(button, idle_action, idle_text, running_text, running):
+        """同步运行态按钮；无变化时不碰，避免重启扫光动画。"""
+        running = bool(running)
+        if bool(button.property("guided")) != running:
+            button.set_guided_mode(running)
+        button.setProperty("captureAction", "stop" if running else idle_action)
+        text = running_text if running else idle_text
+        if button.text() != text:
+            button.setText(text)
+        if running and not button.isEnabled():
+            button.setEnabled(True)

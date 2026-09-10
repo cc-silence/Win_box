@@ -23,6 +23,7 @@ class OpenWrtCapturePage(QWidget):
     actionRequested = Signal(str)
     advancedWpsRequested = Signal()
     columnWidthsChanged = Signal(object)
+    settingsChanged = Signal()
 
     def __init__(self, service, settings, info_panel=None, parent=None):
         super().__init__(parent)
@@ -45,6 +46,12 @@ class OpenWrtCapturePage(QWidget):
         upper_layout.setSpacing(0)
         self.access_points = AccessPointTable(upper_panel)
         self.access_points.set_column_widths(settings.get("access_point_column_widths", []))
+        self.access_points.set_masked(
+            bool(settings.get("mask_bssid_column", False)),
+            bool(settings.get("mask_ssid_column", False)),
+            notify=False,
+        )
+        self.access_points.maskingChanged.connect(self._on_masking_changed)
         self.progress = CaptureTaskProgress(upper_panel)
         self.access_points.setSizeAdjustPolicy(AccessPointTable.AdjustToContents)
         upper_layout.addWidget(self.access_points)
@@ -64,6 +71,7 @@ class OpenWrtCapturePage(QWidget):
         self.tools.setMaximumWidth(186)
         root.addWidget(self.tools, 1)
         self.access_points.selectionChangedByUser.connect(self._selection_changed)
+        self.access_points.clearStatusRequested.connect(self.service.clear_verified_result)
         self.access_points.columnWidthsChanged.connect(self.columnWidthsChanged)
         self.tools.actionRequested.connect(self.actionRequested)
         self.tools.advancedWpsRequested.connect(self.advancedWpsRequested)
@@ -74,6 +82,11 @@ class OpenWrtCapturePage(QWidget):
         """把 AP 选择交给常驻服务，多个功能共用同一集合。"""
 
         self.service.set_openwrt_selected_bssids(bssids)
+
+    def _on_masking_changed(self):
+        """掩码变化只触发保存；当次任务沿用启动时设置，表格即时生效。"""
+
+        self.settingsChanged.emit()
 
     def apply_snapshot(self, snapshot):
         """从常驻快照刷新表格、进度和动作状态。"""
@@ -96,6 +109,8 @@ class OpenWrtCapturePage(QWidget):
             snapshot.task_state not in {"idle", "failed"},
             enabled,
             snapshot.task_type.value,
+            snapshot.task_state,
+            snapshot.pause_state,
         )
         # 会话里一旦有已验证的可用产物（可跑包 CAP/22000），就把取结果入口置绿；
         # 多目标任务中途已有目标出可用包时靠会话级标记提前变绿，不用等任务结束；
@@ -106,11 +121,17 @@ class OpenWrtCapturePage(QWidget):
         )
 
     def show_advanced_wps(self):
-        """在主线程显示高级 Pin 参数弹窗，不启动远程任务。"""
+        """在主线程显示高级 Pin 参数弹窗，不启动远程任务。
+
+        确认后先把弹窗参数写回配置并保存（下次直接用），再发动作启动任务。
+        """
 
         defaults = self.settings.get("wps_defaults", {}) if isinstance(self.settings, dict) else {}
         dialog = AdvancedWpsDialog(defaults, self)
         if dialog.exec():
+            if isinstance(self.settings, dict):
+                self.settings["wps_defaults"] = dialog.get_settings()
+                self.settingsChanged.emit()
             self.actionRequested.emit("advanced_wps_confirmed")
 
 
@@ -154,6 +175,7 @@ class OpenWrtPage(QWidget):
         self.tabs.setCurrentIndex(0)
         root.addWidget(self.tabs)
         self.capture_page.actionRequested.connect(self.actionRequested)
+        self.capture_page.settingsChanged.connect(self.settingsChanged)
         self.capture_page.columnWidthsChanged.connect(self._column_widths_changed)
         self.capture_page.advancedWpsRequested.connect(self._on_advanced_wps_requested)
         self.login_page.actionRequested.connect(self.actionRequested)
@@ -203,6 +225,7 @@ class OpenWrtPage(QWidget):
         data.update(self.settings_page.collect_settings())
         data.update(self.login_page.collect_settings())
         data.update(self.capture_page.tools.collect_settings())
+        data.update(self.capture_page.access_points.mask_state())
         return data
 
     def set_light_theme(self, enabled):

@@ -2,10 +2,15 @@
 
 import os
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from modules.capture_services.openwrt.command_builder import quote_argument
+
+# 传输重试：WiFi 链路抖动常见，瞬时失败重试 3 次（间隔 1 秒），仍失败才抛错。
+_TRANSFER_ATTEMPTS = 3
+_TRANSFER_RETRY_DELAY = 1.0
 
 
 def local_session_root():
@@ -77,38 +82,77 @@ class CaptureWorkspaceManager:
             )
         return workspace
 
-    def download_atomic(self, remote_path, local_path):
-        """下载到 `.part` 后原子替换，失败保留旧正式文件。"""
+    def download_atomic(self, remote_path, local_path, cancel_event=None):
+        """下载到 `.part` 后原子替换，失败保留旧正式文件。
 
-        sftp = self.ssh_client.open_sftp(timeout=10)
+        瞬时传输失败重试，不成功才抛最后一次异常；取消只在重试等待时检查，
+        不中断正在进行的单次传输。
+        """
+
         local_path = Path(local_path)
         local_path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = local_path.with_suffix(local_path.suffix + ".part")
+        last_error = None
+        for attempt in range(max(1, _TRANSFER_ATTEMPTS)):
+            try:
+                sftp = self.ssh_client.open_sftp(timeout=10)
+                sftp.get(str(remote_path), str(temp_path))
+                temp_path.replace(local_path)
+                return local_path
+            except Exception as exc:
+                last_error = exc
+                if attempt + 1 >= _TRANSFER_ATTEMPTS:
+                    break
+                self._sleep_retry(cancel_event)
         try:
-            sftp.get(str(remote_path), str(temp_path))
-            temp_path.replace(local_path)
-            return local_path
-        finally:
             temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(f"下载远端文件失败（已重试）：{last_error}") from last_error
 
-    def upload_atomic(self, local_path, remote_path):
+    def upload_atomic(self, local_path, remote_path, cancel_event=None):
         """先上传为 `.part` 再远端改名，避免抓包工具读取到半写入的过滤文件。"""
 
         local_path = Path(local_path)
         if not local_path.is_file():
             raise FileNotFoundError(f"需要上传的文件不存在：{local_path}")
-        sftp = self.ssh_client.open_sftp(timeout=10)
         remote_path = str(remote_path)
         temp_path = remote_path + ".part"
-        try:
-            sftp.put(str(local_path), temp_path)
-            sftp.rename(temp_path, remote_path)
-            return remote_path
-        finally:
+        last_error = None
+        for attempt in range(max(1, _TRANSFER_ATTEMPTS)):
             try:
-                sftp.remove(temp_path)
-            except OSError:
-                pass
+                sftp = self.ssh_client.open_sftp(timeout=10)
+                sftp.put(str(local_path), temp_path)
+                sftp.rename(temp_path, remote_path)
+                try:
+                    sftp.remove(temp_path)
+                except OSError:
+                    pass
+                return remote_path
+            except Exception as exc:
+                last_error = exc
+                if attempt + 1 >= _TRANSFER_ATTEMPTS:
+                    break
+                try:
+                    sftp.remove(temp_path)
+                except OSError:
+                    pass
+                self._sleep_retry(cancel_event)
+        try:
+            sftp.remove(temp_path)
+        except OSError:
+            pass
+        raise RuntimeError(f"上传远端文件失败（已重试）：{last_error}") from last_error
+
+    @staticmethod
+    def _sleep_retry(cancel_event):
+        """重试间隔 1 秒；取消则直接抛错，不再试。"""
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("文件传输已取消。")
+        time.sleep(_TRANSFER_RETRY_DELAY)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("文件传输已取消。")
 
     def cleanup_remote(self, workspace, cancel_event=None):
         """只删除本会话远端目录。"""

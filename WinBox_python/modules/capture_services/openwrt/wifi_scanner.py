@@ -8,6 +8,11 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from modules.capture_services.openwrt.command_builder import quote_argument
+from modules.capture_services.openwrt.device_probe import (
+    monitor_lost_note,
+    monitor_status_text,
+    read_monitor_status,
+)
 from modules.capture_services.openwrt.models import AccessPointInfo, ClientInfo
 
 
@@ -69,6 +74,14 @@ class OpenWrtWifiScanner:
             f"--band {band_argument} --write-interval 1 --output-format csv "
             f"--write {quote_argument(str(prefix))} {quote_argument(monitor_interface)}"
         )
+        status = read_monitor_status(
+            self.command_runner, monitor_interface, cancel_event
+        )
+        if status != "ready":
+            raise RuntimeError(
+                "monitor 接口当前不可用"
+                f"（{monitor_status_text(status)}），拒绝开始扫描，请检查无线驱动后重试。"
+            )
         handle = self.process_manager.start(
             "airodump-ng",
             command,
@@ -85,7 +98,12 @@ class OpenWrtWifiScanner:
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError("Wi-Fi 扫描已取消。")
                 if not self.process_manager.is_running(handle, cancel_event):
-                    raise RuntimeError("airodump-ng 在扫描完成前意外退出，请检查路由器无线驱动和 monitor 支持。")
+                    raise RuntimeError(
+                        "airodump-ng 在扫描完成前意外退出，请检查路由器无线驱动和 monitor 支持。"
+                        + monitor_lost_note(
+                            self.command_runner, monitor_interface, cancel_event
+                        )
+                    )
                 now = time.monotonic()
                 elapsed = min(duration, int(now - started))
                 points_for_update = ()
@@ -145,8 +163,9 @@ class OpenWrtWifiScanner:
         try:
             workspace_manager.download_atomic(remote_csv, local_csv)
             return tuple(self.parse_csv(local_csv, band))
-        except (OSError, EOFError, csv.Error):
-            # airodump 正在改写文件时可能得到短暂的不完整快照，下一刷新周期重试即可。
+        except (OSError, EOFError, csv.Error, RuntimeError):
+            # airodump 正在改写文件时可能得到短暂的不完整快照，下一刷新周期重试即可；
+            # 传输层重试仍失败也等下一轮，不中断扫描。
             return ()
 
     @staticmethod

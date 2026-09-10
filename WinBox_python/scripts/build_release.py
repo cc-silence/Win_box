@@ -22,7 +22,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -62,7 +61,15 @@ REQUIRED_PATHS = [
     PACKAGE_DIR / "bin" / "curl" / "curl.exe",
     PACKAGE_DIR / "bin" / "7zip" / "7z.exe",
     PACKAGE_DIR / "bin" / "7zip" / "7z.dll",
-    PACKAGE_DIR / "bin" / "openwrt_packages" / "README.txt",
+    PACKAGE_DIR / "bin" / "hashcat" / "hashcat.exe",
+    PACKAGE_DIR / "bin" / "hashcat" / "hashcat.hcstat2",
+    PACKAGE_DIR / "bin" / "hashcat" / "modules" / "module_00000.dll",
+    PACKAGE_DIR / "bin" / "hashcat" / "modules" / "module_02500.dll",
+    PACKAGE_DIR / "bin" / "hashcat" / "modules" / "module_22000.dll",
+    PACKAGE_DIR / "bin" / "hashcat" / "OpenCL" / "m02500-pure.cl",
+    PACKAGE_DIR / "bin" / "hashcat" / "OpenCL" / "m22000-pure.cl",
+    PACKAGE_DIR / "bin" / "hashcat" / "docs" / "license.txt",
+    PACKAGE_DIR / "bin" / "hashcat" / "docs" / "license_libs",
     PACKAGE_DIR / "user_scripts" / "update" / "VMware_17_zh_CN_补丁包.7z",
 ]
 
@@ -143,26 +150,6 @@ def remove_path(path: Path) -> None:
         ) from exc
 
 
-def stop_old_processes() -> None:
-    """停止可能占用发布包文件的旧进程。
-
-    返回值：无。
-    副作用：会尝试结束 WinBox.exe、WinBoxScriptHost.exe 和 aria2c.exe。
-    这是为了避免 Windows 因文件被占用而拒绝清理旧 dist 目录。
-    """
-
-    if os.name != "nt":
-        return
-    log("stop old WinBox related processes")
-    for process_name in ("WinBox.exe", "WinBoxScriptHost.exe", "aria2c.exe"):
-        subprocess.run(
-            ["taskkill", "/f", "/im", process_name],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-        )
-
-
 def clean_old_outputs() -> None:
     """清理旧的打包输出。
 
@@ -187,8 +174,11 @@ def run_pyinstaller() -> None:
     if not SPEC_FILE.is_file():
         raise BuildError(f"缺少打包配置：{SPEC_FILE}")
     log("run PyInstaller")
-    command = ["pyinstaller", str(SPEC_FILE.name), "--noconfirm", "--clean"]
-    result = subprocess.run(command, cwd=ROOT_DIR, text=True)
+    command = [sys.executable, "-m", "PyInstaller", str(SPEC_FILE.name), "--noconfirm", "--clean"]
+    try:
+        result = subprocess.run(command, cwd=ROOT_DIR, text=True, timeout=1800)
+    except subprocess.TimeoutExpired as exc:
+        raise BuildError("PyInstaller build exceeded 1800 seconds.") from exc
     if result.returncode != 0:
         raise BuildError(f"PyInstaller 打包失败，退出码：{result.returncode}")
 
@@ -322,6 +312,12 @@ def clean_package_runtime_state() -> None:
         )
 
     scripts_dir = PACKAGE_DIR / "user_scripts"
+    # 仅规范发布副本的 BAT 行尾，保留原始编码和源码工作树。
+    for script in scripts_dir.rglob("*.bat"):
+        raw = script.read_bytes()
+        normalized = raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        if normalized != raw:
+            script.write_bytes(normalized)
     removed = 0
     for cache_dir in list(scripts_dir.rglob("__pycache__")):
         if cache_dir.is_dir():
@@ -491,13 +487,16 @@ def verify_required_paths() -> None:
 def verify_openwrt_package_repository() -> None:
     """验证发布包内所有 OpenWrt manifest 和 IPK 哈希。
 
-    空仓库允许发布，表示当前仅支持登录和探测；一旦存在 manifest，任何文件缺失、路径
+    未附带离线仓库时允许发布，由运行时提示缺少匹配套装；一旦存在 manifest，任何文件缺失、路径
     越界、大小或 SHA256 不符都使构建失败，避免发布损坏或混架构离线包。
     """
 
     root = PACKAGE_DIR / "bin" / "openwrt_packages"
+    if not root.exists():
+        log("OpenWrt offline repository not bundled; device-specific packages are not included")
+        return
     if not root.is_dir():
-        raise BuildError(f"缺少 OpenWrt 离线依赖目录：{root}")
+        raise BuildError(f"OpenWrt 离线依赖路径不是目录：{root}")
     manifests = list(root.rglob("manifest.json"))
     if not manifests:
         raise BuildError(
@@ -583,6 +582,37 @@ def verify_gui_smoke_test() -> None:
     if result.returncode:
         detail = (result.stderr or result.stdout or "").strip()
         raise BuildError(f"发布包 GUI 冒烟测试失败（退出码：{result.returncode}）：\n{detail}")
+
+
+def verify_packaged_hashcat() -> None:
+    """核验随包 hashcat 资源完整性和版本；只读文件，不执行 GPU 计算。"""
+
+    source = ROOT_DIR / "bin" / "hashcat"
+    packaged = PACKAGE_DIR / "bin" / "hashcat"
+    checked = 0
+    for path in source.rglob("*"):
+        if not path.is_file():
+            continue
+        target = packaged / path.relative_to(source)
+        if not target.is_file() or hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(target.read_bytes()).digest():
+            raise BuildError(f"Hashcat package resource missing or changed: {target}")
+        checked += 1
+    for root in (source, packaged):
+        try:
+            result = subprocess.run(
+                [str(root / "hashcat.exe"), "--version"], cwd=root,
+                capture_output=True, text=True, encoding="utf-8", timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BuildError(f"Cannot verify hashcat version: {root}: {exc}") from exc
+        if result.returncode or not re.fullmatch(r"v\d+\.\d+\.\d+\S*", result.stdout.strip()):
+            raise BuildError(f"Invalid hashcat version: {root}: {result.stdout} {result.stderr}")
+        if root == source:
+            version = result.stdout.strip()
+        elif result.stdout.strip() != version:
+            raise BuildError("Packaged hashcat version differs from source.")
+    log(f"hashcat {version}: {checked} resource files verified (SHA256)")
 
 
 def verify_packaged_ssh_dependencies() -> None:
@@ -951,7 +981,6 @@ def main() -> int:
     """
 
     try:
-        stop_old_processes()
         clean_old_outputs()
         run_pyinstaller()
         postprocess_package()
@@ -959,6 +988,7 @@ def main() -> int:
         clean_package_runtime_state()
         remove_unused_qt_dlls()
         verify_required_paths()
+        verify_packaged_hashcat()
         verify_gui_smoke_test()
         verify_packaged_ssh_dependencies()
         verify_local_gpo_hidden_entry()

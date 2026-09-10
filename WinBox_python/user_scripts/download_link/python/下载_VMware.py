@@ -142,6 +142,51 @@ def release_page_url(owner: str, repo: str, tag: str) -> str:
     return f"https://github.com/{owner}/{repo}/releases/tag/{urllib.parse.quote(tag, safe='')}"
 
 
+def installer_version_key(value: str) -> tuple:
+    """比较同一 Release 页内多个 Windows EXE 安装包的新旧。
+
+    参数 value 是 Release 页里的相对路径。返回值是可直接比较的元组，越大越新。
+    副作用：无。支持 Broadcom 年半命名（如 26H1u1-25688693）和传统点分命名
+    （如 17.6.4-24832109）；都匹配不到时排最后，避免取页面第一个旧包。
+    """
+
+    filename = value.rsplit("/", 1)[-1]
+    half_match = re.search(r"full[-_](\d+)[hH](\d+)(?:[uU](\d+))?(?:[-_](\d+))?", filename, re.IGNORECASE)
+    if half_match:
+        return (
+            1,
+            int(half_match.group(1)),
+            int(half_match.group(2)),
+            int(half_match.group(3) or 0),
+            int(half_match.group(4) or 0),
+        )
+    version_match = re.search(r"(?:full[-_])([0-9]+(?:\.[0-9]+)+)(?:[-_]([0-9]+))?", filename, re.IGNORECASE)
+    if not version_match:
+        return (0,)
+    semantic = tuple(int(part) for part in version_match.group(1).split("."))
+    build = int(version_match.group(2) or 0)
+    return (0,) + semantic + (build,)
+
+
+def display_version_for_filename(filename: str, fallback: str) -> str:
+    """从已选安装包文件名提取展示版本号。
+
+    参数 filename 是已选安装包文件名；fallback 是提不到时的回退文本（如 tag）。
+    返回值如 26H1u1、17.6.4。副作用：无。顶层 version 字段用它，下载页“最新版本”
+    列显示的就是实际选中的文件版本，而不是 Release tag。
+    """
+
+    stem = str(filename or "")
+    half_match = re.search(r"full[-_](\d+)[hH](\d+)(?:[uU](\d+))?", stem, re.IGNORECASE)
+    if half_match:
+        update = f"u{half_match.group(3)}" if half_match.group(3) else ""
+        return f"{half_match.group(1)}H{half_match.group(2)}{update}"
+    dotted_match = re.search(r"full[-_]([0-9]+(?:\.[0-9]+)+)", stem, re.IGNORECASE)
+    if dotted_match:
+        return dotted_match.group(1)
+    return fallback
+
+
 def find_windows_installer(tag: str, preferred_version: str | None = None) -> tuple[str, str]:
     """从主程序 Release 页面提取 Windows EXE 安装包。
 
@@ -165,16 +210,7 @@ def find_windows_installer(tag: str, preferred_version: str | None = None) -> tu
         fail(f"未在 VMware Release 页面找到 Windows EXE 安装包{suffix}。", source=page_url)
     # Release 页面通常按旧版本到新版本排列，不能直接取第一个，否则“VMware 17”
     # 可能下载成 17.0.0。按文件名里的语义版本和构建号取最高值。
-    def version_key(value: str) -> tuple[tuple[int, ...], int]:
-        filename = value.rsplit("/", 1)[-1]
-        version_match = re.search(r"(?:full[-_])([0-9]+(?:\.[0-9]+)+)(?:[-_]([0-9]+))?", filename, re.IGNORECASE)
-        if not version_match:
-            return (), 0
-        semantic = tuple(int(part) for part in version_match.group(1).split("."))
-        build = int(version_match.group(2) or 0)
-        return semantic, build
-
-    relative_path = max(matches, key=version_key)
+    relative_path = max(matches, key=installer_version_key)
     return f"https://github.com{relative_path}", relative_path.rsplit("/", 1)[-1]
 
 
@@ -215,10 +251,13 @@ def build_multi_download_result() -> dict[str, Any]:
     latest_tag_value, latest_insecure = latest_tag(MAIN_OWNER, MAIN_REPO)
     downloads: list[dict[str, str]] = []
     latest = build_download_result(latest_tag_value)
+    latest_display = display_version_for_filename(
+        str(latest["filename"]), normalized_version(latest_tag_value)
+    )
     downloads.append({
         "url": str(latest["url"]),
         "filename": str(latest["filename"]),
-        "name": f"VMware 最新版（{latest_tag_value}）",
+        "name": f"VMware 最新版（{latest_display}）",
     })
 
     for fixed in FIXED_DOWNLOADS:
@@ -242,10 +281,13 @@ def build_multi_download_result() -> dict[str, Any]:
     notes = "包含 VMware 最新版、25H2、17、16、15 五个安装包选项。"
     if latest_insecure:
         notes += " 最新版本查询因本机证书链问题使用了证书降级重试。"
+    latest_version = display_version_for_filename(
+        str(latest["filename"]), normalized_version(latest_tag_value)
+    )
     return {
         "success": True,
         "name": SOFTWARE_NAME,
-        "version": latest_tag_value,
+        "version": latest_version,
         "downloads": downloads,
         "architecture": "x64",
         "source": f"https://github.com/{MAIN_OWNER}/{MAIN_REPO}/releases",

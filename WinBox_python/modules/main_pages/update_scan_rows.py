@@ -13,12 +13,19 @@ from modules.update_services.update_settings_manager import ALWAYS_SOFTWARE_ID
 def build_update_scan_rows(record, valid_positions, default_position, ready_status, no_plan_status):
     """把单条扫描记录转换为更新页需要的多行数据。
 
-    参数：record 是 UpdateScanRecord；valid_positions 是当前启用显示位置 id 集合；
-    default_position 是兜底显示位置；ready_status/no_plan_status 是页面状态常量值。
+    参数：record 是 UpdateScanRecord（position_ids 为空表示从未明确选择位置）；
+    valid_positions 是当前启用显示位置 id 集合；default_position 只给无明确选择
+    的老配置兜底；ready_status/no_plan_status 是页面状态常量值。
     返回值：dict，包含 rows（具体显示位置行）、all_row（全部软件行）、primary_row（row_by_id 主索引行）。
     副作用：无。
+    有明确选择但本模式都不可见时，只保留“全部软件”行，不回退到默认标签，
+    避免没勾选的位置仍显示该软件。
     """
-    position_ids = [pid for pid in record.position_ids if pid in valid_positions] or [default_position]
+    explicit_ids = list(record.position_ids or [])
+    if not explicit_ids:
+        position_ids = [default_position]
+    else:
+        position_ids = [pid for pid in explicit_ids if pid in valid_positions]
     base_row_data = _base_row_data(record, ready_status, no_plan_status)
 
     rows = []

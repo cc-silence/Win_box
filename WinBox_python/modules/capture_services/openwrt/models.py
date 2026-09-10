@@ -13,6 +13,7 @@ class CaptureTaskType(str, Enum):
     DEVICE_PROBE = "device_probe"
     DEPENDENCY_CHECK = "dependency_check"
     DEPENDENCY_INSTALL = "dependency_install"
+    DEPENDENCY_UNINSTALL = "dependency_uninstall"
     WIFI_SCAN = "wifi_scan"
     PMKID_GLOBAL = "pmkid_global"
     PMKID_FILTER = "pmkid_filter"
@@ -185,6 +186,7 @@ class OpenWrtSessionSnapshot:
     access_points: Tuple[AccessPointInfo, ...] = field(default_factory=tuple)
     task_type: CaptureTaskType = CaptureTaskType.NONE
     task_state: str = "idle"
+    pause_state: str = ""
     session_id: str = ""
     progress: CaptureProgress = field(default_factory=CaptureProgress)
     artifacts: Tuple[CaptureArtifact, ...] = field(default_factory=tuple)

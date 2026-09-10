@@ -1,14 +1,64 @@
 {
   "version": 2,
-  "last_tab": "openwrt",
-  "windows": {
-    "interface": "",
-    "channel": 0,
-    "output_dir": "{USER_DOWNLOADS}\\winbox抓包",
+  "last_tab": "crack",
+  "crack": {
+    "last_tab": "work",
+    "hashcat_path": "{APP_DIR}\\bin\\hashcat\\hashcat.exe",
+    "compute_mode": "cpu",
+    "gpu_device": "",
+    "mask_ssid_column": false,
+    "mask_bssid_column": false,
+    "workload": 3,
+    "cpu_threads": 0,
+    "dictionaries": [
+      {
+        "path": "{APP_DIR}\\bin\\crack_password.txt",
+        "enabled": true
+      }
+    ],
+    "mask": "",
+    "after_action": "none",
+    "import_dir": "{USER_DOWNLOADS}\\winbox抓包",
+    "targets": [
+      {
+        "hash_file": "C:\\Users\\CC\\AppData\\Local\\WinBox\\crack-work\\import-e0e6cd1cc00b411889c8a24bc5693b7b\\target-001-0001.22000",
+        "source": "C:\\Users\\CC\\Downloads\\winbox抓包\\转换产物\\@Ruijie-s8AF9.22000",
+        "mode": "22000",
+        "ssid": "@Ruijie-s8AF9",
+        "bssid": "72:85:C4:88:8A:FB",
+        "status": "failed",
+        "note": "hashcat 异常退出（4294967295）。hashcat 未发现任何可用的 OpenCL/HIP/CUDA 计算平台，无法开始计算；此报错不是握手包或字典错误。CPU 模式也需要兼容的 CPU OpenCL 运行时（如 Intel CPU Runtime for OpenCL 或 PoCL，需核对当前 Windows 与处理器支持情况）；GPU 模式需要受支持的显卡及对应计算运行时。如果在 VMware 虚拟机中运行，VMware SVGA 3D 等虚拟显示适配器通常不提供 CUDA/HIP 计算能",
+        "result_file": "",
+        "selected": false
+      },
+      {
+        "hash_file": "C:\\Users\\CC\\AppData\\Local\\WinBox\\crack-work\\import-e0e6cd1cc00b411889c8a24bc5693b7b\\target-003-0001.22000",
+        "source": "C:\\Users\\CC\\Downloads\\winbox抓包\\转换产物\\蛋挞🍏🍏.22000",
+        "mode": "22000",
+        "ssid": "蛋挞🍏🍏",
+        "bssid": "A4:BA:70:AB:34:A4",
+        "status": "pending",
+        "note": "已导入（22000）；旧版转换产物，EAPOL 内 MIC 已按规范清零，可直接跑包。",
+        "result_file": "",
+        "selected": false
+      },
+      {
+        "hash_file": "C:\\Users\\CC\\AppData\\Local\\WinBox\\crack-work\\import-f9f1f0cc5b3d4b8fa1e7daf8d765a91b\\target-001-0001.22000",
+        "source": "C:\\Users\\CC\\Downloads\\winbox抓包\\@Ruijie-s8AF9.cap",
+        "mode": "22000",
+        "ssid": "@Ruijie-s8AF9",
+        "bssid": "72:85:C4:88:8A:FB",
+        "status": "failed",
+        "note": "hashcat 异常退出（4294967295）。hashcat 未发现任何可用的 OpenCL/HIP/CUDA 计算平台，无法开始计算；此报错不是握手包或字典错误。CPU 模式也需要兼容的 CPU OpenCL 运行时（如 Intel CPU Runtime for OpenCL 或 PoCL，需核对当前 Windows 与处理器支持情况）；GPU 模式需要受支持的显卡及对应计算运行时。如果在 VMware 虚拟机中运行，VMware SVGA 3D 等虚拟显示适配器通常不提供 CUDA/HIP 计算能",
+        "result_file": "",
+        "selected": true
+      }
+    ],
+    "output_dir": "{USER_DOWNLOADS}\\winbox跑包\\winbox抓包",
     "auto_open_dir": true
   },
   "openwrt": {
-    "last_tab": "settings",
+    "last_tab": "capture",
     "host": "192.168.11.1",
     "port": 22,
     "user": "root",
@@ -16,12 +66,12 @@
     "auth_method": "password",
     "private_key_path": "",
     "trusted_host_fingerprints": {
-      "192.168.11.1:22": "SHA256:gEhAKAEAT/KSBzHxzDIYdfcESyndfck9MFaJIaUT1aQ"
+      "192.168.11.1:22": "SHA256:xVyrIbWNcMKkfU7G39u0Kjnz1YJKWKefadyPXtnJdsQ"
     },
     "remember_host_fingerprint": true,
     "mode": "filter",
     "band": "2.4G",
-    "scan_seconds": 24,
+    "scan_seconds": 60,
     "skip_scan_confirmation": true,
     "access_point_column_widths": [
       48,
@@ -34,7 +84,8 @@
       66
     ],
     "refresh_seconds": 10,
-    "idle_timeout_seconds": 180,
+    "idle_timeout_seconds": 90,
+    "pmkid_idle_timeout_seconds": 180,
     "handshake_rounds": 3,
     "handshake_rounds_infinite": true,
     "remote_work_root": "/tmp/winbox-capture",
@@ -42,6 +93,7 @@
     "auto_open_dir": true,
     "keep_raw_capture": true,
     "generate_22000": true,
+    "pmkid_active_beacon": true,
     "active_deauth": true,
     "online_dependency_install": true,
     "memory_warning_mb": 32,
@@ -56,10 +108,10 @@
     "verified_bssids": {
       "72:85:C4:88:8A:FB": {
         "ssid": "@Ruijie-s8AF9",
-        "first_seen": "2026-09-07T05:07:35+00:00",
-        "cap_path": "",
-        "hc22000_path": "C:\\Users\\CC\\Downloads\\winbox抓包\\@Ruijie-s8AF9.22000",
-        "hccapx_path": "C:\\Users\\CC\\Downloads\\winbox抓包\\@Ruijie-s8AF9.hccapx"
+        "first_seen": "2026-09-09T00:49:26+00:00",
+        "cap_path": "C:\\Users\\CC\\Downloads\\winbox抓包\\@Ruijie-s8AF9.cap",
+        "hc22000_path": "C:\\Users\\CC\\Downloads\\winbox抓包\\转换产物\\@Ruijie-s8AF9.22000",
+        "hccapx_path": "C:\\Users\\CC\\Downloads\\winbox抓包\\转换产物\\@Ruijie-s8AF9.hccapx"
       }
     },
     "wps_defaults": {

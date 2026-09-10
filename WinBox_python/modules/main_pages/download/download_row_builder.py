@@ -237,20 +237,8 @@ class DownloadRowBuilder:
                 version_label = OverflowMarqueeLabel(parent=page.table)
                 page.table.setCellWidget(row, column, version_label)
             version_label.setText(display_text)
-            # 新检测结果先恢复主题默认色，随后协调器可按结果改为绿色或黄色。
+            # 版本列使用表格默认字体和默认前景色，不再单独放大或高亮。
             version_label.setTextColor(None)
-
-    def set_version_text_color(self, row, column, color):
-        """同步设置版本单元格 item 和滚动标签颜色。
-
-        参数：row/column 定位当前版本或最新版本列；color 接收 QColor 或兼容颜色值。
-        返回值：无。副作用仅修改界面颜色，不启动检测、不写配置。
-        """
-
-        page = self._page
-        version_label = page.table.cellWidget(row, column)
-        if isinstance(version_label, OverflowMarqueeLabel):
-            version_label.setTextColor(color)
 
     def _category_font(self):
         """返回分类行字体，确保设置中的字号变化能传递到主下载页。"""

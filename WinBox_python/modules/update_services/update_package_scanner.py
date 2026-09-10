@@ -117,7 +117,13 @@ class UpdatePackageScanner:
             # 按架构 + 修改时间排序，架构匹配的优先排在前面
             sorted_packages = self._sort_packages_by_arch(packages, node.get("architectures", {}), system_arch)
             selected = sorted_packages[0]
-            position_ids = list(update_config.get("display_position_ids") or [update_config.get("display_position_id") or default_position])
+            # 只看用户在更新方案里显式勾选的位置；从未保存过位置的老配置才用默认位置，
+            # 保证“没勾选就不在该标签显示”，而不是回退到默认标签造成误显示。
+            raw_update = node.get("update", {}) if isinstance(node.get("update", {}), dict) else {}
+            explicit_ids = list(raw_update.get("display_position_ids") or [])
+            if not explicit_ids and str(raw_update.get("display_position_id") or "").strip():
+                explicit_ids = [str(raw_update.get("display_position_id")).strip()]
+            position_ids = explicit_ids or [default_position]
             records.append(UpdateScanRecord(
                 software_id=str(node.get("id", "")),
                 name=name,

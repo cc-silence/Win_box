@@ -1,7 +1,7 @@
 """OpenWrt 抓包设置页。"""
 
-from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from modules.main_pages.page_action_buttons import create_page_icon_button
 from modules.main_pages.packet_capture.ui_helpers import create_capture_card, create_form_row, create_path_row
@@ -21,6 +21,8 @@ class CaptureSettingsPage(QWidget):
     def __init__(self, service, settings, parent=None):
         super().__init__(parent)
         self.service = service
+        self._dictionary_job = None
+        self._disposed = False
         self.resource_picker = OpenWrtResourcePicker(self)
         self.setObjectName("openwrtCaptureSettingsPage")
         self.setFocusPolicy(Qt.StrongFocus)
@@ -62,6 +64,17 @@ class CaptureSettingsPage(QWidget):
         self.refresh_seconds.setObjectName("captureSpinBox")
         self.refresh_seconds.setRange(1, 60)
         self.refresh_seconds.setSuffix(" 秒")
+        self.pmkid_idle_seconds = QSpinBox(card)
+        self.pmkid_idle_seconds.setObjectName("captureSpinBox")
+        self.pmkid_idle_seconds.setRange(0, 3600)
+        self.pmkid_idle_seconds.setSuffix(" 秒")
+        self.pmkid_idle_seconds.setSpecialValueText("关闭")
+        self.pmkid_idle_seconds.setToolTip(
+            "仅 PMKID 任务使用。远端包文件大小连续这么久不变，说明空域没新包，"
+            "提前收工不等满时长（默认 180 秒）。\n"
+            "设为 0 关闭该功能，每次都跑满单目标超时。计时从第一次见到数据开始，"
+            "全程没数据则跑满全程不断言失败。"
+        )
         self.handshake_rounds = QSpinBox(card)
         self.handshake_rounds.setObjectName("captureSpinBox")
         self.handshake_rounds.setRange(1, 99)
@@ -85,7 +98,7 @@ class CaptureSettingsPage(QWidget):
             "关闭后：定向抓包在 22000 成功生成时删除原始 CAP、只留 22000；22000 没生成"
             "（开关关闭或生成失败）时仍保留原始包，不会把唯一证据删掉；连无法解析的"
             "包也不保留（有丢证据风险，默认开启保留）。\n"
-            "PMKID 的 22000 转换还没实现，暂时不受影响，原始包仍保留。"
+            "PMKID 原始包是全面证据，不受该开关影响，始终保留。"
         )
         self.generate_22000 = QCheckBox("生成 Hashcat 22000", card)
         self.generate_22000.setObjectName("captureCheckBox")
@@ -93,7 +106,7 @@ class CaptureSettingsPage(QWidget):
             "定向抓包抓到可跑包组合时，顺手生成 Hashcat 能直接跑的 22000 文件"
             "（M1+M2、M2+M3 或单 PMKID 组合）。\n"
             "隐藏 Wi-Fi 没有信号名、做不出 22000，会明说原因。\n"
-            "PMKID 的转换还没实现。建议保持开启。"
+            "PMKID 按扫描到的信号名逐个转换，同样受该开关控制。建议保持开启。"
         )
         self.auto_open = QCheckBox("任务完成后打开结果目录", card)
         self.auto_open.setObjectName("captureCheckBox")
@@ -120,6 +133,7 @@ class CaptureSettingsPage(QWidget):
         )
         layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择基础目录后会自动使用其下的 winbox抓包 文件夹；界面显示绝对路径，配置保存为便携路径。"))
         layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "同步远端 CSV/PCAPNG 的间隔，范围 1-60 秒。"))
+        layout.addLayout(create_form_row(card, "PMKID 无新数据超时", self.pmkid_idle_seconds, "PMKID 包文件大小连续不变这么久就提前结束，范围 0-3600 秒，0 为关闭，默认 180 秒。"))
         layout.addLayout(create_form_row(card, "定向抓包轮数", self.handshake_rounds, "多目标定向抓包的重复轮数，范围 1-99，默认 3 轮；勾选无限循环后忽略该数字。"))
         layout.addWidget(self.handshake_rounds_infinite)
         layout.addWidget(self.keep_raw)
@@ -147,6 +161,7 @@ class CaptureSettingsPage(QWidget):
             )
         )
         self.refresh_seconds.setValue(int(settings.get("refresh_seconds", 10)))
+        self.pmkid_idle_seconds.setValue(int(settings.get("pmkid_idle_timeout_seconds", 180)))
         self.handshake_rounds.setValue(int(settings.get("handshake_rounds", 3)))
         self.handshake_rounds_infinite.setChecked(bool(settings.get("handshake_rounds_infinite", False)))
         # 两种设置互斥：勾选无限循环时轮数输入框禁用，避免用户误以为数字仍生效。
@@ -160,6 +175,7 @@ class CaptureSettingsPage(QWidget):
         self.output_dir.editingFinished.connect(self._normalize_output_dir)
         self.output_dir_button.clicked.connect(lambda: self.resource_picker.choose_output_dir(self.output_dir))
         self.refresh_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
+        self.pmkid_idle_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
         self.handshake_rounds.lineEdit().editingFinished.connect(self.settingsChanged)
         self.handshake_rounds_infinite.toggled.connect(self._sync_rounds_enabled)
         for control in (self.keep_raw, self.generate_22000, self.auto_open, self.active_deauth, self.pmkid_beacon):
@@ -196,8 +212,13 @@ class CaptureSettingsPage(QWidget):
             "选择 Windows 本地密码字典文件。",
         )
         layout.addLayout(create_path_row(card, "字典路径", self.password_dictionary, self.password_dictionary_button, "每行一个候选密码；不会写入普通日志。"))
+        self.password_count_label = QLabel(card)
+        self.password_count_label.setObjectName("captureDescription")
+        layout.addWidget(self.password_count_label)
         root.addWidget(card)
         self.password_dictionary.setText(self._display_local_path(settings.get("password_dictionary", "")))
+        self._refresh_dictionary_count()
+        self.password_dictionary.textChanged.connect(lambda _text: self._refresh_dictionary_count())
         self.password_dictionary.editingFinished.connect(self.settingsChanged)
         self.password_dictionary_button.clicked.connect(
             lambda: self.resource_picker.choose_password_dictionary(self.password_dictionary)
@@ -214,6 +235,46 @@ class CaptureSettingsPage(QWidget):
         if not str(value or "").strip():
             return ""
         return str(self.resource_picker.settings_manager.resolve_path(value))
+
+    def _refresh_dictionary_count(self):
+        """刷新字典候选数说明，文件缺失或为空时如实提示。"""
+
+        from modules.capture_services.dictionary_preview import DictionaryPreview
+
+        if self._disposed:
+            return
+        if self._dictionary_job is not None:
+            self._dictionary_job.cancel.set()
+            return
+        job = DictionaryPreview(self.password_dictionary.text().strip())
+        self._dictionary_job = job
+        self.password_count_label.setText("正在统计字典候选数...")
+        job.completed.connect(self._dictionary_count_ready, Qt.QueuedConnection)
+        self.destroyed.connect(job.cancel.set)
+        try:
+            job.start()
+        except RuntimeError:
+            job.text = "无法启动字典统计线程，请稍后重试。"
+            self._dictionary_count_ready(job)
+
+    @Slot(object)
+    def _dictionary_count_ready(self, job):
+        """只显示当前路径对应结果，旧任务结束后处理最新输入。"""
+        from shiboken6 import isValid
+        if self._disposed or not isValid(self):
+            return
+        self.destroyed.disconnect(job.cancel.set)
+        self._dictionary_job = None
+        if job.path != self.password_dictionary.text().strip() or job.cancel.is_set():
+            self._refresh_dictionary_count()
+        else:
+            self.password_count_label.setText(job.text)
+
+    def cancel_preview(self):
+        """页面释放时取消统计，已发出的回调不再更新控件。"""
+        self._disposed = True
+        if self._dictionary_job is not None:
+            self._dictionary_job.cancel.set()
 
     def _normalize_output_dir(self):
         """规范化手工输入并回显最终绝对目录，然后请求保存配置。"""
@@ -237,6 +298,7 @@ class CaptureSettingsPage(QWidget):
             "auto_open_dir": self.auto_open.isChecked(),
             "active_deauth": self.active_deauth.isChecked(),
             "pmkid_active_beacon": self.pmkid_beacon.isChecked(),
+            "pmkid_idle_timeout_seconds": self.pmkid_idle_seconds.value(),
             "password_dictionary": self.password_dictionary.text().strip(),
         }
         return result
@@ -244,15 +306,8 @@ class CaptureSettingsPage(QWidget):
     def apply_snapshot(self, snapshot):
         """只刷新名单按钮；连接与设备显示已搬到登录页。"""
 
-        scroll_bar = self.scroll_area.verticalScrollBar()
-        scroll_position = scroll_bar.value()
         # 名单条数变化（记/清）时同步按钮文字与可用状态。
         self._refresh_history_button()
-        # 下一轮事件循环恢复用户原滚动位置。
-        QTimer.singleShot(
-            0,
-            lambda value=scroll_position, bar=scroll_bar: bar.setValue(value),
-        )
 
     def _apply_snapshot(self, snapshot):
         """服务信号适配槽，保持 Qt 回调名称清晰。"""

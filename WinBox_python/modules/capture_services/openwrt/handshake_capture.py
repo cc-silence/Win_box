@@ -10,6 +10,7 @@ from modules.capture_services.openwrt.command_builder import (
     normalize_channel,
     quote_argument,
 )
+from modules.capture_services.openwrt.device_probe import monitor_lost_note
 from modules.capture_services.openwrt.result_converter import analyze_handshake_cap
 from modules.capture_services.openwrt.wifi_scanner import OpenWrtWifiScanner
 from modules.capture_services.openwrt.wireless_diagnostics import (
@@ -79,15 +80,17 @@ class OpenWrtHandshakeCapture:
         progress_callback=None,
         active_deauth=False,
         file_tag="",
+        heal_link=None,
     ):
         """采集单个目标的原始 CAP，默认被动等待。
 
         参数：target 是已扫描的 AccessPointInfo；seconds 是有限总时长；
         active_deauth 为真时，每隔固定间隔对目标已发现客户端逐个发送少量去认证帧
         （迫使重连以产生握手），必须由页面层提前确认授权（设置开关默认关闭，
-        启动确认按开关如实分支）。返回
+        启动确认按开关如实分支）；heal_link 透传给信道调谐校验（M 接口被关闭时
+        原地修复一次）。返回
         HandshakeCaptureResult。副作用：启动并停止本任务 A 工具进程、同步原始 CAP；
-        去认证使用逐条短命令（结束即退出，无常驻进程可清理），取消时不再发起新一轮；
+        去认证使用逐条短命令（结束即退，无常驻进程可清理），取消时不再发起新一轮；
         不修改 UCI，调用方负责 M 接口和工作目录的最终清理。
         """
 
@@ -116,7 +119,9 @@ class OpenWrtHandshakeCapture:
         )
         body_failed = True
         try:
-            self._verify_tuned_channel(handle, monitor_interface, channel, cancel_event)
+            self._verify_tuned_channel(
+                handle, monitor_interface, channel, cancel_event, heal_link
+            )
             started = time.monotonic()
             deadline = started + duration
             last_second = -1
@@ -139,6 +144,7 @@ class OpenWrtHandshakeCapture:
                     raise RuntimeError(
                         "定向抓包进程在完成前意外退出，请检查目标信道、无线驱动和工具版本。"
                         + (f"远端日志末尾：{detail}" if detail else "")
+                        + self._monitor_lost_note(monitor_interface, cancel_event)
                         + ("；无线诊断已一并保留。" if diag_name else "")
                     )
                 now = time.monotonic()
@@ -194,17 +200,32 @@ class OpenWrtHandshakeCapture:
             deauth_rounds,
         )
 
-    def _verify_tuned_channel(self, handle, monitor_interface, channel, cancel_event):
+    def _monitor_lost_note(self, monitor_interface, cancel_event):
+        """抓包进程意外退出时复核 M 接口状态，丢失或被关闭则返回定因后缀。
+
+        只读、不修改状态；复核本身失败返回空串，绝不污染原始错误。
+        """
+
+        return monitor_lost_note(
+            self.command_runner, monitor_interface, cancel_event
+        )
+
+    def _verify_tuned_channel(
+        self, handle, monitor_interface, channel, cancel_event, heal_link=None
+    ):
         """确认抓包网卡已切到目标信道，最多等待约 15 秒。
 
-        参数：handle 是本任务 A 工具句柄；channel 是目标信道。读不到信道时放行（避免
-        在输出格式特殊的驱动上误杀）；明确读到不一致的信道时抛错，调用方 finally 会
-        停止抓包进程。副作用：执行只读的 `iw dev info`。
+        参数：handle 是本任务 A 工具句柄；channel 是目标信道；heal_link 是可选的
+        无参数可调用对象，接口读不到时调用一次尝试链路修复（返回 (是否修好, 说明)
+        ，修好则继续等调谐，修不好仍按旧逻辑放行）。读不到信道时放行（避免在输出
+        格式特殊的驱动上误杀）；明确读到不一致的信道时抛错，调用方 finally 会停止
+        抓包进程。副作用：执行只读的 `iw dev info`，修复分支会重新启用被关闭的接口。
         """
 
         deadline = time.monotonic() + 15
         readable = False
         last_seen = 0
+        heal_tried = False
         while time.monotonic() < deadline:
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("定向握手抓包已取消。")
@@ -223,6 +244,16 @@ class OpenWrtHandshakeCapture:
                     last_seen = int(match.group(1))
                     if last_seen == channel:
                         return
+            elif heal_link is not None and not heal_tried:
+                # 接口读不到：先给一次链路修复机会（被关闭可原地修好，不影响
+                # running 进程）；修不好或本就读不出详情的驱动仍按旧逻辑放行。
+                heal_tried = True
+                try:
+                    healed, _note = heal_link()
+                except Exception:
+                    healed = False
+                if healed:
+                    continue
             time.sleep(1)
         if readable:
             raise RuntimeError(

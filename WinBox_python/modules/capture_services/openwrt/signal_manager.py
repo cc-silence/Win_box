@@ -98,13 +98,14 @@ class RouterSignalManager:
         except (ValueError, TypeError, KeyError, AttributeError):
             raise SignalError("internal", "路由器依赖探针响应异常；请检查连接后刷新。") from None
 
-    def install_dependencies(self, cancel_event):
+    def install_dependencies(self, cancel_event, message=None):
         """确认后在线安装白名单信号依赖，装完复测；缺项仍在则诚实报错。
 
         包名写死 4 个，不拼用户输入。先预检 opkg/root/空间，分“更新源”“装包”
         两步执行，每步失败都给出具体原因，不共用一句糊话。
         联网类失败转 offline_retry，由上层决定是否走离线安装。
         """
+        tell = message or (lambda _text, _level: None)
         before = self.probe_dependencies(cancel_event)
         if all(before[key] for key in ("lua", "uci", "ubus", "jsonc")):
             return before
@@ -124,9 +125,11 @@ class RouterSignalManager:
                 "路由器剩余空间不足 1MB，无法安装；请清理空间后重试。",
             )
         try:
+            tell("正在更新软件源…", "info")
             self._execute_stage(
                 "router_signal_update", signal_update_command(), 180, cancel_event, "更新软件源",
             )
+            tell("正在安装信号依赖…", "info")
             self._execute_stage(
                 "router_signal_install", signal_install_command(), 240, cancel_event, "安装信号依赖",
             )
@@ -143,20 +146,22 @@ class RouterSignalManager:
             )
         return after
 
-    def install_auto(self, device, cache_dir, cancel_event, uploader=None):
+    def install_auto(self, device, cache_dir, cancel_event, message=None, uploader=None):
         """先在线装；路由器没网则自动转离线（本机下载→传包→本地装）。
 
         device 取探测到的设备档案（版本/架构/包管理）；cache_dir 为空用默认缓存。
-        uploader 只用于单测注入，生产走 SSH 文件传输。
+        message 为播报回调；uploader 只用于单测注入，生产走 SSH 文件传输。
         """
         try:
-            return self.install_dependencies(cancel_event)
+            return self.install_dependencies(cancel_event, message)
         except SignalError as exc:
             if exc.code != "offline_retry":
                 raise
-        return self.install_offline(device, cache_dir, cancel_event, uploader)
+        tell = message or (lambda _text, _level: None)
+        tell("路由器无法联网，改用本机下载安装（需要这台电脑联网）。", "warning")
+        return self.install_offline(device, cache_dir, cancel_event, message, uploader)
 
-    def install_offline(self, device, cache_dir, cancel_event, uploader=None):
+    def install_offline(self, device, cache_dir, cancel_event, message=None, uploader=None):
         """离线安装：本机按档案下载闭包→SFTP 传包→路由器本地安装→复测。
 
         device 需 version/package_architecture/package_manager 三字段；
@@ -178,6 +183,7 @@ class RouterSignalManager:
             paths = download_profile_packages(
                 profile, parse_installed(installed_text),
                 cache_dir or default_cache_dir(), cancel_event=cancel_event,
+                message=message,
             )
         except ValueError as exc:
             raise SignalError("environment", str(exc)) from None
@@ -186,15 +192,19 @@ class RouterSignalManager:
         if not paths:
             return self.probe_dependencies(cancel_event)
         push = uploader or self._sftp_upload
+        tell = message or (lambda _text, _level: None)
         self._execute_stage(
             "router_signal_mkdir", "mkdir -p " + REMOTE_PACKAGE_DIR,
             30, cancel_event, "准备传包目录",
         )
         try:
-            for path in paths:
+            total = len(paths)
+            for position, path in enumerate(paths, start=1):
                 if cancel_event is not None and cancel_event.is_set():
                     raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
+                tell(f"正在传输 {path.name}（第 {position}/{total} 个）…", "info")
                 push(str(path), REMOTE_PACKAGE_DIR + "/" + path.name)
+            tell(f"正在安装 {total} 个离线包…", "info")
             self._execute_stage(
                 "router_signal_offline_install",
                 signal_offline_install_command([path.name for path in paths]),
@@ -217,7 +227,11 @@ class RouterSignalManager:
         return after
 
     def _sftp_upload(self, local_path, remote_path):
-        """经执行器 SSH 客户端上传单个文件；无客户端时诚实报错。"""
+        """经执行器 SSH 客户端上传单个文件；无客户端时诚实报错。
+
+        成功不关闭共享句柄（复用长连接）；失败先丢弃缓存句柄再报错，
+        否则后一个文件必死——此前 finally 里直接 close 共享句柄就是这个 bug。
+        """
         ssh_client = getattr(self.runner, "ssh_client", None)
         if ssh_client is None:
             raise SignalError("transport", "远程连接不可用，无法传输安装包。")
@@ -228,12 +242,11 @@ class RouterSignalManager:
         try:
             sftp.put(local_path, remote_path)
         except Exception:
-            raise SignalError("transport", "安装包传输中断；请检查连接后重试。") from None
-        finally:
             try:
-                sftp.close()
+                ssh_client.drop_sftp()
             except Exception:
                 pass
+            raise SignalError("transport", "安装包传输中断；请检查连接后重试。") from None
 
     @staticmethod
     def _stage_reason(stderr):
@@ -262,7 +275,7 @@ class RouterSignalManager:
                 command_name, command, timeout=timeout, cancel_event=cancel_event,
             )
         except Exception:
-            raise SignalError("transport", "路由器远程连接异常；请重新登录后刷新核对。") from None
+            raise SignalError("disconnected", "路由器远程连接异常；请重新登录后刷新核对。") from None
         if result.cancelled:
             raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
         if result.timed_out:
@@ -404,7 +417,7 @@ class RouterSignalManager:
                 command_name, command, timeout=timeout, cancel_event=cancel_event,
             )
         except Exception:
-            raise SignalError("transport", "路由器远程连接异常；请重新登录后刷新核对。") from None
+            raise SignalError("disconnected", "路由器远程连接异常；请重新登录后刷新核对。") from None
         if result.cancelled or result.timed_out or result.exit_code != 0:
             raise SignalError(
                 "transport",

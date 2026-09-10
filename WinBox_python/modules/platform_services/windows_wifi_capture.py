@@ -105,6 +105,56 @@ def _run_netsh(*args, cancel_event=None):
     return _decode_command_output(output)
 
 
+def _channel_to_band(channel):
+    """把 netsh 信道号换算成频段；6G 信道号与 2.4G 重叠，本函数不管 6G。
+
+    参数 channel 是信道文本。返回 2.4G/5G，无法判断返回空串。
+    """
+
+    try:
+        number = int(str(channel or "").strip().split()[0])
+    except (TypeError, ValueError, IndexError):
+        return ""
+    if 1 <= number <= 14:
+        return "2.4G"
+    if number >= 32:
+        return "5G"
+    return ""
+
+
+def get_connected_wifi_band():
+    """返回本机当前 Wi-Fi 连接的 (频段, 信号名, 信道)，只读不改系统。
+
+    有线连接、Wi-Fi 未连接或读取失败时返回 ("", "", "")，调用方直接放行。
+    中英文 netsh 输出都认（State/状态、SSID、Channel/信道）；多网卡只看已连接的。
+    """
+
+    try:
+        report = _run_netsh("wlan", "show", "interfaces")
+    except Exception:
+        return "", "", ""
+    for block in str(report or "").replace("\r\n", "\n").split("\n\n"):
+        connected = False
+        channel = ""
+        ssid = ""
+        for raw_line in block.splitlines():
+            line = raw_line.strip()
+            if ":" not in line:
+                continue
+            key, _, value = line.partition(":")
+            key = key.strip().casefold()
+            value = value.strip()
+            if key in ("state", "状态"):
+                connected = value.casefold() in ("connected", "已连接")
+            elif key == "ssid":
+                ssid = value
+            elif key in ("channel", "信道"):
+                channel = value
+        if connected:
+            return _channel_to_band(channel), ssid, channel
+    return "", "", ""
+
+
 def _find_wireshark_tool(filename):
     """从标准安装目录和 PATH 查找 Wireshark 命令行工具，不修改环境变量。"""
 

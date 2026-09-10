@@ -14,8 +14,6 @@
 - 不要在协调器内创建 Qt 控件或弹窗 —— 它运行在主线程，但不应绕过页面直接操控 UI。
 """
 
-from PySide6.QtGui import QColor
-
 from modules.network_policy import allowed_channels, blocked_proxy_message
 from modules.main_pages.download.download_page_utils import (
     current_download_mode,
@@ -453,10 +451,6 @@ class DownloadCheckCoordinator:
                     )
 
             if needs_manual_decision:
-                if row is not None:
-                    item = page.table.item(row, 2)
-                    if item:
-                        page._row_builder.set_version_text_color(row, 2, QColor("#f0b429"))
                 page._set_status(row_data, STATUS_MANUAL_DECISION)
                 page._append_info(
                     f"{name}：无法可靠判断是否需要更新。当前版本：{current_version}，"
@@ -464,11 +458,6 @@ class DownloadCheckCoordinator:
                     level="warning",
                 )
             elif has_update:
-                # 有更新时，最新版本号显示绿色，提示用户可下载
-                if row is not None:
-                    item = page.table.item(row, 2)
-                    if item:
-                        page._row_builder.set_version_text_color(row, 2, QColor("#4caf50"))
                 page._set_status(row_data, STATUS_READY_DOWNLOAD)
                 page._append_info(f"{name}：" + f'有新版本 {latest_version}（当前：{current_version}）', level="success")
             else:

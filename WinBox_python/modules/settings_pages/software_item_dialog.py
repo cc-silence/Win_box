@@ -167,7 +167,9 @@ class SoftwareItemDialog(FramelessDialog):
         self.update_position_list.setSelectionMode(QListWidget.NoSelection)
         self.update_position_list.setFixedHeight(82)
         # 显示位置由“更新设置”统一管理，下载项编辑只读取并保存 id。
-        for item in self.update_settings_manager.enabled_positions():
+        # 更新方案清单展示全部已启用位置（含主机模式专用），方便多选；
+        # 更新页标签仍按主机/普通模式归属显示。
+        for item in self.update_settings_manager.all_enabled_positions():
             list_item = QListWidgetItem(item.get("name", item.get("id", "显示位置")))
             list_item.setFlags(list_item.flags() | Qt.ItemIsUserCheckable)
             list_item.setCheckState(Qt.Unchecked)

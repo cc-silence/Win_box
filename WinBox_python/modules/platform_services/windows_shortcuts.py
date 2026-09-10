@@ -68,3 +68,20 @@ def open_folder_in_explorer(directory):
     path = Path(directory)
     path.mkdir(parents=True, exist_ok=True)
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+def select_file_in_explorer(filename):
+    """校验现有文件后以 Explorer 原生参数定位；不创建或回退到其他目录。"""
+
+    from PySide6.QtCore import QProcess
+
+    path = Path(filename).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"文件不存在：{path}，请重新选择文件。")
+    process = QProcess()
+    process.setProgram("explorer.exe")
+    # Explorer 的逗号是命令语法，必须与带引号的路径连续传入。
+    process.setNativeArguments(f'/select,"{path}"')
+    started, _pid = process.startDetached()
+    if not started:
+        raise OSError(f"无法打开文件所在位置：{path}，请检查资源管理器。")

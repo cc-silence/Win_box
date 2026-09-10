@@ -100,6 +100,7 @@ class RouterSignalPage(QWidget):
         self.stop_button.clicked.connect(self._on_stop)
         self.install_button.clicked.connect(self._on_install)
         service.snapshotChanged.connect(self.apply_snapshot)
+        service.reconnectRequired.connect(self._on_reconnect_required)
         if info_panel is not None:
             service.messageGenerated.connect(info_panel.append_info)
             for text, level in service.messages:
@@ -107,8 +108,14 @@ class RouterSignalPage(QWidget):
         self.apply_snapshot(service.snapshot)
 
     def _on_refresh(self):
-        """主线程申请只读刷新；未登录先弹窗指引去登录，不断按钮。"""
+        """主线程申请只读刷新；未登录先弹窗指引去登录，不断按钮。
 
+        自动安装依赖期间此按钮文字已是“取消安装”，点击改为请求取消安装。
+        """
+
+        if bool(getattr(self.service.snapshot, "installing", False)):
+            self._request_cancel("依赖安装")
+            return
         if not self.service.snapshot.connected:
             if MessageDialog(
                 "请先登录路由器",
@@ -125,12 +132,17 @@ class RouterSignalPage(QWidget):
                     "warning",
                 )
 
-    def _on_stop(self):
-        """请求停止当前核实；结果由服务快照回放，不在这里断言成功。"""
+    def _request_cancel(self, what):
+        """请求取消后台任务；按钮状态由服务快照回放，不在这里断言成功。"""
 
         if not self.service.cancel():
             if self.info_panel is not None:
-                self.info_panel.append_info("当前没有正在进行的信号读取或核实。", "info")
+                self.info_panel.append_info(f"当前没有正在进行的{what}。", "info")
+
+    def _on_stop(self):
+        """请求停止当前核实；结果由服务快照回放，不在这里断言成功。"""
+
+        self._request_cancel("信号读取或核实")
 
     def _on_install(self):
         """主线程确认后安装信号依赖；装完服务自动重读，不在这里断言成功。"""
@@ -207,8 +219,19 @@ class RouterSignalPage(QWidget):
         self.status_label.setText(snapshot.detail)
         # 刷新按钮只看忙闲：未登录不断按钮，点后弹窗指引去登录。
         # stale 只锁单行启停：刷新是解除 stale 的唯一入口，连接空闲时必须可用。
+        # 依赖自动安装期间把“刷新信号列表”变成“取消安装”，点一次只取消本安装。
+        installing = bool(getattr(snapshot, "installing", False))
         idle = bool(snapshot.connected and not snapshot.busy)
-        self.refresh_button.setEnabled(bool(not snapshot.busy))
+        refresh_text = "取消安装" if installing else "刷新信号列表"
+        if self.refresh_button.text() != refresh_text:
+            self.refresh_button.setText(refresh_text)
+            self.refresh_button.setToolTip(
+                "请求停止本次信号依赖自动安装；当前步骤完成后停止，回到可刷新状态。"
+                if installing
+                else "重新读取路由器已配置的全部信号（含禁用项）。"
+            )
+        self.refresh_button.setEnabled(True if installing else bool(not snapshot.busy))
+        self.stop_button.setVisible(not installing)
         self.stop_button.setEnabled(bool(snapshot.busy and self.service.active))
         # 安装入口只在缺依赖且能立即开工时出现，其他时间隐藏不占注意力。
         # 出现即置绿（QSS 用 needsDependencyInstall 区分），给用户明确指引。
@@ -366,10 +389,23 @@ class RouterSignalPage(QWidget):
         """互斥核心：配置已启用显示“禁用”，已禁用显示“启用”。"""
         return "启用" if row.disabled else "禁用"
 
+    def _on_reconnect_required(self, summary):
+        """远程连接断开时弹窗指引重登；确定跳登录页，取消只留信息。"""
+
+        if ConfirmDialog(
+            "远程连接已断开",
+            f"{summary}\n\n是否前往“路由器登录”页重新登录？",
+            self,
+            yes_text="去登录",
+            no_text="取消",
+        ).exec() == ConfirmDialog.Accepted:
+            self.loginRequested.emit()
+
     def dispose(self):
         """仅断开页面订阅，不停止常驻任务。"""
         try:
             self.service.snapshotChanged.disconnect(self.apply_snapshot)
+            self.service.reconnectRequired.disconnect(self._on_reconnect_required)
             if self.info_panel is not None:
                 self.service.messageGenerated.disconnect(self.info_panel.append_info)
         except (RuntimeError, TypeError):

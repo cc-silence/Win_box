@@ -14,6 +14,7 @@ from modules.capture_services.models import CaptureSessionState, WindowsCaptureC
 from modules.capture_services.task_controller import CaptureTaskController
 from modules.capture_services.task_worker import CaptureTaskWorker
 from modules.capture_services.dependency_service import OpenWrtDependencyService
+from modules.capture_services.privacy_mask import mask_target, mask_text
 from modules.capture_services.router_signal_service import RouterSignalService
 from modules.capture_services.openwrt.models import (
     AccessPointCaptureState,
@@ -42,6 +43,7 @@ class CaptureService(QObject):
     stateChanged = Signal(str)
     messageGenerated = Signal(str, str)
     settingsMessageGenerated = Signal(str, str)
+    windowsMessageGenerated = Signal(str, str)
     activityChanged = Signal()
     openwrtSnapshotChanged = Signal(object)
     openwrtFingerprintRequired = Signal(object)
@@ -54,6 +56,7 @@ class CaptureService(QObject):
         self.openwrt_backend = OpenWrtCaptureBackend()
         self.task_controller = CaptureTaskController(self)
         self.task_controller.stateChanged.connect(self._on_task_state_changed)
+        self.task_controller.pauseChanged.connect(self._on_task_pause_changed)
         self.windows_capabilities = WindowsCaptureCapabilities.unchecked()
         self.state = CaptureSessionState.IDLE
         self._probe_lock = Lock()
@@ -70,12 +73,17 @@ class CaptureService(QObject):
         # _pmkid_keep_raw 是 PMKID 是否保留原始（H 由后端按设置直接处理）。
         self._openwrt_auto_open = (True, "")
         self._pmkid_keep_raw = True
-        # 已抓出可用包的 BSSID 名单（内存）：{大写BSSID: {ssid, first_seen,
-        # cap_path, hc22000_path}}。页面构造/重建时从配置载入，记/清后发
+# 已抓出可用包的 BSSID 名单（内存）：{大写BSSID: {ssid, first_seen,
+        # cap_path, hc22000_path}}；页面构造/重建时从配置载入，记/清后发
         # verifiedHistoryChanged 由页面转存落盘；重扫回显和状态列都读这一份。
         self._verified_history = {}
+        # 隐私掩码开关：任务启动时从配置快照，当次任务播报沿用，切换下次任务生效。
+        self._mask_bssid = False
+        self._mask_ssid = False
         # 信号管理独立持有业务状态，只共享连接和后台任务生命周期。
         self.router_signals = RouterSignalService(self)
+        # 抓包 worker 在接管/恢复无线后顺手推一次信号清单；回调内部自保失败静默。
+        self.openwrt_backend.signal_refresh_callback = self.router_signals.refresh_from_worker
         # 抓包依赖安装同样独立编排，只借任务槽与 worker，不进本文件。
         self.dependency_service = OpenWrtDependencyService(self)
 
@@ -223,6 +231,34 @@ class CaptureService(QObject):
         self.verifiedHistoryChanged.emit({})
         return removed
 
+    def clear_verified_result(self, bssid):
+        """清除单个目标的已抓状态，打回待处理，返回是否清掉，主线程调用。
+
+        包括只有本次会话结果、没有历史记录的目标。只重置目标状态和历史记忆，
+        保留产物快照及文件；快照和名单变更发信号，由页面保存配置并刷新表格。
+        """
+
+        key = str(bssid or "").strip().upper()
+        snapshot = self.openwrt_backend.snapshot
+        if not key or not any(
+            point.bssid.upper() == key
+            and point.capture_state == AccessPointCaptureState.CAPTURED
+            for point in snapshot.access_points
+        ):
+            return False
+        self._verified_history.pop(key, None)
+        access_points = tuple(
+            replace(point, capture_state=AccessPointCaptureState.PENDING)
+            if point.bssid.upper() == key
+            and point.capture_state == AccessPointCaptureState.CAPTURED
+            else point
+            for point in snapshot.access_points
+        )
+        self.openwrt_backend.snapshot = replace(snapshot, access_points=access_points)
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self.verifiedHistoryChanged.emit(self.verified_history_snapshot())
+        return True
+
     def probe_windows_capabilities_async(self):
         """在后台执行 Windows 抓包能力探测。
 
@@ -243,10 +279,12 @@ class CaptureService(QObject):
                     self.capabilitiesChanged.emit(result)
                     level = "success" if result.ready else "warning"
                     text = "Windows 本机抓包环境可用。" if result.ready else "Windows 本机抓包环境未满足全部条件。"
-                    self.messageGenerated.emit(text, level)
+                    self.windowsMessageGenerated.emit(text, level)
             except Exception as exc:
                 if not self._shutting_down:
-                    self.messageGenerated.emit(f"检测 Windows 抓包环境失败：{exc}", "error")
+                    self.windowsMessageGenerated.emit(
+                        f"检测 Windows 抓包环境失败：{exc}", "error"
+                    )
             finally:
                 self._probe_lock.release()
                 self._probe_thread = None
@@ -280,6 +318,24 @@ class CaptureService(QObject):
         snapshot = self.openwrt_backend.set_selected_bssids(bssids)
         self.openwrtSnapshotChanged.emit(snapshot)
 
+    def set_privacy_mask(self, mask_bssid=False, mask_ssid=False):
+        """更新播报掩码开关；页面切换后调用，当次已在跑的任务沿用旧值。"""
+
+        self._mask_bssid = bool(mask_bssid)
+        self._mask_ssid = bool(mask_ssid)
+
+    def _stash_privacy_mask(self, settings):
+        """任务启动时从配置快照隐私开关；播报只读这份快照。"""
+
+        source = settings if isinstance(settings, dict) else {}
+        self._mask_bssid = bool(source.get("mask_bssid_column", False))
+        self._mask_ssid = bool(source.get("mask_ssid_column", False))
+
+    def _masked_target(self, ssid, bssid):
+        """组合显示名掩码；与表格同一口径。"""
+
+        return mask_target(ssid, bssid, self._mask_ssid, self._mask_bssid)
+
     def _on_task_state_changed(self, state, task_type, session_id):
         """把通用任务控制器状态同步到服务和 OpenWrt 页面快照。"""
 
@@ -292,14 +348,35 @@ class CaptureService(QObject):
             )
         except ValueError:
             normalized_type = CaptureTaskType.NONE
+        progress = self.openwrt_backend.snapshot.progress
+        if state == "stopping" and normalized_type == CaptureTaskType.PASSWORD_VERIFY:
+            progress = CaptureProgress(
+                "正在停止猜密码", 0, 0, "正在恢复路由器配置，请等待清理完成。", True,
+            )
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
             task_type=normalized_type,
             task_state=state,
+            pause_state=(self.task_controller.pause_control.state
+                         if self.task_controller.pause_control is not None else ""),
             session_id=session_id,
-            progress=CaptureProgress() if state in {"idle", "failed"} else self.openwrt_backend.snapshot.progress,
+            progress=CaptureProgress() if state in {"idle", "failed"} else progress,
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+
+    def _on_task_pause_changed(self, session_id):
+        """主线程回放当前暂停状态，忽略旧会话排队通知，不携带候选内容。"""
+        snapshot = self.openwrt_backend.snapshot
+        control = self.task_controller.pause_control
+        if (snapshot.session_id != session_id or control is None
+                or snapshot.task_type != CaptureTaskType.PASSWORD_VERIFY):
+            return
+        self.openwrt_backend.snapshot = replace(snapshot, pause_state=control.state)
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+
+    def set_openwrt_password_paused(self, paused):
+        """请求在线验证暂停或继续，由 worker 在候选边界响应。"""
+        return self.task_controller.set_paused(paused)
 
     def connect_openwrt_async(self, settings, expected_fingerprint=""):
         """在服务持有的 QThread 中连接 OpenWrt 并执行只读探测。
@@ -389,6 +466,7 @@ class CaptureService(QObject):
         if cancel_event is None:
             return False
         options = dict(settings)
+        self._stash_privacy_mask(settings)
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
             progress=CaptureProgress("正在扫描 Wi-Fi", 0, 0, "正在创建临时 monitor 接口。", True),
@@ -445,6 +523,7 @@ class CaptureService(QObject):
         if cancel_event is None:
             return False
         options = dict(settings)
+        self._stash_privacy_mask(settings)
         self._stash_result_prefs(options)
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
@@ -464,7 +543,7 @@ class CaptureService(QObject):
             scope_text = "全局模式"
         else:
             known = {
-                point.bssid.upper(): (point.ssid or point.bssid)
+                point.bssid.upper(): self._masked_target(point.ssid, point.bssid)
                 for point in self.openwrt_backend.snapshot.access_points
             }
             picked = [known.get(str(bssid).upper(), bssid) for bssid in targets[:3]]
@@ -524,6 +603,7 @@ class CaptureService(QObject):
         if cancel_event is None:
             return False
         options = dict(settings)
+        self._stash_privacy_mask(settings)
         self._stash_result_prefs(options)
         deauth_on = bool(options.get("active_deauth", False))
         self._handshake_active_deauth = deauth_on
@@ -545,7 +625,7 @@ class CaptureService(QObject):
             last_error="",
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-        target_name = target.ssid or target.bssid
+        target_name = self._masked_target(target.ssid, target.bssid)
         idle = options.get("idle_timeout_seconds", 180) or 180
         self.messageGenerated.emit(
             f"开始对 {target_name}（{target.band} 信道 {target.channel}）定向采集："
@@ -600,8 +680,9 @@ class CaptureService(QObject):
         if cancel_event is None:
             return False
         options = dict(settings)
+        self._stash_privacy_mask(settings)
         self._stash_result_prefs(options)
-        names = [point.ssid or point.bssid for point in targets[:3]]
+        names = [self._masked_target(point.ssid, point.bssid) for point in targets[:3]]
         scope_text = "、".join(names)
         if len(targets) > 3:
             scope_text += f"等 {len(targets)} 个目标"
@@ -661,7 +742,7 @@ class CaptureService(QObject):
         lines = []
         good = 0
         for entry in batch.results:
-            name = entry.target.ssid or entry.target.bssid
+            name = self._masked_target(entry.target.ssid, entry.target.bssid)
             if entry.result is not None and entry.result.verdict in _CONVERTIBLE_VERDICTS:
                 good += 1
                 access_points = self._set_capture_state(
@@ -854,8 +935,9 @@ class CaptureService(QObject):
         if cancel_event is None:
             return False
         options = dict(settings)
+        self._stash_privacy_mask(settings)
         self._stash_result_prefs(options)
-        names = [point.ssid or point.bssid for point in targets[:3]]
+        names = [self._masked_target(point.ssid, point.bssid) for point in targets[:3]]
         scope_text = "、".join(names)
         if len(targets) > 3:
             scope_text += f"等 {len(targets)} 个目标"
@@ -877,13 +959,14 @@ class CaptureService(QObject):
         )
         self._start_openwrt_worker(
             session_id,
-            lambda event, progress, message: self.openwrt_backend.verify_passwords(
+            lambda event, progress, message, control=self.task_controller.pause_control: self.openwrt_backend.verify_passwords(
                 session_id,
                 options,
                 targets,
                 event,
                 progress,
                 message,
+                pause_control=control,
             ),
             cancel_event,
             self._on_openwrt_password_succeeded,
@@ -897,6 +980,12 @@ class CaptureService(QObject):
         """汇总验证结局：成功只报结果文件路径，密码永不进消息。"""
 
         results, restore_errors = packed
+        if self.openwrt_backend.snapshot.task_state == CaptureSessionState.STOPPING.value:
+            summary = "在线密码验证已取消。"
+            if restore_errors:
+                summary += f"配置恢复异常：{restore_errors}"
+            self._on_openwrt_password_failed(summary, "")
+            return
         artifacts = self.openwrt_backend.snapshot.artifacts
         good = 0
         for entry in results:
@@ -919,7 +1008,11 @@ class CaptureService(QObject):
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
         total = len(results)
-        head = f"在线密码验证结束：{good}/{total} 个已找到密码。"
+        skipped = sum(not entry.found and entry.tried == 0 for entry in results)
+        head = (
+            f"在线密码验证结束：共 {total} 个目标，找到 {good} 个，"
+            f"未找到 {total - good - skipped} 个，跳过 {skipped} 个。"
+        )
         if restore_errors:
             head += f"配置恢复异常：{restore_errors}"
         self.messageGenerated.emit(head, "success" if good else "warning")
@@ -950,7 +1043,8 @@ class CaptureService(QObject):
         """发布逐密码进度：标题带第几个目标与第几个候选。"""
 
         snapshot = self.openwrt_backend.snapshot
-        if snapshot.task_type != CaptureTaskType.PASSWORD_VERIFY:
+        if (snapshot.task_type != CaptureTaskType.PASSWORD_VERIFY
+                or snapshot.task_state == CaptureSessionState.STOPPING.value):
             return
         if snapshot.task_state == CaptureSessionState.STARTING.value:
             self.task_controller.set_state(CaptureSessionState.CAPTURING)
@@ -958,6 +1052,8 @@ class CaptureService(QObject):
         total_targets = max(1, int(update.target_total or 1))
         index = min(max(0, int(update.target_index or 0)), total_targets - 1)
         label = str(update.target_label or "")
+        if label and (self._mask_ssid or self._mask_bssid):
+            label = mask_text(label, True)
         title = f"正在验证第{index + 1}/{total_targets}个"
         if label:
             title += f"：{label}"
@@ -977,6 +1073,187 @@ class CaptureService(QObject):
 
     def _on_openwrt_password_message(self, text, level):
         """把逐目标验证播报转发到常规页信息窗，属于任务过程消息。"""
+
+        text = str(text)
+        # worker 使用启动配置；入窗前再应用当前开关，避免排队消息泄露标识。
+        values = set()
+        for point in self.openwrt_backend.snapshot.access_points:
+            if self._mask_ssid and point.ssid:
+                values.add(point.ssid)
+            if self._mask_bssid and point.bssid:
+                values.add(point.bssid)
+        for value in sorted(values, key=len, reverse=True):
+            text = text.replace(value, mask_text(value, True))
+        self.messageGenerated.emit(text, str(level))
+
+    def capture_openwrt_wps_async(self, settings, selected_bssids=(), mode="second"):
+        """在后台对已选目标逐个跑 Pin，调用前页面必须已确认。
+
+        参数 mode 是 second/normal/offline/combo。返回 True 表示任务已启动。
+        PIN 与密码只进结果文件，永不进快照或消息。
+        """
+
+        if mode not in ("normal", "second", "offline", "combo"):
+            return False
+        if self._shutting_down or self.task_controller.busy:
+            return False
+        if self.openwrt_backend.snapshot.connection_state != OpenWrtConnectionState.CONNECTED:
+            return False
+        selected = {str(value).upper() for value in selected_bssids}
+        targets = tuple(
+            point
+            for point in self.openwrt_backend.snapshot.access_points
+            if point.bssid.upper() in selected
+        )
+        if not targets:
+            return False
+        session_id = uuid4().hex
+        cancel_event = self.task_controller.begin(
+            CaptureTaskType.WPS.value,
+            session_id,
+            CaptureSessionState.STARTING,
+        )
+        if cancel_event is None:
+            return False
+        options = dict(settings)
+        self._stash_privacy_mask(settings)
+        self._stash_result_prefs(options)
+        names = [self._masked_target(point.ssid, point.bssid) for point in targets[:3]]
+        scope_text = "、".join(names)
+        if len(targets) > 3:
+            scope_text += f"等 {len(targets)} 个目标"
+        mode_text = {"normal": "常规 Pin", "second": "秒 Pin", "offline": "离线 Pin"}.get(mode, "组合 Pin")
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            progress=CaptureProgress(
+                f"准备{mode_text}",
+                0,
+                0,
+                "正在创建临时 monitor 接口。",
+                True,
+            ),
+            last_error="",
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self.messageGenerated.emit(
+            f"开始{mode_text}：{scope_text}。耗时较长，部分路由器会锁定 WPS。",
+            "info",
+        )
+        self._start_openwrt_worker(
+            session_id,
+            lambda event, progress, message: self.openwrt_backend.run_wps(
+                session_id,
+                options,
+                targets,
+                mode,
+                event,
+                progress,
+                message,
+            ),
+            cancel_event,
+            self._on_openwrt_wps_succeeded,
+            lambda summary, detail: self._on_openwrt_wps_failed(summary, detail),
+            self._on_openwrt_wps_progress,
+            self._on_openwrt_wps_message,
+        )
+        return True
+
+    def _on_openwrt_wps_succeeded(self, results):
+        """汇总 Pin 结局：成功只报结果文件路径，PIN 与密码永不进消息。"""
+
+        artifacts = self.openwrt_backend.snapshot.artifacts
+        pins = 0
+        psks = 0
+        for entry in results:
+            if entry.psk_ok:
+                psks += 1
+                pins += 1
+            elif entry.pin_ok:
+                pins += 1
+            if entry.result_file:
+                artifacts = artifacts + (
+                    CaptureArtifact(
+                        "wps_result",
+                        entry.result_file,
+                        bssid=entry.bssid,
+                        ssid=entry.ssid,
+                        verified=bool(entry.pin_ok),
+                    ),
+                )
+            if entry.wpc_file:
+                artifacts = artifacts + (
+                    CaptureArtifact(
+                        "wps_wpc",
+                        entry.wpc_file,
+                        bssid=entry.bssid,
+                        ssid=entry.ssid,
+                        verified=False,
+                    ),
+                )
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            artifacts=artifacts,
+            has_verified_result=self.openwrt_backend.snapshot.has_verified_result or pins > 0,
+            last_error="",
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        total = len(results)
+        head = f"WPS 结束：{total} 个目标拿到 {pins} 个 PIN，其中 {psks} 个连带密码。"
+        self.messageGenerated.emit(head, "success" if pins else "warning")
+        found_files = [entry.result_file for entry in results if entry.result_file][:5]
+        notice = head
+        if found_files:
+            notice += "\n结果已写入：\n" + "\n".join(found_files)
+        self._notify_task_result("WPS 结果", notice)
+        self._maybe_auto_open_dir(bool(found_files))
+        self.task_controller.finish(failed=not pins)
+
+    def _on_openwrt_wps_failed(self, summary, detail):
+        """WPS 失败保留连接；取消与 SSH 中断按 info 处理。"""
+
+        snapshot = self._task_failure_snapshot(summary)
+        self.openwrt_backend.snapshot = snapshot
+        self.openwrtSnapshotChanged.emit(snapshot)
+        level = "info" if "已取消" in str(summary) or "SSH 连接已断开" in str(summary) else "error"
+        self.messageGenerated.emit(f"WPS 任务未完成：{summary}", level)
+        if level != "info":
+            self._notify_task_result("WPS 结果", f"WPS 任务未完成：{summary}")
+        self.task_controller.finish(failed=level == "error")
+
+    def _on_openwrt_wps_progress(self, update):
+        """发布逐目标 Pin 进度：标题带第几个目标与阶段。"""
+
+        snapshot = self.openwrt_backend.snapshot
+        if snapshot.task_type != CaptureTaskType.WPS:
+            return
+        if snapshot.task_state == CaptureSessionState.STARTING.value:
+            self.task_controller.set_state(CaptureSessionState.CAPTURING)
+            snapshot = self.openwrt_backend.snapshot
+        total_targets = max(1, int(update.target_total or 1))
+        index = min(max(0, int(update.target_index or 0)), total_targets - 1)
+        label = str(update.target_label or "")
+        title = f"正在 Pin 第{index + 1}/{total_targets}个"
+        if label:
+            title += f"：{label}"
+        phase = str(update.phase or "")
+        if phase:
+            title += f"（{phase}）"
+        total = max(1, int(update.total or 0))
+        elapsed = min(max(0, int(update.elapsed or 0)), total)
+        self.openwrt_backend.snapshot = replace(
+            snapshot,
+            progress=CaptureProgress(
+                title,
+                elapsed,
+                total,
+                f"已跑 {elapsed}/{total} 秒。",
+                False,
+            ),
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+
+    def _on_openwrt_wps_message(self, text, level):
+        """把逐目标 Pin 播报转发到常规页信息窗，属于任务过程消息。"""
 
         self.messageGenerated.emit(str(text), str(level))
 
@@ -1152,14 +1429,15 @@ class CaptureService(QObject):
             # 逐条播报扫描到的信号明细（与 AP 表同一口径），方便用户不翻表格
             # 就能在信息窗确认每个信号的名称、强度、信道、加密和客户端数。
             for position, point in enumerate(access_points, start=1):
-                name = point.ssid or "<隐藏网络>"
+                name = mask_text(point.ssid or "<隐藏网络>", self._mask_ssid)
                 power = "未知" if point.power is None else str(point.power)
                 channel = f" 信道{point.channel}" if point.channel else ""
                 encryption = f" {point.encryption}" if point.encryption else ""
                 clients = f" · {len(point.clients)}个客户端" if point.clients else ""
                 wps = " · WPS" if point.wps_supported else ""
+                bssid_text = mask_text(point.bssid, self._mask_bssid)
                 self.messageGenerated.emit(
-                    f"{position}. {name} {point.bssid} 信号{power}{channel}{encryption}{clients}{wps}",
+                    f"{position}. {name} {bssid_text} 信号{power}{channel}{encryption}{clients}{wps}",
                     "info",
                 )
         else:
@@ -1234,24 +1512,48 @@ class CaptureService(QObject):
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
 
     def _on_openwrt_pmkid_succeeded(self, result):
-        """保存 PMKID 原始产物快照，不把未转换文件误标为已验证。"""
+        """保存 PMKID 原始产物与逐 AP 的 22000，可跑包组合进已抓名单。"""
 
-        artifact = CaptureArtifact("pmkid_pcapng", result.pcapng_path, verified=False)
+        artifacts = self.openwrt_backend.snapshot.artifacts + (
+            CaptureArtifact("pmkid_pcapng", result.pcapng_path, verified=False),
+        )
+        for _bssid, _ssid, hc_path in result.hc22000_files:
+            artifacts = artifacts + (
+                CaptureArtifact(
+                    "pmkid_22000", hc_path, bssid=_bssid, ssid=_ssid, verified=True
+                ),
+            )
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
-            artifacts=self.openwrt_backend.snapshot.artifacts + (artifact,),
+            artifacts=artifacts,
+            has_verified_result=self.openwrt_backend.snapshot.has_verified_result
+            or bool(result.hc22000_files),
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-        # PMKID 的 22000 转换尚未实现，原始包是唯一产物；开关关闭也删不得，如实说明。
+        # PMKID 原始包是唯一全面证据，开关关闭也删不得，如实说明。
         keep_note = (
-            "（“保留原始”已关闭，但 PMKID 的 22000 转换尚未实现，原始包仍保留。）"
+            "（“保留原始”已关闭，但 PMKID 原始包仍保留。）"
             if not self._pmkid_keep_raw
             else ""
         )
-        self.messageGenerated.emit(
-            f"PMKID 任务完成，原始 PCAPNG 已保留：{result.pcapng_path}。文件内容尚未转换验证。{keep_note}",
-            "success",
+        convert_note = ""
+        if result.hc22000_files:
+            convert_note = f"已生成 {len(result.hc22000_files)} 个 22000，可用 hashcat -m 22000 跑包。"
+        elif result.hc22000_note:
+            convert_note = result.hc22000_note
+        early_note = str(result.early_reason or "")
+        end_text = (
+            f"PMKID 任务完成：{result.verdict_detail}"
+            f"原始包已保留：{result.pcapng_path}。{convert_note}{keep_note}{early_note}"
         )
+        self.messageGenerated.emit(
+            end_text, "success" if result.hc22000_files else "warning"
+        )
+        for bssid, ssid, hc_path in result.hc22000_files:
+            self.record_verified_result(bssid, ssid, result.pcapng_path, hc_path)
+        # 出可跑包组合才弹窗；纯原始包只有信息窗播报，避免打扰。
+        if result.hc22000_files:
+            self._notify_task_result("PMKID 结果", end_text)
         self._maybe_auto_open_dir(True)
         self.task_controller.finish()
 

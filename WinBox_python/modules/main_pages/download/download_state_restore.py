@@ -109,10 +109,10 @@ class DownloadStateRestoreCoordinator:
         row_data["_multi_completed_filenames"] = list(info.get("multi_completed_filenames", []))
         row_data["_multi_selection_is_complete"] = bool(info.get("multi_selection_is_complete", False))
         row_data["_multi_selection_confirmed"] = True
-        row_data["_selected_multi_download_indexes"] = {
-            int(index) for index in info.get("multi_selected_indexes", [])
-            if isinstance(index, int) or str(index).isdigit()
-        }
+        # 重启后不恢复旧勾选：断点续传只用上面的 _multi_downloads 批次，与复选框
+        # 索引无关；恢复旧勾选会让用户误以为本次已选择。下拉格因此显示总文件数，
+        # 用户需要时重新勾选，重新检测时同样从空选择开始。
+        row_data.pop("_selected_multi_download_indexes", None)
         row_data["_multi_download_results"] = {
             "completed": [
                 {"name": filename, "detail": "重启前已完成"}

@@ -63,6 +63,8 @@ class ResidentRuntime(QObject):
         self._version_checker = None
         # 抓包页面可以被待机释放，但抓包会话必须继续存在，因此服务由运行时按需持有。
         self._capture_service = None
+        # 跑包同理：页面释放不能中断 hashcat 会话，服务由运行时按需持有。
+        self._crack_service = None
         # 防火墙审计属于进程级后台任务，不应由会被待机释放的 MainWindow 持有。
         self._startup_firewall_controller = StartupFirewallController(self)
         self._startup_firewall_controller.activity_changed.connect(self.notify_activity_changed)
@@ -96,6 +98,14 @@ class ResidentRuntime(QObject):
             self._capture_service = CaptureService(self)
             self._capture_service.activityChanged.connect(self.notify_activity_changed)
         return self._capture_service
+    @property
+    def crack_service(self):
+        """按需创建跑包常驻服务，页面销毁或托盘隐藏不会结束 hashcat 会话。"""
+        if self._crack_service is None:
+            from modules.crack_services.crack_service import CrackService
+            self._crack_service = CrackService(self)
+            self._crack_service.activityChanged.connect(self.notify_activity_changed)
+        return self._crack_service
     def start(self, background=False):
         self._background_mode = background; self.apply_settings()
         if background and not self.has_features(): QTimer.singleShot(0, QApplication.instance().quit)
@@ -182,7 +192,8 @@ class ResidentRuntime(QObject):
         # 用户可能关闭了快捷命令常驻，但抓包会话仍需在托盘后台继续。只有既没有
         # 常驻功能、也没有抓包活动时才直接退出，不能因隐藏主窗口中断抓包。
         capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
-        if not self.has_features() and not capture_busy: self.exit_application(); return
+        crack_busy = bool(self._crack_service is not None and self._crack_service.is_busy)
+        if not self.has_features() and not capture_busy and not crack_busy: self.exit_application(); return
         self.notify_activity_finished()
     def notify_activity_finished(self):
         if not self._memory_optimization_enabled():
@@ -195,7 +206,8 @@ class ResidentRuntime(QObject):
             self._timer.stop()
             return
         capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
-        if not self.has_features() and not capture_busy:
+        crack_busy = bool(self._crack_service is not None and self._crack_service.is_busy)
+        if not self.has_features() and not capture_busy and not crack_busy:
             # 抓包是唯一临时后台活动时，任务结束后应恢复“无常驻功能则退出”的约定，
             # 不能留下用户无法从任务状态理解的空托盘进程。
             self.exit_application()
@@ -258,6 +270,8 @@ class ResidentRuntime(QObject):
             blockers.append("启动防火墙审计仍在运行")
         if self._capture_service is not None and self._capture_service.is_busy:
             blockers.append("抓包任务或环境检测仍在运行")
+        if self._crack_service is not None and self._crack_service.is_busy:
+            blockers.append("跑包任务仍在运行")
         if self.main_window is not None:
             detailed = getattr(self.main_window, "memory_cleanup_blockers", None)
             if callable(detailed):
@@ -298,6 +312,15 @@ class ResidentRuntime(QObject):
             self._download_service.stop()
         if self._capture_service is not None:
             self._capture_service.shutdown()
+        if self._crack_service is not None:
+            self._crack_service.activityChanged.connect(self._finish_exit)
+            self._crack_service.shutdown()
+        self._finish_exit()
+
+    def _finish_exit(self):
+        """跑包进程完成取消清理后再结束事件循环，主线程不等待 worker。"""
+        if self._crack_service is not None and self._crack_service.is_busy:
+            return
         self.tray_controller.close()
         if self.main_window: self.main_window.prepare_for_runtime_dispose(); self.main_window.deleteLater(); self.main_window = None
         QApplication.instance().quit()

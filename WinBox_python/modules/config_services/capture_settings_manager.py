@@ -21,11 +21,22 @@ class CaptureSettingsManager:
 
     DEFAULTS = {
         "version": 2,
-        "last_tab": "windows",
-        "windows": {
-            "interface": "",
-            "channel": 0,
-            "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox抓包",
+        "last_tab": "openwrt",
+        "crack": {
+            "last_tab": "work",
+            "hashcat_path": f"{APP_DIR_TOKEN}\\bin\\hashcat\\hashcat.exe",
+            "compute_mode": "gpu",
+            "gpu_device": "",
+            "mask_ssid_column": False,
+            "mask_bssid_column": False,
+            "workload": 3,
+            "cpu_threads": 0,
+            "dictionaries": [],
+            "mask": "",
+            "after_action": "none",
+            "import_dir": "",
+            "targets": [],
+            "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox跑包",
             "auto_open_dir": True,
         },
         "openwrt": {
@@ -45,6 +56,7 @@ class CaptureSettingsManager:
             "access_point_column_widths": [],
             "refresh_seconds": 10,
             "idle_timeout_seconds": 180,
+            "pmkid_idle_timeout_seconds": 180,
             "handshake_rounds": 3,
             "handshake_rounds_infinite": False,
             "remote_work_root": "/tmp/winbox-capture",
@@ -96,8 +108,8 @@ class CaptureSettingsManager:
             except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 source = {}
             if isinstance(source, dict):
-                data.update({key: value for key, value in source.items() if key not in {"windows", "openwrt"}})
-                for section in ("windows", "openwrt"):
+                data.update({key: value for key, value in source.items() if key not in {"crack", "openwrt"}})
+                for section in ("crack", "openwrt"):
                     value = source.get(section)
                     if isinstance(value, dict):
                         data[section].update(value)
@@ -122,8 +134,8 @@ class CaptureSettingsManager:
         source = data if isinstance(data, dict) else {}
         result = copy.deepcopy(self.DEFAULTS)
         result["version"] = self.DEFAULTS["version"]
-        result["last_tab"] = "openwrt" if source.get("last_tab") == "openwrt" else "windows"
-        for section in ("windows", "openwrt"):
+        result["last_tab"] = "crack" if source.get("last_tab") == "crack" else "openwrt"
+        for section in ("crack", "openwrt"):
             value = source.get(section)
             if isinstance(value, dict):
                 # 只接收已声明字段，避免旧配置或手工注入的 password、私钥等敏感字段
@@ -131,11 +143,23 @@ class CaptureSettingsManager:
                 result[section].update(
                     {key: value[key] for key in result[section] if key in value}
                 )
-        windows = result["windows"]
-        windows["interface"] = str(windows.get("interface", "")).strip()
-        windows["channel"] = self._clamp_int(windows.get("channel"), 0, 196, 0)
-        windows["output_dir"] = self._portable_output_path(windows.get("output_dir"))
-        windows["auto_open_dir"] = self._bool(windows.get("auto_open_dir"), True)
+        crack = result["crack"]
+        crack["last_tab"] = "settings" if crack.get("last_tab") == "settings" else "work"
+        crack["hashcat_path"] = self._portable_optional_path(crack.get("hashcat_path"))
+        crack["compute_mode"] = crack.get("compute_mode") if crack.get("compute_mode") in {"cpu", "gpu"} else "gpu"
+        crack["gpu_device"] = str(crack.get("gpu_device", "") or "").strip()[:64]
+        for key in ("mask_ssid_column", "mask_bssid_column"):
+            crack[key] = self._bool(crack.get(key), False)
+        crack["workload"] = self._clamp_int(crack.get("workload"), 1, 4, 3)
+        crack["cpu_threads"] = self._clamp_int(crack.get("cpu_threads"), 0, 64, 0)
+        crack["dictionaries"] = self._crack_dictionaries(crack.get("dictionaries"))
+        crack["mask"] = str(crack.get("mask", "") or "").strip()[:256]
+        crack["after_action"] = crack.get("after_action") if crack.get("after_action") in {
+            "sleep", "hibernate", "shutdown"} else "none"
+        crack["import_dir"] = self._portable_optional_path(crack.get("import_dir"))
+        crack["targets"] = self._crack_targets(crack.get("targets"))
+        crack["output_dir"] = self._portable_output_path(crack.get("output_dir"))
+        crack["auto_open_dir"] = self._bool(crack.get("auto_open_dir"), True)
         openwrt = result["openwrt"]
         # 三个内部页面仅保存导航位置，不保存路由器无线配置或密码。
         openwrt["last_tab"] = openwrt.get("last_tab") if openwrt.get("last_tab") in {"settings", "signals"} else "capture"
@@ -169,6 +193,7 @@ class CaptureSettingsManager:
         ]
         openwrt["refresh_seconds"] = self._clamp_int(openwrt.get("refresh_seconds"), 1, 60, 10)
         openwrt["idle_timeout_seconds"] = self._clamp_int(openwrt.get("idle_timeout_seconds"), 0, 3600, 180)
+        openwrt["pmkid_idle_timeout_seconds"] = self._clamp_int(openwrt.get("pmkid_idle_timeout_seconds"), 0, 3600, 180)
         openwrt["handshake_rounds"] = self._clamp_int(openwrt.get("handshake_rounds"), 1, 99, 3)
         openwrt["handshake_rounds_infinite"] = self._bool(openwrt.get("handshake_rounds_infinite"), False)
         remote_root = str(openwrt.get("remote_work_root", "/tmp/winbox-capture")).strip()
@@ -250,6 +275,53 @@ class CaptureSettingsManager:
                 )
         cleaned.sort(key=lambda item: item[0])
         return {bssid: record for _, bssid, record in cleaned[-200:]}
+
+    @classmethod
+    def _crack_targets(cls, value):
+        """清洗跑包目标列表；只留文件引用与状态，不含密码，最多 100 条。"""
+
+        cleaned = []
+        if isinstance(value, list):
+            for entry in value:
+                if not isinstance(entry, dict):
+                    continue
+                hash_file = str(entry.get("hash_file", "") or "")
+                if not hash_file:
+                    continue
+                status = str(entry.get("status", "pending") or "pending")
+                cleaned.append({
+                    "hash_file": hash_file[:512],
+                    "source": str(entry.get("source", "") or "")[:512],
+                    "mode": str(entry.get("mode", "22000") or "22000")[:16],
+                    "ssid": str(entry.get("ssid", "") or "")[:64],
+                    "bssid": str(entry.get("bssid", "") or "")[:32],
+                    "status": status if status in {"pending", "failed", "exhausted", "cracked"} else "pending",
+                    "note": str(entry.get("note", "") or "")[:256],
+                    "result_file": str(entry.get("result_file", "") or "")[:512],
+                    "selected": cls._bool(entry.get("selected"), False),
+                })
+        return cleaned[:100]
+
+    @classmethod
+    def _crack_dictionaries(cls, value):
+        """清洗跑包字典列表，只保留路径与启用开关，顺序即跑包顺序。
+
+        参数 value 是外部传入的原始列表。返回值是 [{path, enabled}]，路径为空、
+        类型非法的条目丢弃；最多保留 32 个，防止配置无限膨胀。
+        """
+
+        cleaned = []
+        seen = set()
+        if isinstance(value, list):
+            for entry in value:
+                if not isinstance(entry, dict):
+                    continue
+                path = cls._portable_optional_path(entry.get("path"))
+                if not path or path in seen:
+                    continue
+                seen.add(path)
+                cleaned.append({"path": path, "enabled": cls._bool(entry.get("enabled"), True)})
+        return cleaned[:32]
 
     @staticmethod
     def resolve_path(value):

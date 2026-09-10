@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from modules.config_manager import BASE_DIR, THEMES_DIR
-from modules.dialog_theme import replace_light_theme_qss_icons
+from modules.dialog_theme import checkbox_theme_stylesheet, replace_light_theme_qss_icons
 from modules.icon_utils import generate_dark_icon_file
 from modules.main_pages.base_page_styles import (
     dark_base_page_stylesheet,
@@ -42,7 +42,8 @@ class CapturePageStyleManager:
         page = self.page
         page.light_theme = bool(enabled)
         self._apply_styles()
-        for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel):
+        for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel,
+                        page.crack_info_panel, page.crack_settings_info_panel):
             panel.set_light_theme(enabled)
         from modules.common_widgets.sweep_button import SweepButton
         for button in page.findChildren(SweepButton):
@@ -54,10 +55,9 @@ class CapturePageStyleManager:
         )
         for table in page.findChildren(AccessPointTable):
             table.set_light_theme(page.light_theme)
-        # 图标按钮（密码显示、私钥、目录选择等）走 setIcon，必须在这里显式刷新，
-        # 否则亮色主题下继续显示白色图标。
-        from modules.common_widgets.icon_button import refresh_tool_button_icons
-        refresh_tool_button_icons(page, page.light_theme)
+        from modules.main_pages.packet_capture.crack.crack_target_table import CrackTargetTable
+        for table in page.findChildren(CrackTargetTable):
+            table.set_light_theme(page.light_theme)
         # 图标按钮（密码显示、私钥、目录选择等）走 setIcon，必须在这里显式刷新，
         # 否则亮色主题下继续显示白色图标。
         from modules.common_widgets.icon_button import refresh_tool_button_icons
@@ -83,13 +83,16 @@ class CapturePageStyleManager:
     def _capture_stylesheet(self, light):
         title_pt, header_pt, body_pt = font_points(self.page.scale_manager)
         filename = "packet_capture_light.qss" if light else "packet_capture_dark.qss"
-        return inject_font_points(
+        stylesheet = inject_font_points(
             self._load_template(filename),
             title_pt,
             header_pt,
             body_pt,
             self.page.scale_manager,
         ).replace("__FONT_FAMILY__", font_family(self.page.scale_manager))
+        # 公共复选框唯一来源，追加到末尾覆盖页面残留规则；否则设置页的勾选框
+        # 回退到原生样式，与设置窗口不一致。
+        return f"{stylesheet}\n\n{checkbox_theme_stylesheet(light)}"
 
     def _apply_styles(self):
         page = self.page
@@ -107,6 +110,9 @@ class CapturePageStyleManager:
             # 抓包页数字框和设置页使用同一套浅色资源图标。亮色背景下必须先生成
             # 深灰缓存再交给 QSS，否则白色上下箭头几乎不可见。
             stylesheet = replace_light_theme_qss_icons(stylesheet)
-        page.setStyleSheet(stylesheet)
-        for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel):
+        # 初始化、主窗口主题和缩放入口可能给出同一份 QSS，避免重复 polish 整棵控件树。
+        if page.styleSheet() != stylesheet:
+            page.setStyleSheet(stylesheet)
+        for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel,
+                        page.crack_info_panel, page.crack_settings_info_panel):
             panel.refresh_font()

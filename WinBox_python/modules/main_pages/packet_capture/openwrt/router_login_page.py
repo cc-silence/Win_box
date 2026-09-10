@@ -140,7 +140,7 @@ class RouterLoginPage(QWidget):
         """刷新连接、设备和依赖显示。"""
 
         scroll_bar = self.scroll_area.verticalScrollBar()
-        scroll_position = scroll_bar.value()
+        self._snapshot_scroll_position = scroll_bar.value()
         connected = snapshot.connection_state.value == "connected"
         self.connection.set_connection_state(snapshot.connection_state.value)
         if (
@@ -155,10 +155,12 @@ class RouterLoginPage(QWidget):
         self.device_status.apply_snapshot(snapshot)
         self.dependencies.apply_snapshot(snapshot)
         # 控件启用状态和设备信息会触发布局重算；下一轮事件循环恢复用户原滚动位置。
-        QTimer.singleShot(
-            0,
-            lambda value=scroll_position, bar=scroll_bar: bar.setValue(value),
-        )
+        QTimer.singleShot(0, self._restore_snapshot_scroll)
+
+    def _restore_snapshot_scroll(self):
+        """恢复最新快照前的位置；绑定页面槽使销毁时 Qt 自动取消回调。"""
+
+        self.scroll_area.verticalScrollBar().setValue(self._snapshot_scroll_position)
 
     def _apply_snapshot(self, snapshot):
         """服务信号适配槽，保持 Qt 回调名称清晰。"""

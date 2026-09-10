@@ -10,6 +10,7 @@
 
 import platform
 import subprocess
+from functools import lru_cache
 
 
 WINDOWS = "windows"
@@ -18,6 +19,7 @@ MACOS = "macos"
 UNKNOWN = "unknown"
 
 
+@lru_cache(maxsize=1)
 def current_os():
     """返回当前运行系统名称。
 

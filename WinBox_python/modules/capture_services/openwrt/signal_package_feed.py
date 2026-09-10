@@ -221,8 +221,13 @@ def fetch_index(profile, fetch=fetch_bytes, cancel_event=None):
 
 
 def download_profile_packages(profile, installed, cache_dir, fetch=fetch_bytes,
-                               cancel_event=None, wanted=_WANTED):
-    """解析缺失闭包并下载验收入缓存；返回依赖优先的本地路径列表。"""
+                               cancel_event=None, wanted=_WANTED, message=None):
+    """解析缺失闭包并下载验收入缓存；返回依赖优先的本地路径列表。
+
+    message 为播报回调 (text, level)；无回调时静默，逻辑不变。
+    """
+    tell = message or (lambda _text, _level: None)
+    tell("正在解析软件源…", "info")
     index = fetch_index(profile, fetch, cancel_event)
     missing = resolve_closure(
         index, [package for package in wanted if package not in installed],
@@ -230,19 +235,29 @@ def download_profile_packages(profile, installed, cache_dir, fetch=fetch_bytes,
     total = sum(package.size for package in missing)
     if total > _MAX_TOTAL_BYTES:
         raise RuntimeError("待下载超过 64MB 上限，已中止。")
+    if missing:
+        tell(f"需下载 {len(missing)} 个包，共约 {max(1, total // 1024)} KB。", "info")
+    else:
+        tell("安装包均已缓存，无需下载。", "info")
     root = Path(cache_dir) / profile.release / profile.package_arch
     root.mkdir(parents=True, exist_ok=True)
     paths = []
-    for package in missing:
+    total_count = len(missing)
+    for position, package in enumerate(missing, start=1):
         _check_cancel(cancel_event)
         target = root / package.filename
-        if not _valid_cached(target, package):
+        if _valid_cached(target, package):
+            tell(f"{package.name} 已缓存，跳过下载。", "info")
+        else:
+            tell(f"正在下载 {package.name}（第 {position}/{total_count} 个，"
+                 f"约 {max(1, package.size // 1024)} KB）…", "info")
             raw = fetch(package.url, timeout=120, cancel_event=cancel_event,
                         limit=_MAX_PACKAGE_BYTES)
             target.write_bytes(raw)
             if not _valid_cached(target, package):
                 target.unlink(missing_ok=True)
                 raise RuntimeError(f"安装包校验失败：{package.filename}。")
+            tell(f"{package.name} 下载完成。", "success")
         paths.append(target)
     return paths
 

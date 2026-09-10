@@ -116,6 +116,19 @@ class UpdateSettingsManager:
             if bool(item.get("show_in_host_mode", False)) == bool(host_mode)
         ]
 
+    def all_enabled_positions(self, data=None):
+        """返回全部已启用的显示位置，不按主机/普通模式过滤。
+
+        参数：data 是可选更新设置。返回值：不含内置“全部软件”的位置列表。
+        副作用：无。下载项编辑窗口的更新方案清单用它展示全部位置，方便多选；
+        更新页标签仍用 enabled_positions() 按模式归属显示。
+        """
+        config = self.normalize(data or self.load())
+        return [
+            item for item in config["display_positions"]["items"]
+            if item.get("enabled", True) and item.get("id") != ALWAYS_SOFTWARE_ID
+        ]
+
     def default_position_id(self, data=None):
         """返回默认显示位置 id。"""
         config = self.normalize(data or self.load())

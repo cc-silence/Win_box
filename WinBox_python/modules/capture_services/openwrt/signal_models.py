@@ -36,10 +36,14 @@ class SignalFailure:
 
 @dataclass(frozen=True)
 class SignalSnapshot:
-    """常驻服务回放数据；stale 时保留旧显示但禁止操作，不猜测启停结果。"""
+    """常驻服务回放数据；stale 时保留旧显示但禁止操作，不猜测启停结果。
+
+    installing 只在信号依赖自动安装运行时为真，页面据此把刷新按钮变为取消。
+    """
 
     inventory: SignalInventory = SignalInventory()
     connected: bool = False
     busy: bool = False
     stale: bool = True
+    installing: bool = False
     detail: str = "尚未读取路由器无线配置。"

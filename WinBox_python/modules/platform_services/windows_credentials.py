@@ -31,6 +31,8 @@ class CREDENTIALW(ctypes.Structure):
 
 PCREDENTIALW = ctypes.POINTER(CREDENTIALW)
 
+_LIBRARY = None
+
 
 def write_generic_password(target, username, password):
     """将密码保存到当前 Windows 用户的凭据管理器，不写项目配置文件。"""
@@ -82,16 +84,28 @@ def delete_generic_password(target):
     raise ctypes.WinError(error)
 
 
+_LIBRARY = None
+
+
 def _library():
-    if not is_windows():
-        raise OSError("Windows 凭据管理器仅在 Windows 上可用。")
-    library = ctypes.WinDLL("Advapi32.dll", use_last_error=True)
-    library.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIALW), wintypes.DWORD]
-    library.CredWriteW.restype = wintypes.BOOL
-    library.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(PCREDENTIALW)]
-    library.CredReadW.restype = wintypes.BOOL
-    library.CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
-    library.CredDeleteW.restype = wintypes.BOOL
-    library.CredFree.argtypes = [ctypes.c_void_p]
-    library.CredFree.restype = None
-    return library
+    """返回缓存的 Advapi32 句柄；系统版本判断同样只做一次。
+
+    凭据读写是高频调用，每次重载 DLL 并衍生子进程查版本不可接受。
+    操作系统运行期不会变化，缓存与行为一致。
+    """
+
+    global _LIBRARY
+    if _LIBRARY is None:
+        if not is_windows():
+            raise OSError("Windows 凭据管理器仅在 Windows 上可用。")
+        library = ctypes.WinDLL("Advapi32.dll", use_last_error=True)
+        library.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIALW), wintypes.DWORD]
+        library.CredWriteW.restype = wintypes.BOOL
+        library.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(PCREDENTIALW)]
+        library.CredReadW.restype = wintypes.BOOL
+        library.CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+        library.CredDeleteW.restype = wintypes.BOOL
+        library.CredFree.argtypes = [ctypes.c_void_p]
+        library.CredFree.restype = None
+        _LIBRARY = library
+    return _LIBRARY

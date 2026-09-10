@@ -20,6 +20,7 @@ _BUSY_COPY = {
     CaptureTaskType.DEVICE_PROBE.value: "设备探测中",
     CaptureTaskType.DEPENDENCY_CHECK.value: "依赖检查中",
     CaptureTaskType.DEPENDENCY_INSTALL.value: "依赖安装中",
+    CaptureTaskType.DEPENDENCY_UNINSTALL.value: "依赖卸载中",
     CaptureTaskType.RECOVERY.value: "远端恢复中",
 }
 
@@ -33,6 +34,8 @@ class RouterSignalService(QObject):
 
     snapshotChanged = Signal(object)
     messageGenerated = Signal(str, str)
+    reconnectRequired = Signal(str)
+    signalRefreshed = Signal(object)
 
     def __init__(self, owner):
         """装配协作者并订阅连接状态；不执行远程命令。"""
@@ -46,6 +49,7 @@ class RouterSignalService(QObject):
         self.dependencies_missing = False
         owner.openwrtSnapshotChanged.connect(self._connection_changed)
         owner.task_controller.stateChanged.connect(self._controller_state_changed)
+        self.signalRefreshed.connect(self._apply_external_inventory)
 
     def _sync_transient(self):
         """按 live 互斥与核实位推导 busy/stale；返回是否变化。
@@ -56,9 +60,16 @@ class RouterSignalService(QObject):
         """
         busy = bool(self.owner.task_controller.busy)
         stale = bool(busy or not self._verified)
-        changed = bool(self.snapshot.busy != busy or self.snapshot.stale != stale)
+        installing = bool(busy and self.snapshot.installing)
+        changed = bool(
+            self.snapshot.busy != busy
+            or self.snapshot.stale != stale
+            or self.snapshot.installing != installing
+        )
         if changed:
-            self.snapshot = replace(self.snapshot, busy=busy, stale=stale)
+            self.snapshot = replace(
+                self.snapshot, busy=busy, stale=stale, installing=installing
+            )
         return changed
 
     @Slot(str, str, str)
@@ -132,6 +143,27 @@ class RouterSignalService(QObject):
         """仅取消本模块任务；返回是否发出请求，不阻塞或强制杀线程。"""
         return self.owner.cancel_openwrt_task() if self._active else False
 
+    def refresh_from_worker(self, cancel_event):
+        """供抓包 worker 在接管/恢复后调用；在后台读一次并回主线程发布。
+
+        任何异常都静默吞掉：这只是顺手的新鲜度推送，绝不能把抓包主体搞崩。
+        跨线程发 signalRefreshed，主线程槽里落快照。
+        """
+        try:
+            inventory = self.manager.read(cancel_event)
+        except Exception:
+            return
+        try:
+            self.signalRefreshed.emit(inventory)
+        except Exception:
+            pass
+
+    @Slot(object)
+    def _apply_external_inventory(self, inventory):
+        """落实外部推送的清单：只换数据不动状态，忙闲与按钮由任务槽决定。"""
+        self.snapshot = replace(self.snapshot, inventory=inventory)
+        self.snapshotChanged.emit(self.snapshot)
+
     def install_dependencies(self):
         """主线程确认后安装信号依赖；装完自动重读，按钮只由快照回放变化。"""
         return self._start(("__install__",))
@@ -153,7 +185,9 @@ class RouterSignalService(QObject):
             return False
         inventory = self.snapshot.inventory
         if request is None:
-            operation = self._guarded(self.manager.read)
+            operation = self._guarded(
+                lambda cancel, message=None: self.manager.read(cancel)
+            )
             success_slot = self._succeeded
             detail = "正在读取或核实无线配置。"
         elif request == ("__install__",):
@@ -161,28 +195,40 @@ class RouterSignalService(QObject):
             device = self.owner.openwrt_backend.snapshot.device
             cache_dir = default_cache_dir()
             operation = self._guarded(
-                lambda cancel: self.manager.install_auto(device, cache_dir, cancel)
+                lambda cancel, message: self.manager.install_auto(
+                    device, cache_dir, cancel, message)
             )
             success_slot = self._install_succeeded
             detail = "正在安装信号依赖；路由器没网时自动使用 WinBox 下载安装（需要本机联网），完成后自动重新读取。"
         else:
             operation = self._guarded(
-                lambda cancel: self.manager.change(inventory, request[0], request[1], cancel)
+                lambda cancel, message=None: self.manager.change(
+                    inventory, request[0], request[1], cancel)
             )
             success_slot = self._succeeded
             detail = "正在读取或核实无线配置。"
-        self.snapshot = replace(self.snapshot, busy=True, stale=True, detail=detail)
+        self.snapshot = replace(
+            self.snapshot, busy=True, stale=True,
+            installing=(request == ("__install__",)), detail=detail,
+        )
         self.snapshotChanged.emit(self.snapshot)
-        self.owner._start_openwrt_worker(session_id, operation, event, success_slot, self._failed)
+        self.owner._start_openwrt_worker(
+            session_id, operation, event, success_slot, self._failed,
+            None, self._forward_worker_message if request == ("__install__",) else None,
+        )
         return True
+
+    def _forward_worker_message(self, text, level):
+        """后台播报直转信息窗；只透传脱敏文本。"""
+        self.messageGenerated.emit(str(text), str(level))
 
     @staticmethod
     def _guarded(operation):
         """把 SignalError 转成结果对象；未知异常仍走 worker 失败通道。"""
 
-        def run(cancel_event):
+        def run(cancel_event, message=None):
             try:
-                return operation(cancel_event)
+                return operation(cancel_event, message)
             except SignalError as exc:
                 return SignalFailure(exc.code, str(exc))
 
@@ -245,6 +291,8 @@ class RouterSignalService(QObject):
         self._active = False
         self._sync_transient()
         self.snapshotChanged.emit(self.snapshot)
+        if code == "disconnected":
+            self.reconnectRequired.emit(summary)
 
     def _message(self, text, level):
         """保存有限条独立消息用于页面重建回放；不写配置文件。"""

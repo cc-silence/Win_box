@@ -4,20 +4,28 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFrame, QTabWidget, QHBoxLayout
+from PySide6.QtWidgets import QFileDialog, QFrame, QTabWidget, QHBoxLayout
 
 from modules.config_manager import ConfigManager
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
 from modules.main_pages.info_panel import InfoPanel
 from modules.main_pages.packet_capture.capture_page_styles import CapturePageStyleManager
 from modules.main_pages.packet_capture.openwrt.openwrt_page import OpenWrtPage
-from modules.main_pages.packet_capture.windows_capture_tab import WindowsCaptureTab
+from modules.main_pages.packet_capture.crack.crack_page import CrackPage
 from modules.main_pages.packet_capture.vertical_tab_bar import VerticalTextTabBar
 from modules.common_widgets.common_dialogs import MessageDialog
 from modules.main_pages.packet_capture.openwrt.confirmation_helpers import confirm_host_fingerprint
 from modules.main_pages.packet_capture.openwrt.confirmation_helpers import confirm_fingerprint_change
 from modules.main_pages.packet_capture.openwrt.confirmation_helpers import confirm_radio_takeover
 from modules.common_widgets.common_dialogs import ConfirmDialog
+
+
+_PACKAGE_PURPOSES = {
+    "aircrack-ng": "信号扫描、常规抓包",
+    "hcxdumptool": "PMKID 抓包",
+    "reaver": "WPS 秒 Pin",
+    "openssh-sftp-server": "文件同步",
+}
 
 
 class PacketCapturePage(QFrame):
@@ -28,17 +36,22 @@ class PacketCapturePage(QFrame):
     副作用：构造时读取抓包配置并连接服务信号；页面销毁不会停止后台抓包服务。
     """
 
-    TAB_KEYS = ("windows", "openwrt")
+    TAB_KEYS = ("openwrt", "crack")
 
-    def __init__(self, capture_service, parent=None, scale_manager=None, settings_manager=None):
+    def __init__(self, capture_service, parent=None, scale_manager=None, settings_manager=None,
+                 crack_service=None, light_theme=False):
         super().__init__(parent)
         self.setObjectName("packetCapturePage")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.capture_service = capture_service
+        if crack_service is None:
+            from modules.crack_services.crack_service import CrackService
+            crack_service = CrackService(self)
+        self.crack_service = crack_service
         self.scale_manager = scale_manager
         self.settings_manager = settings_manager or CaptureSettingsManager()
         self.settings = self.settings_manager.load()
-        self.light_theme = False
+        self.light_theme = bool(light_theme)
         self.style_mgr = CapturePageStyleManager(self)
 
         self.root_layout = QHBoxLayout(self)
@@ -57,7 +70,7 @@ class PacketCapturePage(QFrame):
             saved_font_delta,
             "抓包环境、设备探测和任务信息会显示在这里。",
             "抓包功能架构已建立。\n\n"
-            "Windows 本机模式会先检查 Npcap、Wireshark 工具和网卡监控模式。\n"
+            "跑包模式用本机 hashcat 跑已导入的握手包（22000/HCCAPX），密码明文只在结果弹窗与结果文件出现。\n"
             "OpenWrt 模式将通过 SSH 控制已授权设备，抓包结果保存为 PCAPNG，并生成 22000。\n"
             "主动断连默认开启，启动定向任务时会如实说明本次行为。",
         )
@@ -71,7 +84,24 @@ class PacketCapturePage(QFrame):
         self.signal_info_panel = self._create_info_panel(
             saved_font_delta, "路由器信号管理信息", "",
         )
-        self.windows_tab = WindowsCaptureTab(self.capture_service, self.tabs)
+        self.crack_info_panel = self._create_info_panel(
+            saved_font_delta,
+            "跑包导入与任务信息会显示在这里。",
+            "导入握手包后在这里看校验结论；跑包进度、速度与结果也会留在这里。",
+        )
+        self.crack_settings_info_panel = self._create_info_panel(
+            saved_font_delta,
+            "设备探测与基准测试信息会显示在这里。",
+            "点检测设备后在这里看 hashcat 版本与 CPU/GPU 列表；点性能测试后在这里看 22000 基准速度。",
+        )
+        self.crack_service.set_saved_targets(self.settings.get("crack", {}).get("targets", []))
+        self.crack_tab = CrackPage(
+            self.crack_service,
+            self.settings["crack"],
+            self.crack_info_panel,
+            self.tabs,
+            settings_info_panel=self.crack_settings_info_panel,
+        )
         self.openwrt_tab = OpenWrtPage(
             self.capture_service,
             self.settings["openwrt"],
@@ -80,13 +110,24 @@ class PacketCapturePage(QFrame):
             self.tabs,
             signal_info_panel=self.signal_info_panel,
         )
-        self.tabs.addTab(self.windows_tab, "网卡抓包")
         self.tabs.addTab(self.openwrt_tab, "路由器抓包")
-        initial_index = 1 if self.settings.get("last_tab") == "openwrt" else 0
+        self.tabs.addTab(self.crack_tab, "跑包")
+        initial_index = 1 if self.settings.get("last_tab") == "crack" else 0
         self.tabs.setCurrentIndex(initial_index)
         self.root_layout.addWidget(self.tabs, 1)
 
         self.tabs.currentChanged.connect(self._save_current_tab)
+        self.crack_tab.settingsChanged.connect(self._save_crack_settings)
+        self.crack_tab.actionRequested.connect(self._handle_crack_action)
+        self.crack_tab.deleteTargets.connect(self._delete_crack_targets)
+        self.crack_tab.retryTargets.connect(self._retry_crack_targets)
+        self.crack_tab.clearFinished.connect(self._clear_finished_crack_targets)
+        self.crack_service.messageGenerated.connect(self.crack_info_panel.append_info)
+        self.crack_service.settingsMessageGenerated.connect(self.crack_settings_info_panel.append_info)
+        self.crack_service.taskFinishedNotice.connect(self._show_task_result_notice)
+        self.crack_service.passwordFound.connect(self._show_crack_password)
+        self.crack_service.targetsChanged.connect(self._save_crack_settings)
+        self.crack_service.resultDirectoryRequested.connect(self._open_crack_result_directory)
         self.openwrt_tab.settingsChanged.connect(self._save_openwrt_settings)
         self.openwrt_tab.actionRequested.connect(self._handle_openwrt_action)
         # 已抓名单进常驻服务内存；记/清后由服务信号触发同一套配置保存链落盘。
@@ -96,7 +137,7 @@ class PacketCapturePage(QFrame):
         )
         self.openwrt_tab.settings_page._refresh_history_button()
         self.capture_service.verifiedHistoryChanged.connect(
-            lambda _history: self._save_openwrt_settings()
+            self._save_openwrt_settings
         )
         self.capture_service.taskFinishedNotice.connect(self._show_task_result_notice)
         self.capture_service.openwrtFingerprintRequired.connect(
@@ -106,8 +147,7 @@ class PacketCapturePage(QFrame):
         self.capture_service.settingsMessageGenerated.connect(
             self.settings_info_panel.append_info
         )
-        self.style_mgr.set_light_theme(False)
-        self.style_mgr.apply_scale()
+        self.style_mgr.set_light_theme(self.light_theme)
 
     def _create_info_panel(self, font_delta, placeholder, default_text):
         """创建抓包页统一样式的信息窗口，不连接服务信号。"""
@@ -135,6 +175,189 @@ class PacketCapturePage(QFrame):
         """任务终局弹窗告知最终结果，主线程调用，不展示敏感内容。"""
 
         MessageDialog(str(title), str(text), self).exec()
+
+    def _save_crack_settings(self):
+        """保存跑包普通设置；字典顺序、设备、档位与目标列表一起落盘，不含密码。"""
+
+        self.settings["crack"].update(self.crack_tab.collect_settings())
+        self.settings["crack"]["targets"] = self.crack_service.saved_targets_snapshot()
+        self._save_settings_with_feedback()
+
+    def _retry_crack_targets(self, indexes):
+        """把选中的目标打回待跑；正在跑的不动。"""
+
+        self.crack_service.reset_targets(tuple(indexes or ()))
+        self._save_crack_settings()
+        self.crack_info_panel.append_info("已将选中目标打回待跑。", "info")
+
+    def _clear_finished_crack_targets(self):
+        """清空已跑出/已跑完的目标。"""
+
+        removed = self.crack_service.clear_finished()
+        if removed:
+            self._save_crack_settings()
+            self.crack_info_panel.append_info(f"已清空 {removed} 个已完成目标。", "info")
+
+    def _crack_settings(self):
+        """返回跑包页当前配置并同步保存，确保任务读到最新选择。"""
+
+        self._save_crack_settings()
+        return self.crack_tab.collect_settings()
+
+    def _handle_crack_action(self, action):
+        """在主线程处理跑包页动作；确认与配置保存都在 worker 启动前完成。"""
+
+        if action == "import":
+            self._import_crack_files()
+            return
+        if action == "start":
+            settings = self._crack_settings()
+            # 拒绝原因由服务逐条播报，这里不再补笼统提示。
+            self.crack_service.start_async(settings)
+            return
+        if action == "pause":
+            if not self.crack_service.set_paused(True):
+                self.crack_info_panel.append_info("当前没有可暂停的跑包任务。", "warning")
+            return
+        if action == "resume":
+            if not self.crack_service.set_paused(False):
+                self.crack_info_panel.append_info("当前没有可继续的跑包任务。", "warning")
+            return
+        if action == "stop":
+            if not self.crack_service.stop_async():
+                self.crack_info_panel.append_info("当前没有运行中的跑包任务。", "warning")
+            return
+        if action == "clear":
+            removed = self.crack_service.clear_targets()
+            if removed:
+                self._save_crack_settings()
+            self.crack_info_panel.append_info(
+                f"已清空 {removed} 个未开始目标。" if removed else "没有可清空的未开始目标。", "info")
+            return
+        if action == "open_output_dir":
+            self._open_crack_output_dir()
+            return
+        if action == "probe_devices":
+            settings = self.crack_tab.collect_settings()
+            if not self.crack_service.probe_devices_async(settings.get("hashcat_path", "")):
+                self.crack_settings_info_panel.append_info("跑包服务忙，稍后再试。", "warning")
+            return
+        if action == "benchmark":
+            settings = self.crack_tab.collect_settings()
+            if not self.crack_service.benchmark_async(settings.get("hashcat_path", "")):
+                self.crack_settings_info_panel.append_info("跑包服务忙，稍后再试。", "warning")
+            return
+        if action == "note_no_gpu":
+            self.crack_settings_info_panel.append_info(
+                "已检测到 CPU，未检测到兼容 GPU，已切到 CPU；GPU 是否可用取决于硬件、计算运行时及虚拟机透传情况。", "warning")
+            return
+        self.crack_info_panel.append_info(f"功能尚未接入：{action}", "warning")
+
+    def _delete_crack_targets(self, indexes):
+        """删除选中的跑包目标；正在跑的不动，删除后自动保存。"""
+
+        removed = self.crack_service.remove_targets(tuple(indexes or ()))
+        if removed:
+            self._save_crack_settings()
+            self.crack_info_panel.append_info(f"已删除 {removed} 个目标。", "info")
+
+    def _import_crack_files(self):
+        """选择握手文件并导入；cap 信号名先按包内信标自动识别，缺失才弹窗。
+
+        22000/hccapx 的信号名就在文件内容里，无需确认；主线程只做轻量预扫，
+        重活仍进后台。
+        """
+
+        from pathlib import Path
+
+        from modules.crack_services.hash_import import suggest_cap_ssids, supported_suffixes
+        from modules.main_pages.packet_capture.crack.ssid_dialog import SsidConfirmDialog
+
+        suffixes = " ".join(f"*{suffix}" for suffix in supported_suffixes())
+        selected, _ = QFileDialog.getOpenFileNames(
+            self.window(), "导入握手包", self._crack_import_start_dir(),
+            f"握手包 ({suffixes});;所有文件 (*.*)")
+        if not selected:
+            return
+        from modules.config_manager import make_portable_path
+
+        self.settings["crack"]["import_dir"] = make_portable_path(Path(selected[0]).parent)
+        self._save_settings_with_feedback()
+        caps = [path for path in selected if Path(path).suffix.lower() in {".cap", ".pcap", ".pcapng"}]
+        others = [path for path in selected if path not in caps]
+        ssid_map = {}
+        if caps:
+            ssid_map = {key: value for key, value in suggest_cap_ssids(caps).items() if value}
+            missing = [path for path in caps if str(Path(path)) not in ssid_map]
+            if missing:
+                dialog = SsidConfirmDialog(missing, self)
+                if dialog.exec() != SsidConfirmDialog.Accepted:
+                    return
+                ssid_map.update({key: value for key, value in dialog.ssid_map().items() if value})
+            else:
+                names = ", ".join(sorted({ssid for ssid in ssid_map.values()}))
+                self.crack_info_panel.append_info(f"信号名已从包内信标自动识别：{names}。", "info")
+        ready = list(caps) + others
+        if not ready:
+            return
+        settings = self._crack_settings()
+        if not self.crack_service.import_files_async(ready, settings, ssid_map):
+            self.crack_info_panel.append_info("跑包服务忙，稍后再试。", "warning")
+
+    def _crack_import_start_dir(self):
+        """导入框起始目录：上次位置 > 抓包保存路径 > 系统下载，不存在自动降级。"""
+
+        candidates = []
+        try:
+            candidates.append(str(CaptureSettingsManager.resolve_path(
+                self.settings.get("crack", {}).get("import_dir", ""))))
+        except (OSError, ValueError):
+            pass
+        try:
+            candidates.append(str(CaptureSettingsManager.normalized_output_dir(
+                self.settings.get("openwrt", {}).get("output_dir", ""))))
+        except (OSError, ValueError):
+            pass
+        for candidate in candidates:
+            if candidate and Path(candidate).is_dir():
+                return candidate
+        downloads = Path.home() / "Downloads"
+        return str(downloads if downloads.is_dir() else Path.home())
+
+    def _show_crack_password(self, display, result_file, key):
+        """一次性取走密码并弹窗展示；关闭即忘，不写日志。"""
+
+        from modules.main_pages.packet_capture.crack.result_dialog import CrackResultDialog
+
+        password = self.crack_service.take_found_password(key)
+        dialog = CrackResultDialog(display, password, result_file, self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.password_edit.clear()
+            dialog.deleteLater()
+
+    def _open_crack_result_directory(self, directory):
+        """响应已保存结果的目录请求，打开失败只在信息窗报告。"""
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(directory)):
+            self.crack_info_panel.append_info(f"打开结果目录失败：{directory}。请手动检查目录。", "error")
+
+    def _open_crack_output_dir(self):
+        """打开跑包结果保存目录；目录不存在则先创建，无效则明确提示。"""
+
+        from pathlib import Path
+
+        settings = self.crack_tab.collect_settings()
+        try:
+            directory = Path(
+                str(CaptureSettingsManager.normalized_output_dir(settings.get("output_dir")))
+            )
+            directory.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            self.crack_info_panel.append_info(f"结果目录无效：{exc}", "error")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
+            self.crack_info_panel.append_info(f"打开保存目录失败：{directory}", "error")
 
     def _save_openwrt_settings(self):
         """保存 OpenWrt 普通设置，明确不收集密码控件内容。"""
@@ -193,8 +416,25 @@ class PacketCapturePage(QFrame):
         if action == "password":
             self._start_openwrt_password()
             return
+        if action in {"pause_password", "resume_password"}:
+            self.capture_service.set_openwrt_password_paused(action == "pause_password")
+            return
+        if action == "wps":
+            self._start_openwrt_wps("second")
+            return
+        if action == "advanced_wps_confirmed":
+            dialog_mode = str(
+                (self.settings.get("openwrt", {}) or {}).get("wps_defaults", {}).get("mode", "normal")
+            )
+            self._start_openwrt_wps(
+                {"normal": "normal", "quick": "second", "offline": "offline"}.get(dialog_mode, "normal")
+            )
+            return
         if action == "install_dependencies":
             self._install_openwrt_dependencies()
+            return
+        if action == "uninstall_dependencies":
+            self._uninstall_openwrt_dependencies()
             return
         if action == "open_output_dir":
             self._open_output_dir()
@@ -208,6 +448,8 @@ class PacketCapturePage(QFrame):
                     task_name = "定向任务"
                 elif task_type == "password_verify":
                     task_name = "猜密码任务"
+                elif task_type == "wps":
+                    task_name = "WPS 任务"
                 else:
                     task_name = "Wi-Fi 扫描"
                 self.info_panel.append_info(
@@ -307,6 +549,58 @@ class PacketCapturePage(QFrame):
                 return True
         return False
 
+    @staticmethod
+    def _local_wifi_link():
+        """返回本机 Wi-Fi 连接的 (频段, 信号名)，有线/未连接/读失败返回空串。"""
+
+        try:
+            from modules.platform_services.windows_wifi_capture import get_connected_wifi_band
+            band, ssid, _channel = get_connected_wifi_band()
+            return str(band or ""), str(ssid or "")
+        except Exception:
+            return "", ""
+
+    def _resolve_scan_band(self, settings):
+        """本机 WiFi 与扫描同频时给换频段/继续扫两个选项，恒继续扫描。
+
+        是按钮自动切换到另一频段并保存后扫描；否按钮和点 X 关闭都保持原频段扫描
+        （用户自己换网，扫描本身无害、可随时停止）。撞不上直接返回。
+        """
+
+        band = "5G" if settings.get("band") == "5G" else "2.4G"
+        local_band, local_ssid = self._local_wifi_link()
+        if not local_band or local_band != band:
+            return
+        other = "2.4G" if band == "5G" else "5G"
+        where = f"（{local_ssid}）" if local_ssid else ""
+        if ConfirmDialog(
+            "同频提醒",
+            f"本机正连{band} WiFi{where}：扫描可以进行，但随后抓{band}的包会断开本机连接。\n\n"
+            f"选“是”切换到{other}并扫描；选“否”保持{band}扫描（你自己把 WiFi 换到{other}后再抓包）。",
+            self,
+            yes_text=f"切换到{other}并扫描",
+            no_text=f"保持{band}扫描",
+        ).exec() == ConfirmDialog.Accepted:
+            settings["band"] = other
+            self.openwrt_tab.capture_page.tools.band_combo.setCurrentText(other)
+            self._save_openwrt_settings()
+
+    def _blocked_by_same_band(self, task_band, task_name):
+        """本机 WiFi 与抓包频段相同时弹窗阻止，返回 True 表示已阻止。"""
+
+        local_band, local_ssid = self._local_wifi_link()
+        if not local_band or local_band != task_band:
+            return False
+        where = f"（{local_ssid}）" if local_ssid else ""
+        other = "2.4G" if task_band == "5G" else "5G"
+        message = (
+            f"检测到本机正连{task_band} WiFi{where}，{task_name}会中断本机网络，已阻止启动。\n\n"
+            f"请先把电脑切到{other} WiFi 后再开始。"
+        )
+        self.info_panel.append_info(message, "warning")
+        MessageDialog("同频会断网", message, self).exec()
+        return True
+
     def _start_openwrt_scan(self):
         """主线程确认无线运行态变更后启动扫描 worker。"""
 
@@ -323,6 +617,7 @@ class PacketCapturePage(QFrame):
             return
         if self._require_feature_dependencies("scan", "信号扫描"):
             return
+        self._resolve_scan_band(settings)
         if not bool(settings.get("skip_scan_confirmation", False)):
             dialog = ConfirmDialog(
                 "开始 Wi-Fi 扫描",
@@ -369,6 +664,8 @@ class PacketCapturePage(QFrame):
             return
         mode_text = "所选目标" if selected else "当前频段"
         band = "5G" if settings.get("band") == "5G" else "2.4G"
+        if self._blocked_by_same_band(band, "PMKID 抓包"):
+            return
         takeover = self._pmkid_takeover_need(snapshot, band)
         if takeover is None:
             message = "设备无线信息缺失，无法判断是否需要接管无线网卡，请重新连接后再试。"
@@ -461,6 +758,10 @@ class PacketCapturePage(QFrame):
         target_points = [
             point for point in snapshot.access_points if point.bssid in selected
         ]
+        # 同频拦截：任一目标频段撞本机 WiFi 就阻止，本机换网后重进。
+        for task_band in sorted({str(point.band or "") for point in target_points}):
+            if task_band and self._blocked_by_same_band(task_band, "常规抓包"):
+                return
         takeovers = []
         for point in target_points:
             takeover = self._needs_radio_takeover(snapshot, point)
@@ -559,6 +860,12 @@ class PacketCapturePage(QFrame):
             self.info_panel.append_info(message, "warning")
             MessageDialog("请选择目标", message, self).exec()
             return
+        bands = sorted(
+            {str(point.band or "") for point in snapshot.access_points if point.bssid in selected}
+        )
+        for task_band in bands:
+            if task_band and self._blocked_by_same_band(task_band, "猜密码"):
+                return
         dictionary = str(settings.get("password_dictionary") or "").strip()
         if not dictionary or not Path(dictionary).is_file():
             message = "密码字典不存在，请先在“抓包设置 → 猜密码设置”中选择字典文件。"
@@ -596,6 +903,64 @@ class PacketCapturePage(QFrame):
         if not self.capture_service.capture_openwrt_password_async(settings, selected):
             self.info_panel.append_info("当前任务条件不满足或已有任务运行，不能开始猜密码。", "warning")
 
+    def _start_openwrt_wps(self, mode):
+        """验证连接、目标与同频后，在主线程确认授权并启动 WPS 任务。
+
+        参数 mode 是 second/normal/offline/combo。耗时很长且部分路由器会锁定
+        WPS，只测自有或已获明确授权的网络。
+        """
+
+        snapshot = self.capture_service.openwrt_snapshot
+        if snapshot.connection_state.value != "connected":
+            message = "开始 WPS 前，请先在“路由器登录”中登录 OpenWrt 路由器。"
+            self.info_panel.append_info(message, "warning")
+            MessageDialog("请先登录路由器", message, self).exec()
+            self.openwrt_tab.tabs.setCurrentIndex(0)
+            self.openwrt_tab.login_page.connection.login_button.setFocus()
+            return
+        settings = self.openwrt_tab.connection_settings()
+        selected = tuple(point.bssid for point in snapshot.access_points if point.selected)
+        if not selected:
+            message = "WPS 需要至少选择一个已扫描目标，请先扫描并在结果表中勾选支持 WPS 的目标。"
+            self.info_panel.append_info(message, "warning")
+            MessageDialog("请选择目标", message, self).exec()
+            return
+        bands = sorted(
+            {str(point.band or "") for point in snapshot.access_points if point.bssid in selected}
+        )
+        for task_band in bands:
+            if task_band and self._blocked_by_same_band(task_band, "WPS"):
+                return
+        names = [
+            point.ssid or point.bssid
+            for point in snapshot.access_points
+            if point.bssid in selected
+        ][:3]
+        scope_text = "、".join(names)
+        if len(selected) > 3:
+            scope_text += f"等 {len(selected)} 个目标"
+        mode_text = {"normal": "常规 Pin", "second": "秒 Pin", "offline": "离线 Pin"}.get(mode, "组合 Pin")
+        if ConfirmDialog(
+            f"开始{mode_text}（高风险）",
+            f"将对{scope_text}逐个跑 {mode_text}。\n\n"
+            "耗时很长（分钟到小时级），期间占用无线网卡；部分路由器会锁定 WPS，"
+            "导致后续正常连接都受影响。只能用于自有或已获明确授权的网络。\n\n"
+            "请确认你拥有相关设备和网络的管理或测试授权。",
+            self,
+            yes_text="确认并开始",
+            no_text="取消",
+        ).exec() != ConfirmDialog.Accepted:
+            return
+        try:
+            settings["resolved_output_dir"] = str(
+                CaptureSettingsManager.normalized_output_dir(settings.get("output_dir"))
+            )
+        except Exception as exc:
+            self.info_panel.append_info(f"结果目录无效：{exc}", "error")
+            return
+        if not self.capture_service.capture_openwrt_wps_async(settings, selected, mode):
+            self.info_panel.append_info("当前任务条件不满足或已有任务运行，不能开始 WPS。", "warning")
+
     def _install_openwrt_dependencies(self):
         """主线程列出缺失包并确认后启动后台安装；播报进设置信息窗。"""
 
@@ -630,6 +995,46 @@ class PacketCapturePage(QFrame):
         if not self.capture_service.dependency_service.install_async(features):
             self.settings_info_panel.append_info(
                 "当前已有任务运行或连接已断开，不能开始安装。", "warning")
+
+    def _uninstall_openwrt_dependencies(self):
+        """主线程列出已装包并确认后启动后台卸载；播报进设置信息窗。"""
+
+        snapshot = self.capture_service.openwrt_snapshot
+        if snapshot.connection_state.value != "connected":
+            message = "卸载路由器依赖前，请先在“路由器登录”中登录 OpenWrt 路由器。"
+            self.settings_info_panel.append_info(message, "warning")
+            MessageDialog("请先登录路由器", message, self).exec()
+            return
+        installed = self.capture_service.dependency_service.installed_packages(
+            snapshot.dependencies)
+        if not installed:
+            self.settings_info_panel.append_info("路由器上没有可卸载的抓包依赖。", "success")
+            return
+        from modules.main_pages.packet_capture.openwrt.package_select_dialog import (
+            PackageSelectDialog,
+        )
+        extra = ""
+        if "openssh-sftp-server" in installed:
+            extra = "\n\n注意：卸掉文件同步后它不可用，重装即恢复；SSH 命令通道不受影响。"
+        items = [(name, _PACKAGE_PURPOSES.get(name, "")) for name in installed]
+        dialog = PackageSelectDialog(
+            "卸载路由器依赖",
+            "勾选要卸载的软件包，只卸这几个具名工具包，不碰依赖库、不升级其他软件、"
+            "不改任何配置；卸载中不要断电或重启路由器。" + extra,
+            items,
+            self,
+        )
+        if dialog.exec() != PackageSelectDialog.Accepted:
+            return
+        selected = dialog.selected_packages()
+        if not selected:
+            self.settings_info_panel.append_info("未选择任何软件包。", "info")
+            return
+        settings = self.openwrt_tab.connection_settings()
+        features = settings.get("enabled_features", {})
+        if not self.capture_service.dependency_service.uninstall_async(features, selected):
+            self.settings_info_panel.append_info(
+                "当前已有任务运行或连接已断开，不能开始卸载。", "warning")
     def _report_unhandled_action(self, action):
         """未接入动作的防御性反馈，发到动作所在的页面信息窗。"""
 
@@ -753,6 +1158,7 @@ class PacketCapturePage(QFrame):
             # 否则后续高级 Pin 和内部标签仍读取保存前旧对象。
             self.openwrt_tab.settings = self.settings["openwrt"]
             self.openwrt_tab.capture_page.settings = self.settings["openwrt"]
+            self.crack_tab.settings = self.settings["crack"]
             return True
         except OSError as exc:
             MessageDialog(
@@ -784,19 +1190,24 @@ class PacketCapturePage(QFrame):
     def apply_scale(self):
         """应用主窗口最新缩放管理器并刷新页面尺寸和字体。"""
 
-        for panel in (self.info_panel, self.settings_info_panel, self.signal_info_panel):
+        for panel in (self.info_panel, self.settings_info_panel, self.signal_info_panel,
+                        self.crack_info_panel, self.crack_settings_info_panel):
             panel._scale_manager = self.scale_manager
         self.style_mgr.apply_scale()
 
     def has_background_activity(self):
-        """返回常驻抓包服务是否忙，用于页面空闲回收判断。"""
+        """返回常驻抓包或跑包服务是否忙，用于页面空闲回收判断。"""
 
-        return self.capture_service.is_busy
+        return self.capture_service.is_busy or self.crack_service.is_busy
 
     def dispose(self):
-        """页面级空闲释放前断开长期服务信号，不停止后台抓包会话。"""
+        """页面级空闲释放前断开长期服务信号，不停止后台抓包与跑包会话。"""
 
+        self.openwrt_tab.settings_page.cancel_preview()
         self.openwrt_tab.dispose()
+        self.crack_tab.dispose()
+        self.capture_service.verifiedHistoryChanged.disconnect(self._save_openwrt_settings)
+        self.capture_service.taskFinishedNotice.disconnect(self._show_task_result_notice)
         try:
             self.capture_service.messageGenerated.disconnect(self.info_panel.append_info)
             self.capture_service.settingsMessageGenerated.disconnect(
@@ -805,5 +1216,11 @@ class PacketCapturePage(QFrame):
             self.capture_service.openwrtFingerprintRequired.disconnect(
                 self._confirm_openwrt_fingerprint
             )
+            self.crack_service.messageGenerated.disconnect(self.crack_info_panel.append_info)
+            self.crack_service.settingsMessageGenerated.disconnect(self.crack_settings_info_panel.append_info)
+            self.crack_service.taskFinishedNotice.disconnect(self._show_task_result_notice)
+            self.crack_service.passwordFound.disconnect(self._show_crack_password)
+            self.crack_service.targetsChanged.disconnect(self._save_crack_settings)
+            self.crack_service.resultDirectoryRequested.disconnect(self._open_crack_result_directory)
         except (RuntimeError, TypeError):
             pass

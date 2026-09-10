@@ -62,6 +62,12 @@
 - 仅修改局部逻辑时执行相关编译和定向验证；不要自动运行完整构建。发布、依赖收集或打包逻辑变化时才运行 `python scripts/build_release.py`。
 - 无测试框架；常用命令：`python main.py`、`python -m py_compile .\main.py`。
 
+## 打包交付
+
+- 每次打包（包括测试包和正式发布包）都必须同步生成一份 ZIP 压缩包，无需用户再次提出要求；不能只交付 EXE 或发布目录。
+- 压缩包放在 `dist/`，文件名包含 WinBox 版本号；内容取自本次构建的完整发布目录，包含运行所需资源和依赖，解压后可运行。
+- 交付前验证压缩包完整性及必要文件；最终回复提供压缩包路径和大小。压缩或校验失败时明确说明打包交付未完成，不得宣称全部成功。
+
 ## 更新脚本工作目录
 
 - `user_scripts/update/` 是随包只读资源目录，不写下载包、解压文件、临时文件或运行中结果。
@@ -91,4 +97,3 @@ POST: 更新后删除 → 额外复制 → 重命名 → 快捷方式 → 添加
 - 调用 `ensure_persistent_allow_rules()` / `remove_persistent_allow_rules()` 时使用稳定且唯一的 owner、解析后的绝对路径，并确认 EXE 存在。
 - 防火墙修改需验证策略源、`gpupdate`、ActiveStore、UAC 取消/超时和旧规则清理。
 - 发布包不依赖旧版外置 PowerShell helper。
-

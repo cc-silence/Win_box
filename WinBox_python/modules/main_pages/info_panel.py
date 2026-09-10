@@ -121,6 +121,8 @@ class InfoPanel(QFrame):
         self.zoom_in_btn.clicked.connect(lambda: self._change_font_size(1))
         self.info_box.setContextMenuPolicy(Qt.CustomContextMenu)
         self.info_box.customContextMenuRequested.connect(self._show_context_menu)
+        # 长任务逐目标播报会无限堆行；保留最近 2000 行，超出时自动丢弃最旧的。
+        self.info_box.setMaximumBlockCount(2000)
 
         self._apply_font()
 

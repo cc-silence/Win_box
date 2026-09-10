@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import re
 from pathlib import Path
 
 from modules.capture_services.openwrt.command_builder import quote_argument
@@ -19,6 +20,15 @@ from modules.capture_services.openwrt.signal_package_feed import (
 DEPENDENCY_PACKAGE_DIR = "/tmp/winbox-dependency-pkgs"
 # 在线安装空间底线：抓包包体积大，按固定值预检。
 ONLINE_MIN_OVERLAY_KB = 32 * 1024
+
+
+def _removable_packages():
+    """可卸载白名单：4 个具名工具包；依赖库永远不在内。"""
+    names = set()
+    for packages in OpenWrtDependencyManager.FEATURE_PACKAGES.values():
+        names.update(packages)
+    names.add("openssh-sftp-server")
+    return frozenset(names)
 
 
 class OpenWrtDependencyManager:
@@ -52,10 +62,16 @@ class OpenWrtDependencyManager:
                     packages.append(package)
         return tuple(packages)
 
-    def check(self, enabled_features, sftp_available, cancel_event=None):
-        """通过只读 `command -v` 检查启用功能的真实命令。
+    # 系统自带命令不查版本（无意义），只确认存在且可执行。
+    _BASE_COMMANDS = frozenset({"uci", "wifi", "ip"})
 
-        返回值：DependencyInfo 元组。副作用：只执行远端只读查询，不运行 opkg update/install。
+    def check(self, enabled_features, sftp_available, cancel_event=None):
+        """检查启用功能的真实命令：存在、可执行、版本号。
+
+        只认 `command -v` 找到且 `test -x` 通过的命令；版本号用 `--version`/`-v`
+        探测，探不到只记“版本未知”，不判缺失。坏的（存在但不可执行）按缺失处理，
+        走安装覆盖修复。返回值：DependencyInfo 元组。副作用：只执行远端只读查询，
+        不运行 opkg update/install。
         """
 
         results = []
@@ -71,27 +87,34 @@ class OpenWrtDependencyManager:
                 continue
             commands = self.FEATURE_COMMANDS.get(feature, ())
             missing_commands = []
+            versions = []
             for command in commands:
-                result = self.command_runner.run(
-                    f"dependency_{command}",
-                    f"command -v {command} >/dev/null 2>&1",
-                    timeout=10,
-                    cancel_event=cancel_event,
-                )
-                if result.cancelled:
-                    raise RuntimeError("OpenWrt 依赖检测已取消。")
-                if result.timed_out:
-                    raise RuntimeError(f"检测 OpenWrt 命令 {command} 超时。")
-                if result.exit_code != 0:
+                state, version = self._probe_command(command, cancel_event)
+                if state == "missing":
                     missing_commands.append(command)
+                elif state == "broken":
+                    missing_commands.append(f"{command}（存在但不可执行）")
+                elif version:
+                    versions.append(f"{command} {version}")
             packages = self.FEATURE_PACKAGES.get(feature, ()) if missing_commands else ()
+            if missing_commands:
+                detail = "缺少命令：" + "、".join(missing_commands)
+            elif versions:
+                detail = "命令可用：" + "、".join(versions)
+            else:
+                detail = "命令可用"
+            if feature == "pmkid" and not missing_commands:
+                detail += (
+                    "；已安装仅表示找到可执行命令；"
+                    "不代表 hcxdumptool 与当前路由器固件、无线驱动的无线 API 兼容性已验证。"
+                )
             results.append(
                 DependencyInfo(
                     feature,
                     display_name,
                     DependencyState.MISSING if missing_commands else DependencyState.READY,
                     tuple(packages),
-                    "缺少命令：" + "、".join(missing_commands) if missing_commands else "命令可用",
+                    detail,
                 )
             )
         results.append(
@@ -112,6 +135,54 @@ class OpenWrtDependencyManager:
             )
         )
         return tuple(results)
+
+    def _probe_command(self, command, cancel_event):
+        """探测单个命令，返回 (missing|broken|ready, 版本或空串)。
+
+        系统自带命令只确认存在且可执行，不查版本。版本用 `--version`/`-v` 探测，
+        探不到记空串（调用方显示“版本未知”仍判可用）。取消与超时直接抛错。
+        """
+
+        result = self.command_runner.run(
+            f"dependency_{command}",
+            f"p=$(command -v {command} 2>/dev/null); "
+            f"[ -z \"$p\" ] && echo MISSING || "
+            f"([ -x \"$p\" ] && echo \"OK:$p\" || echo BROKEN)",
+            timeout=10,
+            cancel_event=cancel_event,
+        )
+        if result.cancelled:
+            raise RuntimeError("OpenWrt 依赖检测已取消。")
+        if result.timed_out:
+            raise RuntimeError(f"检测 OpenWrt 命令 {command} 超时。")
+        lines = [line.strip() for line in (result.stdout or "").splitlines()]
+        if "MISSING" in lines or not lines:
+            return "missing", ""
+        if "BROKEN" in lines:
+            return "broken", ""
+        if result.exit_code != 0:
+            return "missing", ""
+        if command in self._BASE_COMMANDS:
+            return "ready", "系统自带"
+        version = self._probe_version(command, cancel_event)
+        return "ready", version or "版本未知"
+
+    def _probe_version(self, command, cancel_event):
+        """读命令版本号，读不到返回空串，不抛异常。"""
+
+        try:
+            result = self.command_runner.run(
+                f"dependency_{command}_version",
+                f"({command} --version 2>&1 || {command} -v 2>&1 || true) | head -n 3",
+                timeout=10,
+                cancel_event=cancel_event,
+            )
+        except Exception:
+            return ""
+        if result.cancelled or result.timed_out:
+            return ""
+        match = re.search(r"(\d+\.\d+(?:\.\d+)?)", result.stdout or "")
+        return match.group(1) if match else ""
 
     def install_all(self, enabled_features, sftp_available, device, cache_dir,
                     cancel_event, message=None, uploader=None):
@@ -139,7 +210,76 @@ class OpenWrtDependencyManager:
                 wanted, device, cache_dir, sftp_available, cancel_event, tell,
                 uploader)
         tell("正在复测依赖…", "info")
+        sftp_available = self._probe_sftp(cancel_event, sftp_available)
         return self.check(enabled_features, sftp_available, cancel_event)
+
+    def uninstall_packages(self, enabled_features, sftp_available, cancel_event,
+                           message=None, selected=None):
+        """确认后卸载选中的抓包依赖，卸完复测返回最新清单。
+
+        selected 为空表示全卸已装项；非空时只卸其中已装的，未知包名直接拒绝。
+        只卸白名单具名工具包，不碰依赖库，不用 --autoremove/--force。
+        """
+        tell = message or (lambda _text, _level: None)
+        tell("正在检查已装依赖…", "info")
+        installed = []
+        for item in self.check(enabled_features, sftp_available, cancel_event):
+            if item.state.value != "ready":
+                continue
+            if item.key == "sftp":
+                packages = ("openssh-sftp-server",)
+            else:
+                packages = self.FEATURE_PACKAGES.get(item.key, ())
+            for package in packages:
+                if package not in installed:
+                    installed.append(str(package))
+        if selected is None:
+            targets = list(installed)
+        else:
+            unknown = [name for name in selected if name not in _removable_packages()]
+            if unknown:
+                raise SignalError(
+                    "environment",
+                    "拒绝卸载未知软件包：" + "、".join(unknown) + "；只允许卸载具名工具包。")
+            targets = [name for name in selected if name in installed]
+            skipped = [name for name in selected if name not in installed]
+            for name in skipped:
+                tell(f"{name} 未安装，跳过。", "info")
+        if not targets:
+            tell("没有可卸载的抓包依赖。", "success")
+            return self.check(enabled_features, sftp_available, cancel_event)
+        tell("本次卸载：" + "、".join(targets) + "。", "info")
+        if "openssh-sftp-server" in targets:
+            tell("注意：卸载后文件同步不可用，重装即恢复；SSH 命令通道不受影响。", "warning")
+        self._preflight(0, cancel_event)
+        total = len(targets)
+        for position, package in enumerate(targets, start=1):
+            tell(f"正在卸载 {package}（第 {position}/{total} 个）…", "info")
+            self._execute_stage(
+                "dependency_uninstall_" + package,
+                "opkg remove " + quote_argument(package),
+                120, cancel_event, f"卸载 {package}")
+            tell(f"{package} 卸载完成。", "success")
+        sftp_available = self._probe_sftp(cancel_event, sftp_available)
+        tell("正在复测依赖…", "info")
+        return self.check(enabled_features, sftp_available, cancel_event)
+
+    def _probe_sftp(self, cancel_event, default):
+        """重探 SFTP 子系统；拿不到执行器时沿用旧值，不瞎判。"""
+        ssh_client = getattr(self.command_runner, "ssh_client", None)
+        if ssh_client is None:
+            return bool(default)
+        try:
+            ssh_client.open_sftp(timeout=10, cancel_event=cancel_event)
+            return True
+        except Exception:
+            try:
+                connected = bool(ssh_client.connected)
+            except Exception:
+                connected = False
+            if not connected:
+                raise SignalError("transport", "路由器远程连接已断开。") from None
+            return False
 
     @staticmethod
     def _missing_packages(checked):
@@ -155,6 +295,7 @@ class OpenWrtDependencyManager:
     def _install_online(self, packages, cancel_event, tell):
         """opkg 更新源后逐包安装；联网失败转 offline_retry，其他失败诚实报错。"""
         self._preflight(ONLINE_MIN_OVERLAY_KB, cancel_event)
+        tell("正在更新软件源…", "info")
         try:
             self._execute_stage(
                 "dependency_update", "opkg update", 180, cancel_event, "更新软件源")
@@ -197,7 +338,7 @@ class OpenWrtDependencyManager:
             paths = download_profile_packages(
                 profile, parse_installed(installed_text),
                 cache_dir or default_cache_dir(), cancel_event=cancel_event,
-                wanted=tuple(wanted))
+                wanted=tuple(wanted), message=tell)
         except ValueError as exc:
             raise SignalError("environment", str(exc)) from None
         except RuntimeError as exc:
@@ -232,10 +373,10 @@ class OpenWrtDependencyManager:
                             tell("文件传输中断，改用命令通道继续。", "warning")
                             sftp_ok = False
                             self._exec_push(str(path), DEPENDENCY_PACKAGE_DIR + "/" + path.name,
-                                            cancel_event)
+                                            cancel_event, tell)
                     else:
                         self._exec_push(str(path), DEPENDENCY_PACKAGE_DIR + "/" + path.name,
-                                        cancel_event)
+                                        cancel_event, tell)
             for position, path in enumerate(paths, start=1):
                 tell(f"正在安装 {path.name}（第 {position}/{total} 个）…", "info")
                 self._execute_stage(
@@ -282,7 +423,11 @@ class OpenWrtDependencyManager:
         return getattr(getattr(self, "command_runner", None), "ssh_client", None) is not None
 
     def _sftp_upload(self, local_path, remote_path):
-        """经执行器 SSH 客户端上传单个文件；失败抛 transport 由上层转命令通道。"""
+        """经执行器 SSH 客户端上传单个文件；失败抛 transport 由上层转命令通道。
+
+        成功不关闭共享句柄（复用长连接）；失败先丢弃缓存句柄再报错，
+        否则后一个文件必死。
+        """
         ssh_client = getattr(self.command_runner, "ssh_client", None)
         if ssh_client is None:
             raise SignalError("transport", "远程连接不可用，无法传输安装包。")
@@ -293,15 +438,19 @@ class OpenWrtDependencyManager:
         try:
             sftp.put(local_path, remote_path)
         except Exception:
-            raise SignalError("transport", "安装包传输中断。") from None
-        finally:
             try:
-                sftp.close()
+                ssh_client.drop_sftp()
             except Exception:
                 pass
+            raise SignalError("transport", "安装包传输中断。") from None
 
-    def _exec_push(self, local_path, remote_path, cancel_event):
-        """无 SFTP 时用命令通道分片传文件；验 sha256，不对版直接失败。"""
+    def _exec_push(self, local_path, remote_path, cancel_event, message=None):
+        """无 SFTP 时用命令通道分片传文件；验 sha256，不对版直接失败。
+
+        分片进度逐段播报，长文件传输不再静默；取消只在片间检查，不掐断片内写入。
+        """
+        tell = message or (lambda _text, _level: None)
+        name = Path(local_path).name
         digest = hashlib.sha256(Path(local_path).read_bytes()).hexdigest()
         chunks = base64.b64encode(Path(local_path).read_bytes()).decode("ascii")
         remote_tmp = remote_path + ".b64"
@@ -309,8 +458,13 @@ class OpenWrtDependencyManager:
             "dependency_push_init",
             "rm -f " + quote_argument(remote_tmp) + " " + quote_argument(remote_path),
             30, cancel_event)
-        step = 48 * 1024
-        for offset in range(0, len(chunks), step):
+        # Dropbear 的 exec 请求会把整条 shell 命令放进一个 SSH channel request。
+        # 48KB 的 base64 参数在部分精简固件上超过服务端接受上限，首片就会被断开；
+        # 8KB 留足 shell 转义和请求头余量，牺牲少量轮次换兼容性。
+        step = 8 * 1024
+        total_parts = max(1, (len(chunks) + step - 1) // step)
+        tell(f"正在命令通道传输 {name}（共 {total_parts} 片）…", "info")
+        for number, offset in enumerate(range(0, len(chunks), step), start=1):
             if cancel_event is not None and cancel_event.is_set():
                 raise SignalError("cancelled", "依赖安装已取消。")
             self._execute(
@@ -318,6 +472,9 @@ class OpenWrtDependencyManager:
                 "printf '%s' " + quote_argument(chunks[offset:offset + step])
                 + " >> " + quote_argument(remote_tmp),
                 30, cancel_event)
+            if number == 1 or number == total_parts or number % 10 == 0:
+                tell(f"正在命令通道传输 {name}（{number}/{total_parts} 片）…", "info")
+        tell(f"正在合并校验 {name}…", "info")
         self._execute(
             "dependency_push_join",
             "base64 -d " + quote_argument(remote_tmp)
@@ -363,6 +520,11 @@ class OpenWrtDependencyManager:
         if result.timed_out:
             raise SignalError("transport", "路由器命令超时；请检查路由器负载后重试。")
         if result.exit_code != 0:
+            if command_name.startswith("dependency_push_part"):
+                raise SignalError(
+                    "transport",
+                    "命令通道传输片被路由器拒绝；请保留当前日志后重试。",
+                )
             raise SignalError("transport", "路由器命令执行失败；请检查连接和权限后重试。")
         return result.stdout
 

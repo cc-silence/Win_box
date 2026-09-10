@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from modules.capture_services.openwrt.command_builder import normalize_bssid, quote_argument
+from modules.capture_services.openwrt.result_converter import final_results_dir, safe_result_stem
 
 
 # 字典上限：在线逐个试连很慢，超限只取前部并如实告知，避免任务跑到天荒地老。
@@ -58,29 +59,26 @@ class OpenWrtPasswordVerifier:
         self.command_runner = command_runner
 
     @staticmethod
-    def load_candidates(local_path):
+    def load_candidates(local_path, cancel_event=None):
         """读取 Windows 本地字典，返回 (候选元组, 跳过数)。
 
         参数 local_path 是已校验存在的字典文件。只收 8-64 字符的去重非空行
         （WPA 口令长度范围）；超限截断。调用方负责文件存在性校验。
         """
 
-        with open(local_path, "r", encoding="utf-8", errors="replace") as handle:
-            raw = handle.read().splitlines()
         seen = []
+        unique = set()
         skipped = 0
-        for line in raw:
-            text = line.strip().strip("\ufeff")
-            if not text or not 8 <= len(text) <= 64:
-                skipped += 1
-                continue
-            if text in seen:
-                skipped += 1
-                continue
-            seen.append(text)
-            if len(seen) >= _MAX_CANDIDATES:
-                skipped += len(raw) - len(seen) - skipped
-                break
+        with open(local_path, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("字典统计已取消。")
+                text = line.strip().strip("\ufeff")
+                if len(seen) >= _MAX_CANDIDATES or not 8 <= len(text) <= 64 or text in unique:
+                    skipped += 1
+                    continue
+                seen.append(text)
+                unique.add(text)
         return tuple(seen), skipped
 
     def verify_targets(
@@ -91,12 +89,16 @@ class OpenWrtPasswordVerifier:
         local_output_dir,
         cancel_event=None,
         progress_callback=None,
+        target_callback=None,
+        pause_control=None,
     ):
         """对多个已扫描目标逐个在线试密码，返回每目标结局元组。
 
         参数：targets 是 AccessPointInfo 元组；candidates 是口令元组；
         session_id 用于远端唯一命名；local_output_dir 是 Windows 结果目录；
-        cancel_event 取消；progress_callback 接收 PasswordVerifyUpdate。
+        cancel_event 取消；progress_callback 接收 PasswordVerifyUpdate；
+        target_callback(index, entry) 只报告开始（entry 为 None）与实际结局。
+        pause_control 只在目标/候选边界等待，当前候选完成后暂停，恢复阶段不等待。
         副作用：修改路由器 wireless/network/firewall（先唯一备份，finally 恢复）。
         """
 
@@ -111,7 +113,11 @@ class OpenWrtPasswordVerifier:
         try:
             self._backup_configs(backup_dir, cancel_event)
             for index, target in enumerate(targets):
+                if pause_control is not None:
+                    pause_control.checkpoint()
                 self._check_cancel(cancel_event)
+                if target_callback is not None:
+                    target_callback(index, None)
                 outcome = self._verify_single(
                     target,
                     candidates,
@@ -123,11 +129,16 @@ class OpenWrtPasswordVerifier:
                     cancel_event,
                     progress_callback,
                     setup_done,
+                    pause_control,
                 )
                 setup_done = outcome["setup_done"]
                 results.append(outcome["entry"])
+                if target_callback is not None:
+                    target_callback(index, outcome["entry"])
             return tuple(results)
         finally:
+            if pause_control is not None:
+                pause_control.finish()
             errors = self._restore(sta_section, net_name, backup_dir, cancel_event)
             self.last_restore_errors = errors
             if errors and results:
@@ -154,10 +165,9 @@ class OpenWrtPasswordVerifier:
         cancel_event,
         progress_callback,
         setup_done,
+        pause_control=None,
     ):
         """验证单个目标：建 STA 环境（首个目标一次）后逐密码试连。"""
-
-        from modules.capture_services.openwrt.result_converter import safe_result_stem
 
         try:
             bssid = normalize_bssid(target.bssid)
@@ -218,6 +228,8 @@ class OpenWrtPasswordVerifier:
             setup_done = True
         tried = 0
         for password in candidates:
+            if pause_control is not None:
+                pause_control.checkpoint()
             self._check_cancel(cancel_event)
             self._set_credentials(sta_section, ssid, bssid, password, cancel_event)
             tried += 1
@@ -233,10 +245,13 @@ class OpenWrtPasswordVerifier:
                 )
             if self._verify_connection(net_name, cancel_event):
                 stem = safe_result_stem(ssid, bssid)
-                out_path = local_output_dir / f"{stem}-password.txt"
-                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path = final_results_dir(local_output_dir) / f"{stem}-password.txt"
                 # 密码只写结果文件，不进日志、消息和快照。
-                out_path.write_text(f"{ssid}\t{bssid}\t{password}\n", encoding="utf-8")
+                fields = [
+                    value.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
+                    for value in (ssid, bssid, password)
+                ]
+                out_path.write_text("Wi-Fi名称\tMAC\t密码\n" + "\t".join(fields) + "\n", encoding="utf-8")
                 return {
                     "entry": PasswordTargetResult(
                         bssid=bssid,
@@ -362,6 +377,7 @@ class OpenWrtPasswordVerifier:
         for _round in range(14):
             self._check_cancel(cancel_event)
             if self._interface_up(net_name, cancel_event):
+                self._check_cancel(cancel_event)
                 stable += 1
                 # 密码错误有时短暂关联后即断，连续 3 轮都在才算。
                 if stable >= 3:
@@ -384,7 +400,8 @@ class OpenWrtPasswordVerifier:
             )
         except Exception:
             return False
-        if result.cancelled or result.exit_code != 0:
+        self._raise_if_cancelled(result, "在线密码验证已取消。")
+        if result.exit_code != 0:
             return False
         try:
             data = json.loads(result.stdout or "{}")
@@ -512,7 +529,9 @@ class OpenWrtPasswordVerifier:
     def _run(self, name, command, timeout, cancel_event):
         """执行单条远端命令；取消、超时、非零退出一律抛错。"""
 
+        self._check_cancel(cancel_event)
         result = self.command_runner.run(name, command, timeout=timeout, cancel_event=cancel_event)
+        self._check_cancel(cancel_event)
         self._raise_if_cancelled(result, "在线密码验证已取消。")
         if getattr(result, "timed_out", False):
             raise RuntimeError(f"路由器命令超时：{name}。")

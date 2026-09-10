@@ -97,6 +97,143 @@ def read_iface_types(command_runner, cancel_event=None):
     return types
 
 
+def _parse_supported_modes(text):
+    """解析 `iw phy info` 的 Supported interface modes 段，无该段返回 None。
+
+    只认该段内 `* 名称` 行；段结束于首个非空非星号行。返回小写模式名列表。
+    """
+
+    modes = None
+    for line in (text or "").splitlines():
+        if modes is None:
+            if line.strip() == "Supported interface modes:":
+                modes = []
+            continue
+        match = re.match(r"^\s*\*\s*(.+?)\s*$", line)
+        if match:
+            modes.append(match.group(1).lower())
+            continue
+        if not line.strip():
+            continue
+        break
+    return modes
+
+
+def probe_monitor_capability(command_runner, phy, cancel_event=None):
+    """探测单个 phy 是否支持 monitor 模式，返回 (是否支持, 说明)。
+
+    只读 `iw phy <phy> info` 的 Supported interface modes 段。命令失败或输出无
+    模式段时按支持返回并注明（输出格式特殊的驱动不误杀，能否真抓由建后校验与
+    各任务启动检查兜底）；明确列出模式但不含 monitor 时返回不支持。取消时抛异常。
+    """
+
+    name = str(phy or "").strip()
+    if not re.fullmatch(r"phy\d+", name):
+        return False, f"无线 phy 名称不合法：{name or '<空>'}"
+    try:
+        result = command_runner.run(
+            "probe_monitor_capability",
+            f"iw phy {quote_argument(name)} info 2>/dev/null",
+            timeout=10,
+            cancel_event=cancel_event,
+        )
+    except Exception as exc:
+        return True, f"能力探测命令执行失败，按支持处理：{exc}"
+    if result.cancelled:
+        raise RuntimeError("探测 monitor 能力已取消。")
+    if result.exit_code != 0:
+        return True, "读不到 phy 能力输出，按支持处理（建后校验会兜底）。"
+    modes = _parse_supported_modes(result.stdout or "")
+    if modes is None:
+        return True, "能力输出无模式段，按支持处理（建后校验会兜底）。"
+    if "monitor" in modes:
+        return True, "该 phy 支持 monitor 模式。"
+    shown = ", ".join(modes) if modes else "无"
+    return False, f"该 phy 不支持 monitor 模式（支持：{shown}）。"
+
+
+_MONITOR_STATUS_TEXT = {
+    "ready": "正常",
+    "down": "存在但被关闭",
+    "missing": "不存在",
+    "wrong-type": "存在但不是 monitor 类型",
+    "unreadable": "存在但读不出详情",
+}
+
+
+def monitor_status_text(status):
+    """返回 monitor 状态的中文说明，未知状态原样返回。"""
+
+    return _MONITOR_STATUS_TEXT.get(str(status or ""), str(status or ""))
+
+
+def read_monitor_status(command_runner, interface, cancel_event=None):
+    """读取 monitor 接口当前状态，返回 ready/down/missing/wrong-type/unreadable。
+
+    ready=存在且是 monitor 类型；down=存在但被关闭；missing=不存在；
+    wrong-type=存在但不是 monitor；unreadable=存在但读不出详情（保守报告，不猜）。
+    全部只读，不修改任何状态。取消时抛异常。
+    """
+
+    name = str(interface or "").strip()
+    if not name:
+        return "missing"
+    try:
+        info = command_runner.run(
+            "read_monitor_status",
+            f"iw dev {quote_argument(name)} info 2>/dev/null",
+            timeout=8,
+            cancel_event=cancel_event,
+        )
+    except Exception:
+        return "unreadable"
+    if info.cancelled:
+        raise RuntimeError("读取 monitor 状态已取消。")
+    if info.exit_code == 0:
+        if "type monitor" in (info.stdout or ""):
+            return "ready"
+        return "wrong-type"
+    try:
+        link = command_runner.run(
+            "read_monitor_link",
+            f"ip link show dev {quote_argument(name)} 2>/dev/null",
+            timeout=8,
+            cancel_event=cancel_event,
+        )
+    except Exception:
+        return "unreadable"
+    if link.cancelled:
+        raise RuntimeError("读取 monitor 状态已取消。")
+    if link.exit_code != 0:
+        return "missing"
+    if re.search(r"\bstate\s+DOWN\b", link.stdout or ""):
+        return "down"
+    return "unreadable"
+
+
+def monitor_lost_note(command_runner, interface, cancel_event=None):
+    """抓包工具意外退出时复核 M 接口状态，异常则返回定因后缀。
+
+    只读、不修改状态；复核失败或接口正常返回空串，绝不污染原始错误。调用方把
+    返回值直接拼到原错误信息后面即可。
+    """
+
+    try:
+        status = read_monitor_status(command_runner, interface, cancel_event)
+    except Exception:
+        return ""
+    if status == "ready":
+        return ""
+    if status == "missing":
+        return (
+            "；抓包中途 monitor 接口已丢失（可能被无线重载或驱动异常删除），"
+            "请保持抓包期间不改动路由器无线后重试。"
+        )
+    if status == "down":
+        return "；抓包中途 monitor 接口被关闭，请检查是否有其他程序改动无线后重试。"
+    return f"；抓包中途 monitor 接口{monitor_status_text(status)}，请检查无线驱动后重试。"
+
+
 def sta_link_down(command_runner, interface, cancel_event=None):
     """判断 STA 接口是否处于未连接状态，未明确显示未连接时按已连接处理。
 

@@ -95,6 +95,9 @@ class CaptureToolPanel(QWidget):
         risk_label = self._subsection_label("在线密码验证 · 高风险", other_group)
         risk_label.setProperty("risk", True)
         other_layout.addWidget(risk_label)
+        self.password_pause_button = self._button(other_group, "暂停猜密码", "pause_password")
+        self.password_pause_button.hide()
+        other_layout.addWidget(self.password_pause_button)
         self.password_button = self._button(other_group, "开始猜密码", "password")
         self.password_button.setProperty("riskAction", True)
         other_layout.addWidget(self.password_button)
@@ -180,7 +183,7 @@ class CaptureToolPanel(QWidget):
         }
 
 
-    def set_action_availability(self, connected, busy, enabled_features, task_type=""):
+    def set_action_availability(self, connected, busy, enabled_features, task_type="", task_state="", pause_state=""):
         """按连接、任务和功能开关统一控制动作，不自行判断依赖细节。"""
 
         enabled = bool(connected and not busy)
@@ -197,8 +200,25 @@ class CaptureToolPanel(QWidget):
         scan_running = busy and task_type == "wifi_scan"
         pmkid_running = busy and task_type in {"pmkid_global", "pmkid_filter"}
         handshake_running = busy and task_type == "handshake"
+        password_running = busy and task_type == "password_verify"
+        self.password_pause_button.setVisible(password_running)
+        self.password_pause_button.setText({
+            "pausing": "等待暂停…", "paused": "继续猜密码", "cleaning": "正在恢复配置…",
+        }.get(pause_state, "暂停猜密码"))
+        self.password_pause_button.setProperty(
+            "captureAction", "resume_password" if pause_state == "paused" else "pause_password",
+        )
+        self.password_pause_button.setToolTip(
+            "已暂停；点击后从下一候选继续。暂停期间保留临时配置，停止或结束时恢复。"
+            if pause_state == "paused" else
+            "当前候选验证结束后暂停，不提交下一候选；清理阶段不可暂停。"
+        )
+        self._set_button_enabled(
+            self.password_pause_button,
+            password_running and task_state != "stopping" and pause_state in {"running", "paused"},
+        )
         for button, feature in mapping.items():
-            if button in {self.scan_button, self.pmkid_button, self.handshake_button}:
+            if button in {self.scan_button, self.pmkid_button, self.handshake_button, self.password_button}:
                 continue
             self._set_button_enabled(button, enabled and bool(enabled_features.get(feature, False)))
         if scan_running:
@@ -236,12 +256,29 @@ class CaptureToolPanel(QWidget):
                 self.handshake_button,
                 not connected or (not busy and bool(enabled_features.get("handshake", False))),
             )
+        self.password_button.setText(
+            ("正在停止…" if task_state == "stopping" else "停止猜密码")
+            if password_running else "开始猜密码"
+        )
+        self.password_button.setProperty("captureAction", "stop" if password_running else "password")
+        self.password_button.setToolTip(
+            "正在停止猜密码并恢复路由器配置，请等待清理完成。"
+            if password_running and task_state == "stopping" else
+            "停止猜密码并恢复路由器配置；不保留可继续的验证进度。"
+            if password_running else "开始猜密码"
+        )
+        self._set_button_enabled(
+            self.password_button,
+            task_state != "stopping" if password_running
+            else enabled and bool(enabled_features.get("password", False)),
+        )
         # 运行中的按钮使用 hover 样式 + 循环扫光（蓝色边框），与未开始明确区分。
         # 复用 SweepButton 引导模式的视觉；状态未变化时不重复调用，避免每次快照
         # 刷新都重启扫光动画导致扫光冻结在起始位置。
         self._sync_running_visual(self.scan_button, scan_running)
         self._sync_running_visual(self.pmkid_button, pmkid_running)
         self._sync_running_visual(self.handshake_button, handshake_running)
+        self._sync_running_visual(self.password_button, password_running)
 
     def _set_button_enabled(self, button, enabled):
         """安全更新动作按钮状态，防止 Qt 自动将焦点跳到表单输入框。"""

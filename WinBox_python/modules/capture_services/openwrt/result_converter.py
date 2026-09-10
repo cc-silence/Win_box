@@ -68,6 +68,22 @@ def finalize_result_file(temp_path, output_dir, stem, suffix):
     return final_path
 
 
+def converted_output_dir(root):
+    """转换产物目录（22000/HCCAPX），不存在则创建并返回。"""
+
+    path = Path(root) / "转换产物"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def final_results_dir(root):
+    """最终结果目录（密码/PIN 结果 TXT 与会话恢复文件），不存在则创建并返回。"""
+
+    path = Path(root) / "最终结果"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 # pcap 全局头魔数决定字节序；纳秒变体一并兼容。
 _PCAP_MAGICS = {
     b"\xd4\xc3\xb2\xa1": "<",
@@ -82,8 +98,8 @@ _PCAP_DLT_80211 = 105
 
 _EAPOL_LLC = b"\xaa\xaa\x03\x00\x00\x00\x88\x8e"
 
-# EAPOL-Key 描述符：只认 WPA2 常用的 1/2/3；254（SAE 等）不计入握手。
-_KEY_DESCRIPTOR_IDS = (1, 2, 3)
+# EAPOL-Key 描述符类型：2 为 RSN，254 为 WPA；不同于 Key Info 的版本位。
+_KEY_DESCRIPTOR_IDS = (2, 254)
 
 # Key Information 位（大端）：类型、ACK、MIC、Secure 决定 M1-M4。
 _KEY_TYPE_PAIRWISE = 0x0008
@@ -186,7 +202,7 @@ def _parse_eapol_key_frame(frame, has_radiotap):
     if len(eapol) < 4 + eapol_len:
         return {"kind": "other"}
     key_off = offset + 4
-    if len(frame) < key_off + 95:
+    if eapol_len < 95:
         return {"kind": "other"}
     descriptor = frame[key_off]
     info = (frame[key_off + 1] << 8) | frame[key_off + 2]
@@ -195,7 +211,7 @@ def _parse_eapol_key_frame(frame, has_radiotap):
     mic = bytes(frame[key_off + 77:key_off + 93])
     # 密钥描述符版本（Key Info 低 3 位）：1=WPA、2=WPA2；HCCAPX 需要原样记录。
     keyver = info & 0x0007
-    if descriptor not in _KEY_DESCRIPTOR_IDS:
+    if descriptor not in _KEY_DESCRIPTOR_IDS or keyver not in (1, 2, 3):
         return {"kind": "other"}
     if (info & _KEY_TYPE_PAIRWISE) == 0:
         return {"kind": "other"}
@@ -206,12 +222,19 @@ def _parse_eapol_key_frame(frame, has_radiotap):
         kind = "m1"
     elif mic_flag and not ack and not secure:
         kind = "m2"
-    elif ack and mic_flag and not secure:
+    elif ack and mic_flag:
         kind = "m3"
     elif mic_flag and not ack and secure:
         kind = "m4"
     else:
         return {"kind": "other"}
+    if (kind in {"m1", "m3"}) != from_ds:
+        return {"kind": "other"}
+    keydata_len = int.from_bytes(eapol[97:99], "big")
+    if 99 + keydata_len > len(eapol):
+        return {"kind": "other"}
+    # Hashcat 单独存 MIC，参与校验的 EAPOL 对应字段必须清零。
+    eapol = eapol[:81] + bytes(16) + eapol[97:]
     # M4 的 nonce 字段按协议就是全零，不能按“零 nonce 无效”丢弃；M1/M2/M3
     # 出现全零 nonce 说明不是正常握手帧，仍不计入。
     if nonce == bytes(32) and kind != "m4":
@@ -239,6 +262,24 @@ def _parse_eapol_key_frame(frame, has_radiotap):
     }
 
 
+def convertible_pairs(pairs):
+    """枚举所有可跑包组合，返回 {(ap, sta): verdict}。
+
+    参数 pairs 是 _analyze_detailed 返回的 per-(ap, sta) 帧详情。verdict 取值
+    complete/m1m2/pmkid；无组合返回空字典。供 PMKID 等多 AP 文件逐个转换。
+    """
+
+    found = {}
+    for key, entry in (pairs or {}).items():
+        if _find_complete(entry) is not None:
+            found[key] = "complete"
+        elif _find_m1m2(entry) is not None:
+            found[key] = "m1m2"
+        elif getattr(entry, "pmkid", False):
+            found[key] = "pmkid"
+    return found
+
+
 def analyze_handshake_cap(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
     """分析 CAP 本地文件中的 EAPOL 握手结构。
 
@@ -253,6 +294,242 @@ def analyze_handshake_cap(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
     return analysis, pairs
 
 
+def extract_beacon_ssids(cap_path, max_bytes=16 * 1024 * 1024, max_frames=20000):
+    """从抓包文件信标帧提取 {大写BSSID: SSID}，供导入时自动填充信号名。
+
+    只认管理帧中的 Beacon（type 0 / subtype 8），BSSID 取 addr3，SSID 取
+    tag 0 信息元素；空 SSID（隐藏网络）不收录。链路类型仅支持 radiotap 与
+    裸 802.11，其余静默返回空字典。纯标准库解析，异常文件返回空字典，
+    不抛异常；找不到不代表没有握手，只说明无法自动确定信号名。
+    """
+
+    try:
+        with open(cap_path, "rb") as handle:
+            blob = handle.read(max_bytes + 1)
+    except OSError:
+        return {}
+    try:
+        if blob[0:4] == b"\x0a\x0d\x0d\x0a":
+            frames = _iter_pcapng_frames(blob)
+        else:
+            frames = _iter_classic_frames(blob)
+        found = {}
+        for _index, (body, has_radiotap) in enumerate(frames):
+            if _index >= max_frames:
+                break
+            parsed = _parse_beacon(body, has_radiotap)
+            if parsed is not None:
+                bssid, ssid = parsed
+                found.setdefault(bssid, ssid)
+        return found
+    except (_PcapngFormatError, struct.error, ValueError):
+        return {}
+
+
+def _iter_classic_frames(blob):
+    """走查 classic pcap 记录，逐个产出 (帧字节, 是否 radiotap)。"""
+
+    endian = _PCAP_MAGICS.get(blob[0:4])
+    if endian is None or len(blob) < 24:
+        return
+    try:
+        dlt = struct.unpack(endian + "H", blob[20:22])[0]
+    except struct.error:
+        return
+    tap = dlt == _PCAP_DLT_RADIO
+    if dlt not in (_PCAP_DLT_RADIO, _PCAP_DLT_80211):
+        return
+    offset = 24
+    while offset + 16 <= len(blob):
+        try:
+            _ts_sec, _ts_frac, incl_len, _orig_len = struct.unpack(
+                endian + "IIII", blob[offset:offset + 16])
+        except struct.error:
+            return
+        body_start = offset + 16
+        body_end = body_start + incl_len
+        if incl_len <= 0 or incl_len > 100000 or body_end > len(blob):
+            return
+        yield bytes(blob[body_start:body_end]), tap
+        offset = body_end
+
+
+def _parse_beacon(frame, has_radiotap):
+    """解析单个 Beacon 返回 (大写BSSID, SSID)，非信标或损坏返回 None。"""
+
+    offset = 0
+    if has_radiotap:
+        if len(frame) < 4:
+            return None
+        tap_len = frame[2] | (frame[3] << 8)
+        if tap_len <= 0 or tap_len > len(frame):
+            return None
+        offset = tap_len
+    if len(frame) < offset + 24:
+        return None
+    frame_control = frame[offset] | (frame[offset + 1] << 8)
+    if (frame_control >> 2) & 0x03 != 0x00 or (frame_control >> 4) & 0x0F != 0x08:
+        return None
+    bssid = bytes(frame[offset + 16:offset + 22])
+    if len(bssid) < 6 or bssid == bytes(6) or bssid == bytes((0xFF,) * 6):
+        return None
+    cursor = offset + 24 + 12
+    while cursor + 2 <= len(frame):
+        tag, length = frame[cursor], frame[cursor + 1]
+        if cursor + 2 + length > len(frame):
+            return None
+        if tag == 0:
+            if length == 0 or length > 32:
+                return None
+            try:
+                ssid = bytes(frame[cursor + 2:cursor + 2 + length]).decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+            if not ssid:
+                return None
+            return _format_mac(bssid), ssid
+        cursor += 2 + length
+    return None
+
+
+class _PcapngFormatError(ValueError):
+    """pcapng 块结构损坏，调用方转 unknown 结论。"""
+
+
+def _frame_by_linktype(data, linktype):
+    """按链路类型返回 (帧字节, 是否 radiotap)；不支持的类型返回空帧占位。"""
+
+    if linktype == _PCAP_DLT_RADIO:
+        return bytes(data), True
+    if linktype == _PCAP_DLT_80211:
+        return bytes(data), False
+    return b"", False
+
+
+def _iter_pcapng_frames(blob):
+    """解析 pcapng 块，逐个产出 (帧字节, 是否 radiotap)。
+
+    IDB 记链路类型（接口按出现顺序编号）；EPB/PB/SPB 取包。块长度非法或包体
+    超出时静默截断（调用方按记录数判断）；字节序魔数不对抛 _PcapngFormatError。
+    """
+
+    if len(blob) < 12:
+        raise _PcapngFormatError("原始包为空或已损坏。")
+    order = struct.unpack("<I", blob[8:12])[0]
+    if order == 0x1A2B3C4D:
+        endian = "<"
+    elif order == 0x4D3C2B1A:
+        endian = ">"
+    else:
+        raise _PcapngFormatError("原始包不是可识别的 pcapng 格式。")
+    ifaces = {}
+    snaplens = {}
+    offset = 0
+    size = len(blob)
+    while offset + 12 <= size:
+        if blob[offset:offset + 4] == b"\x0a\x0d\x0d\x0a":
+            magic = blob[offset + 8:offset + 12]
+            if magic not in (b"\x4d\x3c\x2b\x1a", b"\x1a\x2b\x3c\x4d"):
+                raise _PcapngFormatError("pcapng 字节序标记损坏。")
+            endian = "<" if magic == b"\x4d\x3c\x2b\x1a" else ">"
+            ifaces = {}
+            snaplens = {}
+        try:
+            block_type, block_len = struct.unpack(endian + "II", blob[offset:offset + 8])
+        except struct.error:
+            raise _PcapngFormatError("原始包中部损坏，无法继续判断。")
+        if block_len < 12 or block_len % 4 or offset + block_len > size:
+            raise _PcapngFormatError("pcapng 块长度无效或文件不完整。")
+        if struct.unpack(endian + "I", blob[offset + block_len - 4:offset + block_len])[0] != block_len:
+            raise _PcapngFormatError("pcapng 块尾长度不一致。")
+        body = blob[offset + 8:offset + block_len - 4]
+        if block_type == 0x00000001 and len(body) >= 8:
+            linktype, _reserved, snaplen = struct.unpack(endian + "HHI", body[:8])
+            snaplens[len(ifaces)] = snaplen
+            ifaces[len(ifaces)] = linktype
+        elif block_type == 0x00000006 and len(body) >= 20:
+            iface, _ts_hi, _ts_lo, caplen, _origlen = struct.unpack(endian + "IIIII", body[:20])
+            data = body[20:20 + caplen]
+            if len(data) < caplen or caplen > _origlen:
+                raise _PcapngFormatError("pcapng 包长度无效。")
+            if iface not in ifaces:
+                raise _PcapngFormatError("pcapng 缺少包所引用的接口。")
+            yield _frame_by_linktype(data, ifaces[iface])
+        elif block_type == 0x00000002 and len(body) >= 20:
+            iface, _drops, _ts_hi, _ts_lo, caplen, _origlen = struct.unpack(endian + "HHIIII", body[:20])
+            data = body[20:20 + caplen]
+            if len(data) < caplen or caplen > _origlen:
+                raise _PcapngFormatError("pcapng 包长度无效。")
+            if iface not in ifaces:
+                raise _PcapngFormatError("pcapng 缺少包所引用的接口。")
+            yield _frame_by_linktype(data, ifaces[iface])
+        elif block_type == 0x00000003 and len(body) >= 4:
+            (origlen,) = struct.unpack(endian + "I", body[:4])
+            caplen = min(origlen, snaplens.get(0, 0) or origlen)
+            data = body[4:4 + caplen]
+            if len(data) < caplen:
+                raise _PcapngFormatError("pcapng 包长度无效。")
+            if 0 not in ifaces:
+                raise _PcapngFormatError("pcapng 缺少包所引用的接口。")
+            yield _frame_by_linktype(data, ifaces[0])
+        offset += block_len
+
+
+def _analyze_pcapng_detailed(blob, target, truncated):
+    """走查 pcapng 帧并排名，返回 (HandshakeAnalysis, pairs)。
+
+    解析与排名复用 classic 路径同一套函数，结论口径一致；空文件判损坏。
+    """
+
+    try:
+        frames = list(_iter_pcapng_frames(blob))
+    except _PcapngFormatError as exc:
+        return HandshakeAnalysis("unknown", str(exc)), {}
+    pairs = {}
+    eapol_total = 0
+    records = 0
+    for body, radiotap in frames:
+        parsed = _parse_eapol_key_frame(body, radiotap)
+        records += 1
+        if parsed is None:
+            continue
+        if parsed.get("kind") == "other":
+            eapol_total += 1
+            continue
+        ap, sta = parsed["ap"], parsed["sta"]
+        if target and ap != target:
+            continue
+        eapol_total += 1
+        entry = pairs.setdefault((ap, sta), _PairFrames())
+        getattr(entry, parsed["kind"]).append(
+            {
+                "nonce": parsed["nonce"],
+                "replay": parsed["replay"],
+                "mic": parsed["mic"],
+                "eapol": parsed["eapol"],
+                "keyver": parsed["keyver"],
+                "pmkid_hex": parsed["pmkid_hex"],
+            }
+        )
+        if parsed["has_pmkid"]:
+            entry.pmkid = True
+            entry.pmkid_hex = entry.pmkid_hex or parsed["pmkid_hex"]
+    if truncated and eapol_total == 0:
+        return HandshakeAnalysis("unknown", "只扫描了文件前部且未发现 EAPOL，无法判断。"), {}
+    best = _rank_pairs(pairs)
+    if best is not None:
+        return best, pairs
+    if any(not body for body, _radiotap in frames):
+        return HandshakeAnalysis("unknown", "原始包包含不支持的链路类型，无法完整判断。"), pairs
+    if eapol_total > 0:
+        return HandshakeAnalysis(
+            "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出可跑包组合，未保留文件。"
+        ), pairs
+    if records == 0:
+        return HandshakeAnalysis("unknown", "原始包损坏，无法判断。"), {}
+    return HandshakeAnalysis("none", "包中未发现 EAPOL，本次空中没有发生握手。"), pairs
+
+
 def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
     """走查并排名，返回 (HandshakeAnalysis, pairs)。"""
 
@@ -264,6 +541,8 @@ def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
         return HandshakeAnalysis("unknown", "原始包无法读取。"), {}
     truncated = len(blob) > max_bytes
     blob = blob[:max_bytes]
+    if blob[0:4] == b"\x0a\x0d\x0d\x0a":
+        return _analyze_pcapng_detailed(blob, target, truncated)
     if len(blob) < 24:
         return HandshakeAnalysis("unknown", "原始包为空或已损坏。"), {}
     endian = _PCAP_MAGICS.get(blob[0:4])
@@ -318,6 +597,7 @@ def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
                 "mic": parsed["mic"],
                 "eapol": parsed["eapol"],
                 "keyver": parsed["keyver"],
+                "pmkid_hex": parsed["pmkid_hex"],
             }
         )
         if parsed["has_pmkid"]:
@@ -366,7 +646,7 @@ def _find_complete(frames):
                 third["replay"] == second["replay"] + 1
                 and fourth["replay"] == third["replay"]
                 and third["nonce"] == first["nonce"]
-                and fourth["nonce"] == second["nonce"]
+                and fourth["nonce"] in (bytes(32), second["nonce"])
             ):
                 return first, second, third, fourth
     return None
@@ -479,9 +759,11 @@ def write_22000(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
     RuntimeError，调用方保留原始包。
     """
 
-    ssid_text = str(ssid or "").strip()
+    ssid_text = str(ssid or "")
     if not ssid_text or ssid_text == "__hidden__":
         raise RuntimeError("SSID 未知，无法生成 22000（跑包需要 SSID）。")
+    if len(ssid_text.encode("utf-8")) > 32:
+        raise RuntimeError("SSID 超过 32 字节，请核对真实信号名。")
     analysis, pairs = _analyze_detailed(cap_path, bssid, max_bytes)
     if analysis.status == "unknown":
         raise RuntimeError(f"原始包无法解析，不能生成 22000：{analysis.detail}")
@@ -531,7 +813,7 @@ def write_hccapx(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
     一对 AP/STA 都写不出时抛 RuntimeError，调用方保留原始包。
     """
 
-    ssid_bytes = str(ssid or "").strip().encode("utf-8", errors="replace")
+    ssid_bytes = str(ssid or "").encode("utf-8")
     if not ssid_bytes or ssid_bytes == b"__hidden__":
         raise RuntimeError("SSID 未知，无法生成 HCCAPX（跑包需要 SSID）。")
     if len(ssid_bytes) > 32:
@@ -561,8 +843,8 @@ def write_hccapx(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
             keyver = 2
         records.append(
             struct.pack(
-                "<4sIBB32sB16s6s6s32s32sH256s",
-                b"HCCAPX",
+                "<4sIBB32sB16s6s32s6s32sH256s",
+                b"HCPX",
                 4,
                 0,
                 len(ssid_bytes),
@@ -570,8 +852,8 @@ def write_hccapx(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
                 keyver,
                 bytes(second["mic"]),
                 _mac_bytes(ap),
-                _mac_bytes(sta),
                 bytes(first["nonce"]),
+                _mac_bytes(sta),
                 bytes(second["nonce"]),
                 len(eapol),
                 eapol.ljust(256, b"\x00"),

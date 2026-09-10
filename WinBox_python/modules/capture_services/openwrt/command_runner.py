@@ -3,7 +3,19 @@
 from dataclasses import dataclass
 import time
 
-from paramiko.ssh_exception import SSHException
+
+def _transport_errors():
+    """返回命令执行需要捕获的传输异常类型。
+
+    Paramiko 整棵依赖树只在真正执行命令时加载，避免首次进入抓包页就支付
+    冷导入成本；未安装时退化为 OSError，连接阶段已有明确的缺依赖提示。
+    """
+
+    try:
+        from paramiko.ssh_exception import SSHException
+    except ImportError:
+        return (OSError,)
+    return (OSError, SSHException)
 
 
 @dataclass(frozen=True)
@@ -80,6 +92,6 @@ class OpenWrtCommandRunner:
                 "".join(out_chunks),
                 "".join(err_chunks),
             )
-        except (OSError, SSHException) as exc:
+        except _transport_errors() as exc:
             channel.close()
             return RemoteCommandResult(command_name, -1, "".join(out_chunks), f"{type(exc).__name__}: {exc}")

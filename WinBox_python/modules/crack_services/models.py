@@ -1,0 +1,88 @@
+"""跑包服务层稳定数据模型。"""
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Tuple
+
+
+class CrackTaskState(str, Enum):
+    """跑包任务状态；页面只依赖这些稳定状态，不读取进程对象。"""
+
+    IDLE = "idle"
+    STARTING = "starting"
+    RUNNING = "running"
+    PAUSED = "paused"
+    STOPPING = "stopping"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class CrackTarget:
+    """一个待跑握手文件：hash_file 是归一化后的 hashcat 输入（22000/hccapx），
+    source 是用户原始文件，mode 是 22000/2500，ssid 仅用于展示，status 为
+    pending/running/cracked/failed/exhausted，password 永不进本模型。"""
+
+    hash_file: str = ""
+    source: str = ""
+    mode: str = "22000"
+    ssid: str = ""
+    bssid: str = ""
+    status: str = "pending"
+    note: str = ""
+    result_file: str = ""
+    selected: bool = False
+
+
+@dataclass(frozen=True)
+class CrackDevice:
+    """hashcat 计算设备：kind 取 cpu/gpu/unknown，backend 如 CUDA/HIP/OpenCL，
+    selected 表示本次任务是否选用。"""
+
+    device_id: str = ""
+    name: str = ""
+    kind: str = "unknown"
+    backend: str = ""
+    selected: bool = False
+
+
+@dataclass(frozen=True)
+class CrackProgress:
+    """跑包进度：indeterminate 时只显示状态条；detail 进 tooltip。"""
+
+    title: str = ""
+    current: int = 0
+    total: int = 0
+    detail: str = ""
+    indeterminate: bool = True
+    speed: str = ""
+    guess: str = ""
+    job_text: str = ""
+    job_index: int = 0
+    job_total: int = 0
+    eta: str = ""
+    hw: str = ""
+
+
+@dataclass(frozen=True)
+class CrackSnapshot:
+    """常驻服务快照，页面重建后回放；不含密码明文。"""
+
+    task_state: str = CrackTaskState.IDLE.value
+    targets: Tuple[CrackTarget, ...] = ()
+    current_index: int = -1
+    progress: CrackProgress = field(default_factory=CrackProgress)
+    devices: Tuple[CrackDevice, ...] = ()
+    hashcat_version: str = ""
+    last_error: str = ""
+    found_count: int = 0
+    last_cracked_file: str = ""
+    started_at: float = 0.0
+
+
+__all__ = [
+    "CrackTaskState",
+    "CrackTarget",
+    "CrackDevice",
+    "CrackProgress",
+    "CrackSnapshot",
+]

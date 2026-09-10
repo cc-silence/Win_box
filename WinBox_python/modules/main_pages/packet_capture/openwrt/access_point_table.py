@@ -7,8 +7,11 @@ from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
 
 from modules.capture_services.openwrt.models import AccessPointCaptureState
+from modules.capture_services.privacy_mask import mask_text
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 from modules.dialog_theme import create_themed_menu, detect_light_theme
+
+from .privacy_header_view import EYE_COLOR_DARK, EYE_COLOR_LIGHT, PrivacyHeaderView
 
 
 class _NumberItem(QTableWidgetItem):
@@ -30,9 +33,13 @@ class AccessPointTable(QTableWidget):
 
     selectionChangedByUser = Signal(object)
     columnWidthsChanged = Signal(object)
+    maskingChanged = Signal()
+    clearStatusRequested = Signal(str)
     HEADERS = ("序号", "状态", "路由器 Mac", "Wi-Fi 名称", "信号强度", "客户端", "WPS", "信道", "加密")
     STATUS_COLUMN = 1
     NUMBER_COLUMN = 0
+    BSSID_COLUMN = 2
+    SSID_COLUMN = 3
 
     def __init__(self, parent=None):
         super().__init__(0, len(self.HEADERS), parent)
@@ -47,6 +54,13 @@ class AccessPointTable(QTableWidget):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self))
         self.setHorizontalScrollBar(AutoHideScrollBar(Qt.Horizontal, self))
+        self._privacy_header = PrivacyHeaderView(Qt.Horizontal, self)
+        self.setHorizontalHeader(self._privacy_header)
+        # 换表头会重置为不可点击，必须显式恢复，否则所有表头点击失效。
+        self._privacy_header.setSectionsClickable(True)
+        self._privacy_header.set_eye_sections({self.BSSID_COLUMN, self.SSID_COLUMN})
+        self._privacy_header.eyeClicked.connect(self._on_eye_clicked)
+        self._masked = {"bssid": False, "ssid": False}
         header = self.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
         header.setStretchLastSection(True)
@@ -57,6 +71,8 @@ class AccessPointTable(QTableWidget):
         header.setFixedHeight(QFontMetrics(header_font).height() + 8)
         # 序号是普通列，左侧特殊行号栏不再使用，直接隐藏。
         self.verticalHeader().setVisible(False)
+        self.horizontalHeaderItem(self.BSSID_COLUMN).setToolTip("点击表头右侧眼睛隐藏/显示本列内容")
+        self.horizontalHeaderItem(self.SSID_COLUMN).setToolTip("点击表头右侧眼睛隐藏/显示本列内容")
         for index, width in enumerate((48, 86, 150, 180, 88, 72, 80, 66, 100)):
             self.setColumnWidth(index, width)
         header.sortIndicatorChanged.connect(self._on_sort_indicator_changed)
@@ -90,6 +106,8 @@ class AccessPointTable(QTableWidget):
         """记录主题并按模型重刷所有行前景；不等下次数据到达。"""
 
         self._light_theme = bool(is_light)
+        self._privacy_header.set_eye_color(
+            EYE_COLOR_LIGHT if self._light_theme else EYE_COLOR_DARK)
         self.refresh_highlight()
 
     def refresh_highlight(self):
@@ -125,6 +143,67 @@ class AccessPointTable(QTableWidget):
         """返回当前各列像素宽度，供页面保存到抓包配置。"""
 
         return [self.columnWidth(index) for index in range(self.columnCount())]
+
+    def mask_state(self):
+        """返回掩码开关，供配置保存；键名与落盘字段一致。"""
+
+        return {
+            "mask_bssid_column": bool(self._masked["bssid"]),
+            "mask_ssid_column": bool(self._masked["ssid"]),
+        }
+
+    def set_masked(self, mask_bssid=None, mask_ssid=None, notify=True):
+        """设置掩码开关并重画；None 表示保持；notify=False 时不发保存信号。"""
+
+        changed = False
+        for key, value in (("bssid", mask_bssid), ("ssid", mask_ssid)):
+            if value is not None and bool(value) != self._masked[key]:
+                self._masked[key] = bool(value)
+                changed = True
+        if not changed:
+            return
+        self._privacy_header.set_masked(self.BSSID_COLUMN, self._masked["bssid"])
+        self._privacy_header.set_masked(self.SSID_COLUMN, self._masked["ssid"])
+        self._apply_mask_to_rows()
+        if notify:
+            self.maskingChanged.emit()
+
+    def _on_eye_clicked(self, section):
+        """表头眼睛翻转对应列掩码；排序不受影响。"""
+
+        if section == self.BSSID_COLUMN:
+            self.set_masked(mask_bssid=not self._masked["bssid"])
+        elif section == self.SSID_COLUMN:
+            self.set_masked(mask_ssid=not self._masked["ssid"])
+
+    def _display_bssid(self, point):
+        """BSSID 显示文本；隐藏时固定圆点，真实值只留模型。"""
+        return mask_text(point.bssid, self._masked["bssid"])
+
+    def _display_ssid(self, point):
+        """SSID 显示文本；隐藏时连占位一起盖掉。"""
+        return mask_text(point.ssid or "<隐藏网络>", self._masked["ssid"])
+
+    def _apply_mask_to_rows(self):
+        """按当前开关重写可见行两列文本；模型与勾选不动。"""
+
+        for row in range(self.rowCount()):
+            status_item = self.item(row, self.STATUS_COLUMN)
+            if status_item is None:
+                continue
+            point = next(
+                (entry for entry in self._points
+                 if entry.bssid == str(status_item.data(Qt.UserRole))),
+                None,
+            )
+            if point is None:
+                continue
+            bssid_item = self.item(row, self.BSSID_COLUMN)
+            ssid_item = self.item(row, self.SSID_COLUMN)
+            if bssid_item is not None and bssid_item.text() != self._display_bssid(point):
+                bssid_item.setText(self._display_bssid(point))
+            if ssid_item is not None and ssid_item.text() != self._display_ssid(point):
+                ssid_item.setText(self._display_ssid(point))
 
     def _column_width_changed(self, _index, _old_width, _new_width):
         """仅在用户拖动表头后通知保存，恢复配置时不触发重复写盘。"""
@@ -196,7 +275,7 @@ class AccessPointTable(QTableWidget):
                 status_item = self.item(row, self.STATUS_COLUMN)
                 if status_item.checkState() != (Qt.Checked if point.selected else Qt.Unchecked):
                     status_item.setCheckState(Qt.Checked if point.selected else Qt.Unchecked)
-                self.item(row, 3).setText(point.ssid or "<隐藏网络>")
+                self.item(row, 3).setText(self._display_ssid(point))
                 self.item(row, 4).setText("未知" if point.power is None else str(point.power))
                 self._refresh_client_cell(row, point)
                 self.item(row, 6).setText(self._wps_text(point))
@@ -253,8 +332,8 @@ class AccessPointTable(QTableWidget):
             status_item.setFlags(status_item.flags() | Qt.ItemIsUserCheckable)
             status_item.setCheckState(Qt.Checked if point.selected else Qt.Unchecked)
             status_item.setTextAlignment(Qt.AlignCenter)
-            bssid_item = self._item(point.bssid)
-            ssid_item = self._item(point.ssid or "<隐藏网络>")
+            bssid_item = self._item(self._display_bssid(point))
+            ssid_item = self._item(self._display_ssid(point))
             client_item = self._item(str(len(point.clients)), center=True)
             values = (
                 number_item,
@@ -359,13 +438,26 @@ class AccessPointTable(QTableWidget):
         finally:
             self._updating = False
 
+    def sortByColumn(self, column, order):
+        """序号/MAC/名称列不可排序：任何路径调用都直接吞掉，行顺序不动。"""
+
+        if column in (self.NUMBER_COLUMN, self.BSSID_COLUMN, self.SSID_COLUMN):
+            header = self.horizontalHeader()
+            header.blockSignals(True)
+            try:
+                header.setSortIndicator(-1, Qt.AscendingOrder)
+            finally:
+                header.blockSignals(False)
+            return
+        super().sortByColumn(column, order)
+
     def _on_sort_indicator_changed(self, section, _order):
-        """序号列不可排序：点它只清除指示器；其他列排序后重排序号。
+        """序号/MAC/名称列不可排序：点它们只清除指示器；其他列排序后重排序号。
 
         指示器信号先于视图实际搬行，重排号必须 deferred，否则排的是旧顺序。
         """
 
-        if section == self.NUMBER_COLUMN:
+        if section in (self.NUMBER_COLUMN, self.BSSID_COLUMN, self.SSID_COLUMN):
             header = self.horizontalHeader()
             header.blockSignals(True)
             try:
@@ -411,7 +503,23 @@ class AccessPointTable(QTableWidget):
             action = QAction(text, menu)
             action.triggered.connect(callback)
             menu.addAction(action)
-        menu.exec(self.viewport().mapToGlobal(pos))
+        item = self.item(self.rowAt(pos.y()), self.STATUS_COLUMN)
+        point = next(
+            (point for point in self._points
+             if item is not None and point.bssid == item.data(Qt.UserRole)),
+            None,
+        )
+        if point is not None and point.capture_state == AccessPointCaptureState.CAPTURED:
+            menu.addSeparator()
+            action = menu.addAction("清除状态")
+            action.setToolTip("将此目标恢复为待处理，清除对应记忆，不删除任何文件。")
+            action.triggered.connect(
+                lambda _checked=False, bssid=point.bssid: self.clearStatusRequested.emit(bssid)
+            )
+        try:
+            menu.exec(self.viewport().mapToGlobal(pos))
+        finally:
+            menu.deleteLater()
 
     def select_all(self):
         """勾选全部可选目标，开放无密码网络除外。"""
@@ -443,13 +551,17 @@ class AccessPointTable(QTableWidget):
         self.selectionChangedByUser.emit(self.selected_bssids())
 
     def _select_wps(self):
-        self._select_matching(lambda point: point.wps_supported and not point.wps_locked)
+        self._select_matching(
+            lambda point: bool(point.ssid) and point.ssid != "__hidden__"
+            and point.wps_supported and not point.wps_locked
+        )
 
     def _select_clients(self):
         """勾选有客户端的信号，但跳过已抓出可用包的，避免重复抓取。"""
 
         self._select_matching(
             lambda point: bool(point.clients)
+            and bool(point.ssid) and point.ssid != "__hidden__"
             and point.capture_state != AccessPointCaptureState.CAPTURED
         )
 

@@ -23,11 +23,13 @@ def collect_tool_failure_diagnostics(
     workspace_manager,
     tag,
     cancel_event=None,
+    tool_log="",
 ):
     """采集远端无线诊断并写到本地会话目录，返回文件名或空串。
 
     参数：tag 区分工具（如 hcxdumptool/airodump）。各命令输出经 SSH 直接返回，
-    无需远端中转文件；写本地失败返回 ""。全程 best-effort，不抛异常。
+    无需远端中转文件；tool_log 可传已读取的工具错误末尾，不额外读取远端文件。
+    写本地失败返回 ""。全程 best-effort，不抛异常。
     """
 
     del workspace_manager
@@ -35,6 +37,8 @@ def collect_tool_failure_diagnostics(
     if not safe_tag:
         return ""
     lines = []
+    if tool_log:
+        lines.extend(("===== tool-log =====", tool_log, ""))
     for suffix, command in _DIAG_COMMANDS:
         try:
             result = command_runner.run(

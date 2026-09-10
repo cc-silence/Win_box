@@ -213,6 +213,16 @@ class OpenWrtSshClient:
             self._sftp = result["sftp"]
             return self._sftp
 
+    def drop_sftp(self):
+        """丢弃缓存的 SFTP 句柄，下次打开重建新会话；不碰主 SSH 连接。
+
+        上传失败后调用，避免复用已坏的通道；正常完成时不要调用，
+        复用长连接更省，不影响正确性。
+        """
+
+        with self._lock:
+            self._sftp = None
+
     def exec_command(self, command, timeout=15):
         """返回 Paramiko command channel；具体读取和取消由 command_runner 负责。"""
 

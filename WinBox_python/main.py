@@ -149,6 +149,8 @@ class MainWindow(QMainWindow):
         self.packet_capture_page = None
         # 抓包服务在首次进入抓包页时才创建；后台模式或从未使用抓包的会话不加载该业务域。
         self.capture_service = None
+        # 跑包服务同理，按需创建，页面释放不中断 hashcat 会话。
+        self.crack_service = None
         self._settings_page_idle_releasable = False
         self._theme_switching = False
         self.scale_manager = UiScaleManager(self.currentUiScale(), self.currentFontFamily(), self.currentFontSize())
@@ -1066,19 +1068,22 @@ class MainWindow(QMainWindow):
             else:
                 from modules.capture_services.capture_service import CaptureService
                 self.capture_service = CaptureService(self)
+        if self.crack_service is None:
+            if self.runtime is not None:
+                self.crack_service = self.runtime.crack_service
+            else:
+                from modules.crack_services.crack_service import CrackService
+                self.crack_service = CrackService(self)
         from modules.main_pages.packet_capture_page import PacketCapturePage
         self.packet_capture_page = PacketCapturePage(
             self.capture_service,
             widgets.pagesContainer,
             scale_manager=self.scale_manager,
+            crack_service=self.crack_service,
+            light_theme=is_light_theme(self.current_theme_name),
         )
         widgets.stackedWidget.addWidget(self.packet_capture_page)
         self.packet_capture_page.hide()
-        self.packet_capture_page.set_light_theme(
-            is_light_theme(self.current_theme_name),
-            force=True,
-        )
-        self.packet_capture_page.apply_scale()
 
     def refreshSoftwareDownloadPage(self):
         """在设置保存完成后异步刷新软件下载列表。
@@ -1727,6 +1732,8 @@ class MainWindow(QMainWindow):
             blockers.append("下载等待队列仍有任务")
         if self.runtime is None and self.capture_service is not None and self.capture_service.is_busy:
             blockers.append("抓包任务或环境检测仍在运行")
+        if self.runtime is None and self.crack_service is not None and self.crack_service.is_busy:
+            blockers.append("跑包任务仍在运行")
         return blockers
 
     def prepare_for_runtime_dispose(self):

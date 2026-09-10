@@ -3,6 +3,11 @@
 from dataclasses import dataclass
 
 from modules.capture_services.openwrt.command_builder import quote_argument
+from modules.capture_services.openwrt.device_probe import (
+    monitor_status_text,
+    probe_monitor_capability,
+    read_monitor_status,
+)
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,14 @@ class OpenWrtRadioSession:
         phy = str(phy_name or "").strip()
         if not phy.startswith("phy") or not phy[3:].isdigit():
             raise ValueError(f"无线 phy 名称不合法：{phy or '<空>'}")
+        supported, cap_note = probe_monitor_capability(
+            self.command_runner, phy, cancel_event
+        )
+        if not supported:
+            raise RuntimeError(
+                f"{phy} 不能用于抓包：{cap_note}"
+                "请更换抓包频段，或先确认该频段 radio 的驱动能力。"
+            )
         interface = f"wbmon{safe_session}"[:15]
         add_result = self.command_runner.run(
             "create_monitor",
@@ -82,6 +95,16 @@ class OpenWrtRadioSession:
                 raise RuntimeError(
                     "启用 monitor 接口失败："
                     + ((link_result.stderr or link_result.stdout).strip() or str(link_result.exit_code))
+                )
+            # 建后验类型：命令都成功也可能是驱动建出了非 monitor 接口（如类型回退），
+            # 此时不进入抓包，直接回滚并给出确切原因。
+            status = read_monitor_status(
+                self.command_runner, interface, cancel_event
+            )
+            if status != "ready":
+                raise RuntimeError(
+                    "新建 monitor 接口状态异常"
+                    f"（{monitor_status_text(status)}），已回滚，请检查无线驱动。"
                 )
             return self.record
         except Exception as primary_error:
@@ -125,6 +148,86 @@ class OpenWrtRadioSession:
                 )
         self.record = None
         return True
+
+    def heal_link(self, cancel_event=None):
+        """本会话 monitor 被关闭时重新启用，返回 (是否修好, 说明)。
+
+        只处理“存在但被关闭”的情况：running 工具绑定的旧句柄不受影响，修好后可
+        继续抓。其他状态（丢失、类型不对、读不出）一律不动并如实返回，由调用方
+        决定是重试还是报错。只碰本次登记的接口。
+        """
+
+        record = self.record
+        if record is None:
+            return False, "本次没有 monitor 会话，无可修复对象。"
+        status = read_monitor_status(
+            self.command_runner, record.interface, cancel_event
+        )
+        if status == "ready":
+            return False, "monitor 接口正常，无需修复。"
+        if status != "down":
+            return False, f"monitor 接口{monitor_status_text(status)}，链路修复处理不了。"
+        up_result = self.command_runner.run(
+            "heal_monitor_link",
+            f"ip link set dev {quote_argument(record.interface)} up",
+            timeout=10,
+            cancel_event=cancel_event,
+        )
+        if up_result.exit_code != 0:
+            detail = (up_result.stderr or up_result.stdout).strip()
+            return False, f"重新启用 monitor 接口失败：{detail or up_result.exit_code}"
+        if (
+            read_monitor_status(self.command_runner, record.interface, cancel_event)
+            != "ready"
+        ):
+            return False, "monitor 接口已启用但类型仍异常，请检查无线驱动。"
+        return True, "monitor 接口曾被关闭，已重新启用并继续抓包。"
+
+    def recover(self, cancel_event=None):
+        """丢失的本会话 monitor 重建一次，返回 (是否重建, 说明)。
+
+        仅用于抓包工具启动前的窗口（此时尚无采集文件，重建无副作用）：接口丢失时
+        按原名重建并启用、验类型；被关闭时走链路修复。单次尝试，不循环，避免掩盖
+        真实故障。只碰本次登记的接口。
+        """
+
+        record = self.record
+        if record is None:
+            return False, "本次没有 monitor 会话，无可恢复对象。"
+        status = read_monitor_status(
+            self.command_runner, record.interface, cancel_event
+        )
+        if status == "ready":
+            return False, "monitor 接口正常，无需恢复。"
+        if status == "down":
+            return self.heal_link(cancel_event)
+        if status != "missing":
+            return False, f"monitor 接口{monitor_status_text(status)}，无法自动重建。"
+        add_result = self.command_runner.run(
+            "recover_monitor",
+            f"iw phy {quote_argument(record.radio)} interface add "
+            f"{quote_argument(record.interface)} type monitor",
+            timeout=15,
+            cancel_event=cancel_event,
+        )
+        if add_result.exit_code != 0:
+            detail = (add_result.stderr or add_result.stdout).strip()
+            return False, f"重建 monitor 接口失败：{detail or add_result.exit_code}"
+        up_result = self.command_runner.run(
+            "recover_monitor_up",
+            f"ip link set dev {quote_argument(record.interface)} up",
+            timeout=10,
+            cancel_event=cancel_event,
+        )
+        if up_result.exit_code != 0:
+            detail = (up_result.stderr or up_result.stdout).strip()
+            return False, f"重建后启用 monitor 接口失败：{detail or up_result.exit_code}"
+        if (
+            read_monitor_status(self.command_runner, record.interface, cancel_event)
+            != "ready"
+        ):
+            return False, "monitor 接口已重建但类型仍异常，请检查无线驱动。"
+        return True, "monitor 接口在启动前丢失，已重建并继续任务。"
 
     def reap_stale_monitors(self, cancel_event=None):
         """删除以往残留的本任务命名空间（wbmon*）临时接口，返回清理数量。

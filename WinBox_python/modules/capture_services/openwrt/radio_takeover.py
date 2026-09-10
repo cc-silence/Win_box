@@ -5,6 +5,7 @@
 必须先拿到无线快照；恢复失败必须给出可手动执行的恢复命令。
 """
 
+import json
 import time
 from dataclasses import dataclass, field
 from typing import Tuple
@@ -179,6 +180,76 @@ class OpenWrtRadioTakeover:
             )
         return True
 
+    def audit_restore(self, record, cancel_event=None):
+        """恢复完成后只读自检：把该 radio 的 UCI 状态和当前运行接口对账。
+
+        只抓取 `uci show wireless`、`iw dev`、`wifi status` 三份只读输出做交叉核对，
+        不执行任何 up/down/reload，不改任何状态。核对两类差异：
+        1. 该 radio 下 `disabled='1'` 的段，其接口仍出现在运行接口（本应禁用的信号
+           被拉起，即用户报告的“误启用”）；
+        2. 该 radio 下 UCI 已启用、但接管前不在 record.interfaces（接管前没在运行）
+           的段，其接口现在出现在运行接口（配置启用但之前没跑的信号被打开）。
+        返回中文说明，无差异返回空字符串。自检失败（只读命令异常等）不抛异常，不
+        掩盖恢复结果。
+        """
+
+        try:
+            text = self.snapshot_wireless(cancel_event)
+        except Exception:
+            return ""
+        radio_sections = {
+            name: attrs
+            for name, attrs in _parse_uci_wireless_sections(text).items()
+            if attrs["device"] == record.radio
+        }
+        if not radio_sections:
+            return ""
+        status_ifnames = _parse_status_ifnames(text)
+        phy_interfaces = _parse_iwdev_interfaces(text)
+        if record.phy and phy_interfaces.get(record.phy, ()):
+            phys = [record.phy]
+        else:
+            index = str(record.radio or "").replace("radio", "")
+            if index.isdigit() and f"phy{index}" in phy_interfaces:
+                phys = [f"phy{index}"]
+            else:
+                phys = [key for key in phy_interfaces if phy_interfaces[key]]
+        run_names = set()
+        run_macs = set()
+        for phy in phys:
+            for name, mac in phy_interfaces.get(phy, ()):
+                run_names.add(name)
+                if mac:
+                    run_macs.add(mac)
+        before = set(record.interfaces or ())
+        notes = []
+        for name, attrs in sorted(radio_sections.items()):
+            if attrs["disabled"]:
+                iface = status_ifnames.get(name, "")
+                alive = bool(iface and iface in run_names) or bool(
+                    attrs["macaddr"] and attrs["macaddr"] in run_macs
+                )
+                if alive:
+                    notes.append(
+                        f"{name}({attrs['mode']})配置为禁用但其接口"
+                        f"{iface or '未知名'}仍在运行"
+                    )
+            else:
+                iface = status_ifnames.get(name, "")
+                if (
+                    iface
+                    and iface in run_names
+                    and iface not in before
+                    and not iface.startswith("wbmon")
+                ):
+                    notes.append(
+                        f"{name}({attrs['mode']})配置启用且接管前未在运行，"
+                        f"本次恢复后被拉起为接口 {iface}"
+                    )
+        if not notes:
+            return ""
+        return "无线接管恢复后只读自检发现： " + "；".join(notes)
+
     def _wait_phy_interfaces(self, phy, want, timeout_seconds, command_name, cancel_event):
         """轮询 `iw dev` 直到 phy 接口集合符合预期或超时。
 
@@ -222,3 +293,92 @@ class OpenWrtRadioTakeover:
             f"在路由器上找不到 {phy}，不能安全接管无线网卡。"
             f"本次 `iw dev` 输出摘要：{diag['excerpt'] or '<空>'}。{diag['note']}"
         )
+
+
+def _parse_uci_wireless_sections(text):
+    """解析快照中的无线 UCI 段，返回 {段名: 属性字典}。
+
+    属性含 device/mode/disabled/macaddr（小写）。只识别 `wifi-iface` 段；`wifi-device`
+    段与 globals 不参与。用于恢复后只读自检的配置基准。
+    """
+
+    sections = {}
+    current = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line.startswith("wireless.") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        rest = key[len("wireless."):]
+        if "." not in rest:
+            if value.strip() == "wifi-iface":
+                current = rest
+                sections.setdefault(
+                    current,
+                    {"device": "", "mode": "", "disabled": False, "macaddr": ""},
+                )
+            continue
+        if current is None:
+            continue
+        prop = rest.split(".", 1)[1]
+        val = value.strip().strip("'\"").strip()
+        if prop == "device":
+            sections[current]["device"] = val
+        elif prop == "mode":
+            sections[current]["mode"] = val
+        elif prop == "disabled":
+            sections[current]["disabled"] = val not in ("", "0", "false")
+        elif prop == "macaddr":
+            sections[current]["macaddr"] = val.lower()
+    return sections
+
+
+def _parse_iwdev_interfaces(text):
+    """解析快照中的 `iw dev` 段，返回 {phy: [(接口名, MAC小写)]}。"""
+
+    iwdev = text.split("__WINBOX_SNAP_IWDEV__")[-1].split(
+        "__WINBOX_SNAP_WIFISTATUS__"
+    )[0]
+    result = {}
+    phy = None
+    for raw in iwdev.splitlines():
+        line = raw.strip()
+        lower = line.lower()
+        if line.startswith("phy#"):
+            phy = "phy" + line[len("phy#"):].strip()
+            result.setdefault(phy, [])
+            continue
+        if phy is None:
+            continue
+        if lower.startswith("interface "):
+            name = line.split(None, 1)[1].strip()
+            result.setdefault(phy, []).append((name, ""))
+        elif lower.startswith("addr "):
+            mac = line.split(None, 1)[1].strip().lower()
+            if result.setdefault(phy, []):
+                prev_name, _prev_mac = result[phy][-1]
+                result[phy][-1] = (prev_name, mac)
+    return result
+
+
+def _parse_status_ifnames(text):
+    """解析快照中的 `wifi status` JSON 段，返回 {section: ifname}。"""
+
+    payload = text.split("__WINBOX_SNAP_WIFISTATUS__")[-1]
+    mapping = {}
+    try:
+        data = json.loads(payload)
+    except (ValueError, AttributeError):
+        return mapping
+    radios = data.values() if isinstance(data, dict) else ()
+    for radio in radios:
+        if not isinstance(radio, dict):
+            continue
+        for iface in radio.get("interfaces") or ():
+            if not isinstance(iface, dict):
+                continue
+            section = iface.get("section")
+            ifname = iface.get("ifname")
+            if section and ifname:
+                mapping[section] = ifname
+    return mapping

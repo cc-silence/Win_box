@@ -8,7 +8,7 @@ QLabel#captureNotice { color: #f0b429; background: #332b18; border: 1px solid #6
 QLabel#captureStatusValue { color: #cfd6df; background: transparent; border: none; }
 QLabel#captureStatusValue[captureStatus="ready"] { color: #65d69b; }
 QLabel#captureStatusValue[captureStatus="blocked"] { color: #ef7777; }
-QLineEdit#captureLineEdit, QSpinBox#captureSpinBox, QDoubleSpinBox#captureSpinBox, QComboBox#captureComboBox { background: #15181c; color: #f4f6f8; border: 1px solid #39414c; border-radius: 5px; min-height: 28px; padding: 2px 8px; }
+QLineEdit#captureLineEdit, QSpinBox#captureSpinBox, QDoubleSpinBox#captureSpinBox, QComboBox#captureComboBox { background: #1d2126; color: #f4f6f8; border: 1px solid #39414c; border-radius: 5px; min-height: 28px; padding: 2px 8px; }
 QLineEdit#captureLineEdit:focus, QSpinBox#captureSpinBox:focus, QDoubleSpinBox#captureSpinBox:focus, QComboBox#captureComboBox:focus { border-color: #0078d4; }
 QSpinBox#captureSpinBox, QDoubleSpinBox#captureSpinBox { padding-right: 22px; }
 QSpinBox#captureSpinBox::up-button, QDoubleSpinBox#captureSpinBox::up-button {
@@ -45,20 +45,29 @@ QSpinBox#captureSpinBox::down-arrow, QDoubleSpinBox#captureSpinBox::down-arrow {
 }
 QCheckBox#captureCheckBox, QCheckBox#captureRiskCheckBox { color: #d8dee8; spacing: 8px; }
 QCheckBox#captureRiskCheckBox { color: #f0b429; }
-QScrollArea#captureScrollArea, QWidget#openwrtCaptureContent { background: transparent; border: none; }
+QScrollArea#captureScrollArea, QWidget#openwrtCaptureContent, QWidget#crackSettingsContent { background: transparent; border: none; }
 /* 外层平台导航：蓝灰色块强调一级层级。 */
 QTabWidget#captureModeTabs QTabBar::tab { background: #15191f; color: #aeb8c6; border: none; border-radius: 5px; margin: 3px 3px; padding: 3px 0; min-width: 40px; font: __BODY_PT__pt "__FONT_FAMILY__"; }
 QTabWidget#captureModeTabs QTabBar::tab:selected { color: #ffffff; background: #24517a; }
 QTabWidget#captureModeTabs QTabBar::tab:hover:!selected { color: #ffffff; background: #202c38; }
-QTabWidget#openwrtCaptureTabs::pane { border: none; background: transparent; top: -1px; }
+QTabWidget#openwrtCaptureTabs::pane, QTabWidget#crackCaptureTabs::pane { border: none; background: transparent; top: -1px; }
 /* 内层功能导航：使用较轻的中性高亮，避免与一级平台导航抢层级。 */
-QTabWidget#openwrtCaptureTabs QTabBar::tab { background: transparent; color: #aeb8c6; border: none; border-radius: 4px; margin: 3px 2px; padding: 6px 12px; font: __BODY_PT__pt "__FONT_FAMILY__"; }
-QTabWidget#openwrtCaptureTabs QTabBar::tab:selected { color: #ffffff; background: #343a43; }
-QTabWidget#openwrtCaptureTabs QTabBar::tab:hover:!selected { color: #ffffff; background: #242a31; }
+QTabWidget#openwrtCaptureTabs QTabBar::tab, QTabWidget#crackCaptureTabs QTabBar::tab { background: transparent; color: #aeb8c6; border: none; border-radius: 4px; margin: 3px 2px; padding: 6px 12px; font: __BODY_PT__pt "__FONT_FAMILY__"; }
+QTabWidget#openwrtCaptureTabs QTabBar::tab:selected, QTabWidget#crackCaptureTabs QTabBar::tab:selected { color: #ffffff; background: #343a43; }
+QTabWidget#openwrtCaptureTabs QTabBar::tab:hover:!selected, QTabWidget#crackCaptureTabs QTabBar::tab:hover:!selected { color: #ffffff; background: #242a31; }
 QTableWidget#captureAccessPointTable { background: #181b1f; alternate-background-color: #1d2228; border: none; color: #f4f6f8; selection-background-color: #26364c; selection-color: #ffffff; }
-QTableWidget#captureAccessPointTable::indicator { border: 1px solid rgb(62, 70, 84); width: 14px; height: 14px; border-radius: 7px; background: rgb(44, 49, 60); }
-QTableWidget#captureAccessPointTable::indicator:hover { border: 1px solid rgb(58, 66, 81); }
-QTableWidget#captureAccessPointTable::indicator:checked { background: #4a8db7; border: 1px solid #3d7da8; background-image: url(:/icons/images/icons/cil-check-alt.png); background-position: center; background-repeat: no-repeat; }
+QTableWidget#crackTargetTable { background: #181b1f; alternate-background-color: #1d2228; border: none; color: #f4f6f8; selection-background-color: #26364c; selection-color: #ffffff; }
+QTableWidget#crackTargetTable::item { padding: 5px; border: none; }
+QListWidget#crackDictionaryList { background: #1d2126; color: #f4f6f8; border: 1px solid #39414c; border-radius: 5px; padding: 6px; outline: none; }
+QListWidget#crackDictionaryList::item { min-height: 28px; padding: 3px 6px; border-radius: 4px; }
+QListWidget#crackDictionaryList::item:hover { background: #24282e; }
+QListWidget#crackDictionaryList::item:selected { background: #26364c; color: #f4f6f8; }
+QListWidget#crackDictionaryList::indicator { border: 1px solid rgb(62, 70, 84); width: 14px; height: 14px; border-radius: 7px; background: rgb(44, 49, 60); }
+QListWidget#crackDictionaryList::indicator:hover { border: 1px solid rgb(58, 66, 81); }
+QListWidget#crackDictionaryList::indicator:checked { background: #4a8db7; border: 1px solid #3d7da8; background-image: url(:/icons/images/icons/cil-check-alt.png); background-position: center; background-repeat: no-repeat; }
+QTableWidget#captureAccessPointTable::indicator, QTableWidget#crackTargetTable::indicator { border: 1px solid rgb(62, 70, 84); width: 14px; height: 14px; border-radius: 7px; background: rgb(44, 49, 60); }
+QTableWidget#captureAccessPointTable::indicator:hover, QTableWidget#crackTargetTable::indicator:hover { border: 1px solid rgb(58, 66, 81); }
+QTableWidget#captureAccessPointTable::indicator:checked, QTableWidget#crackTargetTable::indicator:checked { background: #4a8db7; border: 1px solid #3d7da8; background-image: url(:/icons/images/icons/cil-check-alt.png); background-position: center; background-repeat: no-repeat; }
 QTableWidget#captureAccessPointTable::item { padding: 5px; border: none; }
 QTableWidget#captureAccessPointTable QTableCornerButton::section { background: #181b1f; border: none; }
 QLabel#captureProgressTitle { color: #f4f6f8; font: __BODY_PT__pt "__FONT_FAMILY__"; }
@@ -77,7 +86,7 @@ QLabel#captureToolSubsectionLabel { color: #9eabb9; background: transparent; bor
 QLabel#captureToolSubsectionLabel[risk="true"] { color: #d2a64c; }
 QSplitter#captureContentSplitter { background: transparent; }
 QSplitter#captureContentSplitter::handle { background: #303945; border-radius: 2px; }
-QWidget#openwrtCaptureUpperPanel { background: transparent; border: none; }
+QWidget#openwrtCaptureUpperPanel, QWidget#crackCaptureUpperPanel { background: transparent; border: none; }
 QSplitter#captureContentSplitter::handle:hover { background: #0078d4; }
 QWidget#captureToolPanel QLineEdit#captureLineEdit, QWidget#captureToolPanel QSpinBox#captureSpinBox, QWidget#captureToolPanel QComboBox#captureComboBox { min-height: 25px; padding-left: 4px; padding-right: 4px; }
 QWidget#captureToolPanel QPushButton#downloadActionButton {
@@ -85,8 +94,20 @@ QWidget#captureToolPanel QPushButton#downloadActionButton {
     max-height: 20px;
     padding: 1px 3px;
 }
+/* 跑包页空间富裕，按钮更高；选择器更具体，只覆盖跑包页，不影响路由器页。 */
+QWidget#crackWorkPage QWidget#captureToolPanel QPushButton#downloadActionButton {
+    min-height: 28px;
+    max-height: 28px;
+    padding: 3px 6px;
+}
+QWidget#crackWorkPage QWidget#captureToolPanel QPushButton#downloadActionButton[tallAction="true"] {
+    min-height: 36px;
+    max-height: 36px;
+}
 QWidget#captureToolPanel QPushButton#downloadActionButton[riskAction="true"] { color: #e2bc68; border-color: #6a5731; }
 QWidget#captureToolPanel QPushButton#downloadActionButton[riskAction="true"]:hover { background: #3a3020; border-color: #a88339; }
+QPushButton#captureSecondaryButton[riskAction="true"] { color: #ef9a9a; border-color: #7a3333; }
+QPushButton#captureSecondaryButton[riskAction="true"]:hover { background: #3a2323; border-color: #a84545; }
 QWidget#captureToolPanel QPushButton#downloadActionButton[hasCaptureResult="true"] { color: #7ee2a8; border-color: #2e6b47; }
 QWidget#captureToolPanel QPushButton#downloadActionButton[hasCaptureResult="true"]:hover { background: #1d2f26; border-color: #3f9c63; }
 QWidget#openwrtSignalPage QPushButton#downloadActionButton[needsDependencyInstall="true"] { color: #7ee2a8; border-color: #2e6b47; }
