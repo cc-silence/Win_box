@@ -7,6 +7,7 @@ from pathlib import Path
 
 from modules.capture_services.openwrt.command_builder import quote_argument
 from modules.capture_services.openwrt.models import DependencyInfo, DependencyState
+from modules.capture_services.openwrt.hcx_capabilities import SUPPORT_NOTE, read_hcx_capabilities
 from modules.capture_services.openwrt.signal_commands import signal_probe_command
 from modules.capture_services.openwrt.signal_manager import SignalError
 from modules.capture_services.openwrt.signal_package_feed import (
@@ -107,6 +108,7 @@ class OpenWrtDependencyManager:
                 detail += (
                     "；已安装仅表示找到可执行命令；"
                     "不代表 hcxdumptool 与当前路由器固件、无线驱动的无线 API 兼容性已验证。"
+                    + SUPPORT_NOTE
                 )
             results.append(
                 DependencyInfo(
@@ -168,8 +170,10 @@ class OpenWrtDependencyManager:
         return "ready", version or "版本未知"
 
     def _probe_version(self, command, cancel_event):
-        """读命令版本号，读不到返回空串，不抛异常。"""
+        """hcxdumptool 单次读帮助且透传失败；其他工具沿用原版本显示探针。"""
 
+        if command == "hcxdumptool":
+            return read_hcx_capabilities(self.command_runner, cancel_event).version
         try:
             result = self.command_runner.run(
                 f"dependency_{command}_version",

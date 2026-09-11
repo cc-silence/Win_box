@@ -148,6 +148,48 @@ class InputRegressions(unittest.TestCase):
         self.assertEqual(targets[0].mode, "22000")
         self.verify_hash(Path(targets[0].hash_file).read_text().strip())
 
+    def test_legacy_winbox_hccapx_import_export_roundtrip(self):
+        """复现旧写入布局，验证修复后地址、nonce 和已知密码校验不丢失。"""
+        from .export_package import export_targets
+
+        m1, m2 = self.frames[0][32:], self.frames[1][32:]
+        legacy = struct.pack("<4sIBB32sB16s6s6s32s32sH256s", b"HCCAPX", 4, 0,
+                             len(self.ssid), self.ssid, 2, m2[81:97],
+                             bytes.fromhex("021122334455"), bytes.fromhex("0266778899aa"),
+                             m1[17:49], m2[17:49], len(m2), m2)
+        self.assertEqual(legacy[:8], b"HCCA\x04\x00\x00\x00")
+        source = self.root / "legacy.hccapx"
+        source.write_bytes(legacy + legacy)
+        targets, notes = import_handshake_files([source], self.root / "legacy-work", self.root)
+        self.assertEqual(len(targets), 1, notes)
+        self.assertIn("2 条旧 WinBox", notes[0])
+        for line in Path(targets[0].hash_file).read_text().splitlines():
+            self.verify_hash(line)
+        exported, notes = export_targets(targets, "hccapx", self.root / "export")
+        self.assertEqual(len(exported), 1, notes)
+        raw = Path(exported[0]).read_bytes()
+        self.assertEqual(len(raw), 786)
+        for offset in (0, 393):
+            self.assertEqual(raw[offset:offset + 8], b"HCPX\x04\x00\x00\x00")
+            self.assertEqual(raw[offset + 65:offset + 97], m1[17:49])
+            self.assertEqual(raw[offset + 97:offset + 103], bytes.fromhex("0266778899aa"))
+        restored, notes = import_handshake_files(exported, self.root / "roundtrip", self.root)
+        self.assertEqual(len(restored), 1, notes)
+        self.assertEqual(Path(restored[0].hash_file).read_bytes(), Path(targets[0].hash_file).read_bytes())
+        copied, notes = export_targets(restored, "hccapx", self.root / "standard-copy")
+        self.assertEqual(len(copied), 1, notes)
+        self.assertEqual(Path(copied[0]).read_bytes(), raw)
+        self.assertEqual(source.read_bytes(), legacy + legacy)
+        for damaged in (legacy[:103] + bytes(32) + legacy[135:], legacy[:-1]):
+            source.write_bytes(damaged)
+            rejected, notes = import_handshake_files([source], self.root / "reject", self.root)
+            self.assertFalse(rejected, notes)
+            with self.assertRaises(ValueError):
+                converter.normalize_hccapx_record(damaged)
+            rejected, notes = export_targets(targets, "hccapx", self.root / "bad-export")
+            self.assertFalse(rejected, notes)
+            self.assertEqual(source.read_bytes(), damaged)
+
     def _synthetic_hccapx_record(self, **overrides):
         ssid = b"test-net"
         snonce = bytes(range(32, 64))

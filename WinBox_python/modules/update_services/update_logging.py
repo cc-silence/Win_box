@@ -1,18 +1,18 @@
-"""更新任务的持久化日志服务。
+"""更新任务的临时诊断日志服务。
 
 主要作用：为每次软件更新创建独立日志，并记录更新策略、安装包、关键步骤和最终结果。
-日志独立于临时工作目录，成功任务清理工作目录后仍可追溯执行历史。
+日志放系统临时目录，保留必要安装诊断，用户可统一清理。
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-import os
 from pathlib import Path
 import re
 import tempfile
 import time
+from uuid import uuid4
 
 UPDATE_LOG_DIR_NAME = "update-logs"
 UPDATE_LOG_MAX_AGE_DAYS = 90
@@ -26,18 +26,16 @@ def create_update_log(config: dict, software_name: str, strategy: str, package_p
     参数：config 是本次运行时更新配置，会写入私有日志路径；software_name 是软件名称；
     strategy 是更新策略；package_path 是待处理的安装包路径。
     返回值：成功时返回日志文件 Path，目录不可写时返回 None。
-    副作用：在 ``%LOCALAPPDATA%\\WinBox\\update-logs`` 下创建 UTF-8 日志。日志文件按软件
-    显示名称命名，重新更新同一软件时会覆盖其旧日志；同时清理超过 90 天或总容量超过 5 MB
-    的最旧日志。不修改用户保存的软件配置。
+    副作用：在系统 TEMP/WinBox/update-logs 下创建独立 UTF-8 诊断日志。
+    不覆盖或删除已有用户日志，不修改用户保存的软件配置。
     """
-    base_dir = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "WinBox" / UPDATE_LOG_DIR_NAME
+    base_dir = Path(tempfile.gettempdir()) / "WinBox" / UPDATE_LOG_DIR_NAME
     try:
         base_dir.mkdir(parents=True, exist_ok=True)
-        _cleanup_old_logs(base_dir)
         safe_name = _safe_log_file_stem(software_name)
-        log_path = base_dir / f"{safe_name}.log"
-        # 每个软件只保留当前一次更新的日志，避免同一软件的历史日志不断累积。
-        log_path.write_text("", encoding="utf-8")
+        log_path = base_dir / f"{safe_name}-{uuid4().hex[:12]}.log"
+        with log_path.open("x", encoding="utf-8"):
+            pass
         config[_LOG_PATH_KEY] = str(log_path)
         write_update_log(config, f"开始更新：{software_name}")
         write_update_log(config, f"更新策略：{strategy}")

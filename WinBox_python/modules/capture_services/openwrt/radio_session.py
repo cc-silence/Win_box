@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from modules.capture_services.openwrt.command_builder import quote_argument
+from modules.capture_services.openwrt.radio_policy import require_idle_phy
 from modules.capture_services.openwrt.device_probe import (
     monitor_status_text,
     probe_monitor_capability,
@@ -19,6 +20,7 @@ class RadioSessionRecord:
     interface: str
     uci_section: str
     original_state_path: str = ""
+    idle_radio_only: bool = False
 
 
 class OpenWrtRadioSession:
@@ -39,10 +41,11 @@ class OpenWrtRadioSession:
 
         self.record = None
 
-    def create(self, session_id, phy_name, band, cancel_event=None):
+    def create(self, session_id, phy_name, band, cancel_event=None, idle_radio_only=False):
         """创建本任务专属 monitor 接口。
 
         参数：phy_name 是探测到的 phy；band 用于记录。返回 RadioSessionRecord。
+        idle_radio_only 为真时创建前核实整块 phy 空闲，并把策略登记到恢复记录。
         副作用：使用 `iw` 添加临时接口并启用；不修改 UCI，不执行 wifi reload，不删
         除现有 AP/STA 或其他 monitor。本方法故意不执行 `iw set channel` 预切信道：
         部分驱动（含 mt76）会拒绝该操作（Resource busy，连同信道也拒绝），而
@@ -67,6 +70,8 @@ class OpenWrtRadioSession:
                 "请更换抓包频段，或先确认该频段 radio 的驱动能力。"
             )
         interface = f"wbmon{safe_session}"[:15]
+        if idle_radio_only:
+            require_idle_phy(self.command_runner, phy, cancel_event)
         add_result = self.command_runner.run(
             "create_monitor",
             f"iw phy {quote_argument(phy)} interface add {quote_argument(interface)} type monitor",
@@ -83,6 +88,7 @@ class OpenWrtRadioSession:
             phy,
             interface,
             "",
+            idle_radio_only=idle_radio_only,
         )
         try:
             link_result = self.command_runner.run(
@@ -167,6 +173,8 @@ class OpenWrtRadioSession:
             return False, "monitor 接口正常，无需修复。"
         if status != "down":
             return False, f"monitor 接口{monitor_status_text(status)}，链路修复处理不了。"
+        if record.idle_radio_only:
+            require_idle_phy(self.command_runner, record.radio, cancel_event, record.interface)
         up_result = self.command_runner.run(
             "heal_monitor_link",
             f"ip link set dev {quote_argument(record.interface)} up",
@@ -203,6 +211,8 @@ class OpenWrtRadioSession:
             return self.heal_link(cancel_event)
         if status != "missing":
             return False, f"monitor 接口{monitor_status_text(status)}，无法自动重建。"
+        if record.idle_radio_only:
+            require_idle_phy(self.command_runner, record.radio, cancel_event, record.interface)
         add_result = self.command_runner.run(
             "recover_monitor",
             f"iw phy {quote_argument(record.radio)} interface add "

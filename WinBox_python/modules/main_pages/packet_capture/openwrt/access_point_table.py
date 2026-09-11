@@ -389,6 +389,8 @@ class AccessPointTable(QTableWidget):
             AccessPointCaptureState.PARTIAL: "部分结果",
             AccessPointCaptureState.CAPTURED: "已有可用包",
             AccessPointCaptureState.FAILED: "失败",
+            AccessPointCaptureState.NO_RESULT: "无有效结果",
+            AccessPointCaptureState.NO_PROGRESS: "无进展",
         }.get(state, "待处理")
 
     @staticmethod
@@ -400,6 +402,8 @@ class AccessPointTable(QTableWidget):
             AccessPointCaptureState.PARTIAL: "抓到零散 EAPOL 但未凑出可跑包组合，未保留文件，值得延长或重试。",
             AccessPointCaptureState.CAPTURED: "已抓到可跑包结果，文件已落盘，最终以跑包为准；重复抓取没有意义，右键批量勾选会自动跳过。",
             AccessPointCaptureState.FAILED: "抓取失败，原因见左侧信息窗。",
+            AccessPointCaptureState.NO_RESULT: "本次包中没有可用结果，不代表空中没有发生握手；可按需重新选择采集。",
+            AccessPointCaptureState.NO_PROGRESS: "连续两轮完整等待后目标内容相同，已停止重复采集；未标记为完成。",
         }.get(state, "")
 
     def _refresh_status_cell(self, row, point):
@@ -412,6 +416,11 @@ class AccessPointTable(QTableWidget):
         status_item = self.item(row, self.STATUS_COLUMN)
         status_item.setText(self._status_text(point.capture_state))
         status_item.setToolTip(self._status_tooltip(point.capture_state))
+        if point.capture_state == AccessPointCaptureState.CAPTURED and point.result_availability == "unknown":
+            status_item.setText("结果待核实")
+            status_item.setToolTip("曾验证成功，但文件位置或访问状态尚不能核实；暂保留完成记录并自动跳过。可检查存储位置或右键清除状态后重抓。")
+        elif point.result_availability == "missing":
+            status_item.setToolTip("全部已知可用产物已确认缺失，已撤销完成标记，可重新抓取；没有删除任何文件。")
         if point.capture_state == AccessPointCaptureState.CAPTURED:
             status_item.setForeground(self._highlight_green())
         else:

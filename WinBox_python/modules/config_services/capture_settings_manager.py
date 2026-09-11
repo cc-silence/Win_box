@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from modules.config_manager import APP_DIR_TOKEN, CONFIG_DIR, USER_DOWNLOADS_TOKEN, make_portable_path, resolve_portable_path
+from modules.config_services.verified_result_paths import bounded_paths
 
 
 CAPTURE_SETTINGS_FILE = CONFIG_DIR / "capture_settings.json"
@@ -35,7 +36,10 @@ class CaptureSettingsManager:
             "mask": "",
             "after_action": "none",
             "import_dir": "",
+            "dictionary_dir": "",
+            "settings_splitter_sizes": [825, 375],
             "targets": [],
+            "info_splitter_sizes": [500, 110],
             "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox跑包",
             "auto_open_dir": True,
         },
@@ -65,6 +69,7 @@ class CaptureSettingsManager:
             "keep_raw_capture": True,
             "generate_22000": True,
             "pmkid_active_beacon": False,
+            "idle_radio_only": False,
             "active_deauth": True,
             "online_dependency_install": True,
             "memory_warning_mb": 32,
@@ -157,7 +162,20 @@ class CaptureSettingsManager:
         crack["after_action"] = crack.get("after_action") if crack.get("after_action") in {
             "sleep", "hibernate", "shutdown"} else "none"
         crack["import_dir"] = self._portable_optional_path(crack.get("import_dir"))
+        crack["dictionary_dir"] = self._portable_optional_path(crack.get("dictionary_dir"))
+        settings_sizes = crack.get("settings_splitter_sizes")
+        if not isinstance(settings_sizes, list) or len(settings_sizes) != 2:
+            settings_sizes = [825, 375]
+        crack["settings_splitter_sizes"] = [self._clamp_int(value, 40, 10000, default)
+            for value, default in zip(settings_sizes, [825, 375])]
         crack["targets"] = self._crack_targets(crack.get("targets"))
+        sizes = crack.get("info_splitter_sizes")
+        if not isinstance(sizes, list) or len(sizes) != 2:
+            sizes = [500, 110]
+        crack["info_splitter_sizes"] = [
+            self._clamp_int(sizes[0], 40, 2000, 500),
+            self._clamp_int(sizes[1], 40, 2000, 110),
+        ]
         crack["output_dir"] = self._portable_output_path(crack.get("output_dir"))
         crack["auto_open_dir"] = self._bool(crack.get("auto_open_dir"), True)
         openwrt = result["openwrt"]
@@ -203,6 +221,7 @@ class CaptureSettingsManager:
         openwrt["keep_raw_capture"] = self._bool(openwrt.get("keep_raw_capture"), True)
         openwrt["generate_22000"] = self._bool(openwrt.get("generate_22000"), True)
         openwrt["pmkid_active_beacon"] = self._bool(openwrt.get("pmkid_active_beacon"), False)
+        openwrt["idle_radio_only"] = self._bool(openwrt.get("idle_radio_only"), False)
         openwrt["active_deauth"] = self._bool(openwrt.get("active_deauth"), True)
         openwrt["online_dependency_install"] = self._bool(openwrt.get("online_dependency_install"), True)
         openwrt["memory_warning_mb"] = self._clamp_int(openwrt.get("memory_warning_mb"), 8, 4096, 32)
@@ -270,6 +289,8 @@ class CaptureSettingsManager:
                             "cap_path": str(entry.get("cap_path", ""))[:512],
                             "hc22000_path": str(entry.get("hc22000_path", ""))[:512],
                             "hccapx_path": str(entry.get("hccapx_path", ""))[:512],
+                            **({"artifact_paths": bounded_paths(entry["artifact_paths"])}
+                               if isinstance(entry.get("artifact_paths"), (list, tuple)) else {}),
                         },
                     )
                 )
@@ -299,6 +320,7 @@ class CaptureSettingsManager:
                     "note": str(entry.get("note", "") or "")[:256],
                     "result_file": str(entry.get("result_file", "") or "")[:512],
                     "selected": cls._bool(entry.get("selected"), False),
+                    "attempt": cls._clamp_int(entry.get("attempt", 0), 0, 2147483647, 0),
                 })
         return cleaned[:100]
 

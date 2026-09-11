@@ -85,8 +85,8 @@ class CaptureWorkspaceManager:
     def download_atomic(self, remote_path, local_path, cancel_event=None):
         """下载到 `.part` 后原子替换，失败保留旧正式文件。
 
-        瞬时传输失败重试，不成功才抛最后一次异常；取消只在重试等待时检查，
-        不中断正在进行的单次传输。
+        单次传输上限 120 秒、通道无响应上限 10 秒；下载回调和重试边界检查取消。
+        失败保留旧正式文件，取消不重试。调用方负责会话目录的最终清理。
         """
 
         local_path = Path(local_path)
@@ -95,15 +95,32 @@ class CaptureWorkspaceManager:
         last_error = None
         for attempt in range(max(1, _TRANSFER_ATTEMPTS)):
             try:
-                sftp = self.ssh_client.open_sftp(timeout=10)
-                sftp.get(str(remote_path), str(temp_path))
+                deadline = time.monotonic() + 120
+
+                def check_transfer(_transferred=0, _total=0):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("文件传输已取消。")
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("单次文件传输超过 120 秒，请检查连接或缩短抓包时间。")
+
+                check_transfer()
+                sftp = self.ssh_client.open_sftp(timeout=10, cancel_event=cancel_event)
+                sftp.get_channel().settimeout(10)
+                sftp.get(str(remote_path), str(temp_path), callback=check_transfer, prefetch=False)
+                check_transfer()
                 temp_path.replace(local_path)
                 return local_path
             except Exception as exc:
                 last_error = exc
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 if attempt + 1 >= _TRANSFER_ATTEMPTS:
                     break
-                self._sleep_retry(cancel_event)
+                try:
+                    self._sleep_retry(cancel_event)
+                except RuntimeError as retry_error:
+                    last_error = retry_error
+                    break
         try:
             temp_path.unlink(missing_ok=True)
         except OSError:
@@ -119,27 +136,44 @@ class CaptureWorkspaceManager:
         remote_path = str(remote_path)
         temp_path = remote_path + ".part"
         last_error = None
+        sftp = None
         for attempt in range(max(1, _TRANSFER_ATTEMPTS)):
             try:
-                sftp = self.ssh_client.open_sftp(timeout=10)
-                sftp.put(str(local_path), temp_path)
+                deadline = time.monotonic() + 120
+
+                def check_transfer(_transferred=0, _total=0):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("文件上传已取消。")
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("单次文件上传超过 120 秒，请检查设备连接。")
+
+                check_transfer()
+                sftp = self.ssh_client.open_sftp(timeout=10, cancel_event=cancel_event)
+                sftp.get_channel().settimeout(10)
+                sftp.put(str(local_path), temp_path, callback=check_transfer)
+                check_transfer()
                 sftp.rename(temp_path, remote_path)
-                try:
-                    sftp.remove(temp_path)
-                except OSError:
-                    pass
+                check_transfer()
                 return remote_path
             except Exception as exc:
                 last_error = exc
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 if attempt + 1 >= _TRANSFER_ATTEMPTS:
                     break
                 try:
-                    sftp.remove(temp_path)
+                    if sftp is not None:
+                        sftp.remove(temp_path)
                 except OSError:
                     pass
-                self._sleep_retry(cancel_event)
+                try:
+                    self._sleep_retry(cancel_event)
+                except RuntimeError as retry_error:
+                    last_error = retry_error
+                    break
         try:
-            sftp.remove(temp_path)
+            if sftp is not None:
+                sftp.remove(temp_path)
         except OSError:
             pass
         raise RuntimeError(f"上传远端文件失败（已重试）：{last_error}") from last_error

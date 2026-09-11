@@ -22,10 +22,11 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from diagnostic_paths import diagnostic_log_path
 
 
 DEFAULT_INSTALL_DIR = r"C:\software\Bitvise SSH Client"
-LOG_PATH = Path(tempfile.gettempdir()) / "WinBox_BitviseSSH_update.log"
+LOG_PATH = diagnostic_log_path(None, "BitviseSSH_update.log")
 
 
 def output_json(payload: dict, exit_code: int = 0) -> None:
@@ -38,6 +39,7 @@ def log(message: str) -> None:
     """同时输出到控制台和临时日志，保留安装器排错信息。"""
     print(message, flush=True)
     try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         with LOG_PATH.open("a", encoding="utf-8") as file:
             file.write(message + "\n")
     except OSError:
@@ -122,12 +124,7 @@ def main() -> None:
     if workspace_text:
         workspace = Path(workspace_text) / "bitvise"
         workspace.mkdir(parents=True, exist_ok=True)
-        LOG_PATH = workspace / "BitviseSSH_update.log"
-
-    try:
-        LOG_PATH.unlink(missing_ok=True)
-    except OSError:
-        pass
+        LOG_PATH = diagnostic_log_path(workspace, "BitviseSSH_update.log")
 
     if len(sys.argv) < 2:
         output_json({"success": False, "error": "缺少下载安装包路径参数"}, 1)

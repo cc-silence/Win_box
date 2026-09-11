@@ -75,6 +75,12 @@ class CaptureToolPanel(QWidget):
         handshake_layout.addWidget(self.capture_seconds)
         self.handshake_button = self._button(handshake_group, "开始常规抓包", "handshake")
         handshake_layout.addWidget(self.handshake_button)
+        self.auto_handshake_button = self._button(handshake_group, "开始自动抓包", "auto_handshake")
+        self.auto_handshake_button.setToolTip(
+            "先扫描勾选自有/授权目标，再确认本次范围；重新扫描后只抓有客户端且未完成的目标。"
+            "单轮、被动、仅空闲射频，无空闲结束；运行中点击停止并清理。"
+        )
+        handshake_layout.addWidget(self.auto_handshake_button)
         self.pmkid_button = self._button(handshake_group, "开始 PMKID 抓包", "pmkid")
         handshake_layout.addWidget(self.pmkid_button)
         root.addWidget(handshake_group)
@@ -200,6 +206,20 @@ class CaptureToolPanel(QWidget):
         scan_running = busy and task_type == "wifi_scan"
         pmkid_running = busy and task_type in {"pmkid_global", "pmkid_filter"}
         handshake_running = busy and task_type == "handshake"
+        auto_running = busy and task_type == "auto_handshake"
+        self.auto_handshake_button.setText(
+            ("正在停止自动抓包" if task_state == "stopping" else "停止自动抓包")
+            if auto_running else "开始自动抓包"
+        )
+        self.auto_handshake_button.setProperty("captureAction", "stop" if auto_running else "auto_handshake")
+        self._set_button_enabled(
+            self.auto_handshake_button,
+            task_state != "stopping" if auto_running else not busy and (
+                not connected or (enabled_features.get("scan", False) and enabled_features.get("handshake", False))
+            ),
+        )
+        for control in (self.mode_combo, self.band_combo, self.scan_seconds, self.capture_seconds):
+            control.setEnabled(not auto_running)
         password_running = busy and task_type == "password_verify"
         self.password_pause_button.setVisible(password_running)
         self.password_pause_button.setText({
@@ -278,6 +298,7 @@ class CaptureToolPanel(QWidget):
         self._sync_running_visual(self.scan_button, scan_running)
         self._sync_running_visual(self.pmkid_button, pmkid_running)
         self._sync_running_visual(self.handshake_button, handshake_running)
+        self._sync_running_visual(self.auto_handshake_button, auto_running)
         self._sync_running_visual(self.password_button, password_running)
 
     def _set_button_enabled(self, button, enabled):

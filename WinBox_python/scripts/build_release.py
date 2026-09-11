@@ -21,14 +21,16 @@
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import json
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import ast
-import hashlib
+import zipfile
+from datetime import datetime
 from pathlib import Path
 
 
@@ -282,7 +284,7 @@ def clean_package_runtime_state() -> None:
     """清理不能随发布包分发的本机运行状态和 Python 缓存。
 
     返回值：无。
-    副作用：重置发布包 download_state.json，删除首次运行提示标记，并删除发布包
+    副作用：重置发布包下载、破解和握手验证历史，删除首次运行提示标记，并删除发布包
     user_scripts 下的 ``__pycache__`` 目录和零散 ``.pyc`` 文件；不修改源码目录中的
     用户状态。
     """
@@ -294,6 +296,11 @@ def clean_package_runtime_state() -> None:
     )
     first_launch_marker = PACKAGE_DIR / "config" / ".first_launch_done"
     first_launch_marker.unlink(missing_ok=True)
+    crack_state_path = PACKAGE_DIR / "config" / "capture_settings.crack-state.json"
+    crack_state_path.write_text(
+        json.dumps({"version": 1, "targets": []}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     # 路由器地址可以作为普通默认值发布，但开发机的认证方式、私钥、记住密码和主机指纹
     # 属于本机身份状态，绝不能带给新用户。
@@ -306,6 +313,11 @@ def clean_package_runtime_state() -> None:
             openwrt["private_key_path"] = ""
             openwrt["remember_password"] = False
             openwrt["trusted_host_fingerprints"] = {}
+            openwrt["verified_bssids"] = []
+        # 独立状态缺失时会回退到旧字段，因此两处破解目标都必须清空。
+        crack = capture_settings.get("crack")
+        if isinstance(crack, dict):
+            crack["targets"] = []
         capture_settings_path.write_text(
             json.dumps(capture_settings, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
@@ -375,6 +387,30 @@ def parse_json_object(text: str) -> dict:
     raise BuildError("脚本输出不是有效 JSON。")
 
 
+def verify_capture_history(config_dir: Path | zipfile.Path) -> None:
+    """只读校验发布目录或 ZIP 的配置，历史非空或格式无效时抛出 BuildError。"""
+
+    for filename, fields in (
+        ("capture_settings.json", (("crack", "targets"), ("openwrt", "verified_bssids"))),
+        ("capture_settings.crack-state.json", (("targets",),)),
+    ):
+        path = config_dir / filename
+        if filename == "capture_settings.crack-state.json" and not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BuildError(f"Cannot read release history config: {path}: {exc}") from exc
+        for field in fields:
+            value = data
+            for key in field:
+                if not isinstance(value, dict):
+                    raise BuildError(f"Invalid release history config: {path}: {'.'.join(field)}")
+                value = value.get(key, [] if key == field[-1] else {})
+            if value != []:
+                raise BuildError(f"Release contains runtime history: {path}: {'.'.join(field)}")
+
+
 def verify_required_paths() -> None:
     """检查发布包关键文件是否存在。
 
@@ -421,6 +457,7 @@ def verify_required_paths() -> None:
     state = json.loads(state_path.read_text(encoding="utf-8"))
     if state.get("paused") or state.get("active"):
         raise BuildError("发布包包含构建机的下载任务状态。")
+    verify_capture_history(PACKAGE_DIR / "config")
     if (PACKAGE_DIR / "config" / ".first_launch_done").exists():
         raise BuildError("发布包包含首次运行提示标记，新用户将不会收到桌面快捷方式确认。")
     if any((PACKAGE_DIR / "user_scripts").rglob("*.pyc")):
@@ -973,11 +1010,64 @@ def package_size_mb() -> float:
     return total / 1024 / 1024
 
 
+def make_zip() -> Path:
+    """把 dist/WinBox 完整发布目录压缩为 ZIP。
+
+    文件名沿用历史约定 ``WinBox_YYYYMMDD_HHmm.zip``（精确到分钟），例如
+    WinBox_20260910_1735.zip；同分钟重复构建会覆盖同名压缩包。
+
+    返回值：生成的 ZIP 文件路径。
+    副作用：在 dist/ 生成 WinBox_<时间戳>.zip。
+    """
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    zip_path = DIST_DIR / f"WinBox_{stamp}.zip"
+    log(f"create delivery zip: {zip_path.name}")
+    archive_root = APP_NAME
+    count = 0
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(PACKAGE_DIR.rglob("*")):
+            if not path.is_file():
+                continue
+            archive.write(path, f"{archive_root}/{path.relative_to(PACKAGE_DIR).as_posix()}")
+            count += 1
+    total_size = zip_path.stat().st_size / 1024 / 1024
+    log(f"zip ready: {zip_path} ({count} files, {total_size:.1f} MB)")
+    return zip_path
+
+
+def verify_zip(zip_path: Path) -> None:
+    """验证交付 ZIP 的完整性和关键文件。
+
+    参数：zip_path 是要校验的 ZIP 文件路径。
+    返回值：无。ZIP 损坏或缺少关键文件时抛出 BuildError。
+    副作用：无，只读取 ZIP 内容。
+    """
+
+    log("verify delivery zip integrity")
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            bad = archive.testzip()
+            if bad is not None:
+                raise BuildError(f"交付 ZIP 校验失败：{bad}")
+            names = archive.namelist()
+            missing = []
+            for required in (PACKAGE_DIR / "WinBox.exe", PACKAGE_DIR / "config" / "capture_settings.json"):
+                if f"{APP_NAME}/{required.relative_to(PACKAGE_DIR).as_posix()}" not in names:
+                    missing.append(required.name)
+            if missing:
+                raise BuildError(f"交付 ZIP 缺少关键文件：{', '.join(sorted(set(missing)))}")
+            verify_capture_history(zipfile.Path(archive, f"{APP_NAME}/config/"))
+    except zipfile.BadZipFile as exc:
+        raise BuildError(f"交付 ZIP 无法读取：{zip_path}\n{exc}") from exc
+    log(f"zip ok: {zip_path.name}")
+
+
 def main() -> int:
     """构建发布包主流程。
 
     返回值：0 表示成功，1 表示失败。
-    副作用：生成 dist/WinBox 发布包。
+    副作用：生成 dist/WinBox 发布包和 dist/WinBox_<时间戳>.zip。
     """
 
     try:
@@ -999,6 +1089,9 @@ def main() -> int:
         remove_path(ROOT_DIR / "build")
         log(f"done: {PACKAGE_DIR}")
         log(f"size: {package_size_mb():.1f} MB")
+        zip_path = make_zip()
+        verify_zip(zip_path)
+        log(f"delivery: {zip_path} ({zip_path.stat().st_size / 1024 / 1024:.1f} MB)")
         return 0
     except BuildError as exc:
         print(f"[build:error] {exc}", file=sys.stderr)

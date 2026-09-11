@@ -92,9 +92,9 @@ class PacketCapturePage(QFrame):
         self.crack_settings_info_panel = self._create_info_panel(
             saved_font_delta,
             "设备探测与基准测试信息会显示在这里。",
-            "点检测设备后在这里看 hashcat 版本与 CPU/GPU 列表；点性能测试后在这里看 22000 基准速度。",
+            "CPU 使用内置 OpenSSL 字典后端，无需 OpenCL；GPU 使用 Hashcat。检测设备和性能测试按当前 CPU/GPU 选择执行，CPU 适合小字典。",
         )
-        self.crack_service.set_saved_targets(self.settings.get("crack", {}).get("targets", []))
+        self.crack_service.configure_state(self.settings_manager)
         self.crack_tab = CrackPage(
             self.crack_service,
             self.settings["crack"],
@@ -122,6 +122,7 @@ class PacketCapturePage(QFrame):
         self.crack_tab.deleteTargets.connect(self._delete_crack_targets)
         self.crack_tab.retryTargets.connect(self._retry_crack_targets)
         self.crack_tab.clearFinished.connect(self._clear_finished_crack_targets)
+        self.crack_tab.exportTargets.connect(self._export_crack_targets)
         self.crack_service.messageGenerated.connect(self.crack_info_panel.append_info)
         self.crack_service.settingsMessageGenerated.connect(self.crack_settings_info_panel.append_info)
         self.crack_service.taskFinishedNotice.connect(self._show_task_result_notice)
@@ -133,17 +134,21 @@ class PacketCapturePage(QFrame):
         # 已抓名单进常驻服务内存；记/清后由服务信号触发同一套配置保存链落盘。
         # 设置页构造时内存还是空的，载完必须手动刷一次按钮，否则有记录也一直灰着。
         self.capture_service.set_verified_history(
-            self.settings.get("openwrt", {}).get("verified_bssids", {})
+            self.settings.get("openwrt", {}).get("verified_bssids", {}), initial_only=True,
         )
+        self.capture_service.verified_results.configure_store(self.settings_manager)
+        self.settings["openwrt"]["verified_bssids"] = self.capture_service.verified_history_snapshot()
         self.openwrt_tab.settings_page._refresh_history_button()
         self.capture_service.verifiedHistoryChanged.connect(
-            self._save_openwrt_settings
+            self._on_verified_history_changed
         )
         self.capture_service.taskFinishedNotice.connect(self._show_task_result_notice)
         self.capture_service.openwrtFingerprintRequired.connect(
             self._confirm_openwrt_fingerprint
         )
         self.capture_service.messageGenerated.connect(self.info_panel.append_info)
+        if self.capture_service.openwrt_snapshot.auto_summary:
+            self.info_panel.append_info(self.capture_service.openwrt_snapshot.auto_summary, "info")
         self.capture_service.settingsMessageGenerated.connect(
             self.settings_info_panel.append_info
         )
@@ -239,12 +244,12 @@ class PacketCapturePage(QFrame):
             return
         if action == "probe_devices":
             settings = self.crack_tab.collect_settings()
-            if not self.crack_service.probe_devices_async(settings.get("hashcat_path", "")):
+            if not self.crack_service.probe_devices_async(settings.get("hashcat_path", ""), settings):
                 self.crack_settings_info_panel.append_info("跑包服务忙，稍后再试。", "warning")
             return
         if action == "benchmark":
             settings = self.crack_tab.collect_settings()
-            if not self.crack_service.benchmark_async(settings.get("hashcat_path", "")):
+            if not self.crack_service.benchmark_async(settings.get("hashcat_path", ""), settings):
                 self.crack_settings_info_panel.append_info("跑包服务忙，稍后再试。", "warning")
             return
         if action == "note_no_gpu":
@@ -260,6 +265,53 @@ class PacketCapturePage(QFrame):
         if removed:
             self._save_crack_settings()
             self.crack_info_panel.append_info(f"已删除 {removed} 个目标。", "info")
+
+    @staticmethod
+    def _export_default_dir(output_dir):
+        """导出弹窗默认目录；已是导出包结尾不再追加，保证幂等。"""
+
+        from pathlib import Path
+
+        from modules.config_services.capture_settings_manager import (
+            CAPTURE_OUTPUT_DIR_NAME,
+        )
+
+        try:
+            base = Path(str(CaptureSettingsManager.resolve_path(output_dir)))
+        except (OSError, ValueError):
+            return str(Path.home())
+        if base.name.casefold() == CAPTURE_OUTPUT_DIR_NAME.casefold():
+            base = base.parent
+        if base.name.casefold() != "导出包":
+            base = base / "导出包"
+        return str(base)
+
+    def _export_crack_targets(self, indexes):
+        """右键导出选中的跑包目标；格式由用户在弹窗选择。"""
+
+        from modules.crack_services.export_package import export_targets
+        from modules.main_pages.packet_capture.crack.export_dialog import ExportPackageDialog
+
+        targets = [self.crack_service.snapshot.targets[index]
+                   for index in tuple(indexes or ())
+                   if 0 <= index < len(self.crack_service.snapshot.targets)]
+        if not targets:
+            return
+        settings = self.crack_tab.collect_settings()
+        default_dir = self._export_default_dir(settings.get("output_dir"))
+        dialog = ExportPackageDialog(targets, default_dir, self.window())
+        if dialog.exec() != ExportPackageDialog.Accepted:
+            return
+        picked = dialog.result()
+        if picked is None:
+            return
+        fmt, out_dir = picked
+        exported, notes = export_targets(targets, fmt, out_dir)
+        for note in notes:
+            self.crack_info_panel.append_info(note, "info")
+        if exported:
+            self.crack_info_panel.append_info(
+                f"已导出 {len(exported)} 个文件到：{out_dir}", "success")
 
     def _import_crack_files(self):
         """选择握手文件并导入；cap 信号名先按包内信标自动识别，缺失才弹窗。
@@ -369,6 +421,10 @@ class PacketCapturePage(QFrame):
         )
         self._save_settings_with_feedback()
 
+    def _on_verified_history_changed(self, history):
+        """常驻服务已保存历史，页面只同步内存，防止其他设置保存时写回旧名单。"""
+        self.settings["openwrt"]["verified_bssids"] = history
+
     def _handle_openwrt_action(self, action):
         """在主线程处理 OpenWrt 页面动作，确认和配置保存都在 worker 启动前完成。"""
 
@@ -413,6 +469,10 @@ class PacketCapturePage(QFrame):
         if action == "handshake":
             self._start_openwrt_handshake()
             return
+        if action == "auto_handshake":
+            from modules.main_pages.packet_capture.openwrt.auto_handshake_action import start_auto_handshake
+            start_auto_handshake(self)
+            return
         if action == "password":
             self._start_openwrt_password()
             return
@@ -446,6 +506,8 @@ class PacketCapturePage(QFrame):
                     task_name = "PMKID 任务"
                 elif task_type == "handshake":
                     task_name = "定向任务"
+                elif task_type == "auto_handshake":
+                    task_name = "自动抓包"
                 elif task_type == "password_verify":
                     task_name = "猜密码任务"
                 elif task_type == "wps":
@@ -662,11 +724,12 @@ class PacketCapturePage(QFrame):
             self.info_panel.append_info(message, "warning")
             MessageDialog("请选择目标", message, self).exec()
             return
-        mode_text = "所选目标" if selected else "当前频段"
+        mode_text = "所选目标" if settings.get("mode") != "global" else "当前频段（全局）"
         band = "5G" if settings.get("band") == "5G" else "2.4G"
         if self._blocked_by_same_band(band, "PMKID 抓包"):
             return
-        takeover = self._pmkid_takeover_need(snapshot, band)
+        takeover = ({"needed": False} if settings.get("idle_radio_only", False)
+                    else self._pmkid_takeover_need(snapshot, band))
         if takeover is None:
             message = "设备无线信息缺失，无法判断是否需要接管无线网卡，请重新连接后再试。"
             self.info_panel.append_info(message, "warning")
@@ -681,21 +744,30 @@ class PacketCapturePage(QFrame):
             ):
                 return
             settings["allow_radio_takeover"] = True
-        elif bool(settings.get("pmkid_active_beacon", False)) and ConfirmDialog(
-            "开始 PMKID 任务（主动发射）",
-            f"将对{mode_text}进行限定时间的 PMKID 数据采集，并开启主动发射（伪装 AP 发 beacon 引诱客户端与 AP 交互）。\n\n"
-            "主动发射会暴露自身、需要网卡注入能力，mt76 等驱动可能直接起不来；不发送 deauth，不会修改 UCI；任务结束后会保留原始 PCAPNG，"
-            "但在转换验证完成前不代表已经获得有效 PMKID。\n\n"
-            "请确认你拥有相关设备和网络的管理或测试授权。",
-            self,
-            yes_text="确认并开始",
-            no_text="取消",
-        ).exec() != ConfirmDialog.Accepted:
-            return
-        elif ConfirmDialog(
+        if bool(settings.get("pmkid_active_beacon", False)):
+            if ConfirmDialog(
+                "开始 PMKID 任务（主动发射）",
+                f"本次选择对{mode_text}进行限定时间的 PMKID 主动发射（beacon）采集。\n\n"
+                "6.2.4 全局模式发射开放/隐藏及采集 ESSID 的信标，会暴露自身，需要驱动支持注入；"
+                "关闭 AP/客户端交互，不发送去认证或解除关联帧。目标 beacon 会超出所选范围，"
+                "6.3.5 wildcard beacon 与现有行为不等价，这两类组合会明确拒绝。\n\n"
+                "接收白名单会漏收接收方属工具内置 16 个随机 OUI 的 M1，以及重放计数为 "
+                "0xf000..0xfffe 的 M3；需要这些帧时请使用被动常规握手。\n\n"
+                "请确认你拥有相关设备和网络的管理或测试授权。",
+                self,
+                yes_text="确认并开始",
+                no_text="取消",
+            ).exec() != ConfirmDialog.Accepted:
+                return
+        elif not takeover["needed"] and ConfirmDialog(
             "开始 PMKID 任务",
             f"将对{mode_text}进行限定时间的被动 PMKID 数据采集。\n\n"
-            "当前实现不会启用 active beacon，不会发送 deauth，不会修改 UCI；任务结束后会保留原始 PCAPNG，"
+            "后台核对 6.2.4/6.3.5 精确版本与能力；目标模式最多 32 个 BSSID。"
+            "两版必需接收白名单仅保留信标、探测响应及普通/QoS EAPOL-Key，阻断主动响应触发帧。"
+            "6.2.4 会漏收接收方属工具内置 16 个随机 OUI 的 M1，以及重放计数为 "
+            "0xf000..0xfffe 的 M3；需要这些帧时请使用被动常规握手。"
+            "接收 BPF 不等于发射过滤，不保证原始包及元数据只含目标；本地结果再次按目标整理。"
+            "通过准入后不主动发射，不修改 UCI；任务结束后保留原始 PCAPNG，"
             "但在转换验证完成前不代表已经获得有效 PMKID。\n\n"
             "请确认你拥有相关设备和网络的管理或测试授权。",
             self,
@@ -764,6 +836,9 @@ class PacketCapturePage(QFrame):
                 return
         takeovers = []
         for point in target_points:
+            if settings.get("idle_radio_only", False):
+                # 严格模式由后台实时核实空闲，旧快照不能触发接管授权。
+                break
             takeover = self._needs_radio_takeover(snapshot, point)
             if takeover is None:
                 message = "目标或设备无线信息缺失，无法判断是否需要接管无线网卡，请重新扫描后再试。"
@@ -795,7 +870,7 @@ class PacketCapturePage(QFrame):
             client_count = sum(len(getattr(point, "clients", ()) or ()) for point in target_points)
             if client_count:
                 start_text = (
-                    f"将对 {scope_text} 的已发现客户端逐个发送少量"
+                    f"将对 {scope_text} 的已发现及任务中后续发现的客户端逐个发送少量"
                     "去认证帧，迫使其短暂断线重连以产生握手；同时被动采集原始 CAP。\n\n"
                     "这些客户端会短暂断网（通常几秒自动恢复）。"
                     "只能用于自有或已获明确授权的网络。\n\n"
@@ -803,8 +878,10 @@ class PacketCapturePage(QFrame):
                 )
             else:
                 start_text = (
-                    f"{scope_text}当前没有已发现的客户端，本次等同被动等待，"
-                    "不会发送任何去认证帧；任务结束后只保留含可跑包组合的原始 CAP。\n\n"
+                    f"{scope_text}当前没有已发现的客户端，暂时被动等待；主动断连开关已开启，"
+                    "任务中后续发现客户端时仍会发送少量去认证帧，使其短暂断线重连。"
+                    "全程未发现客户端才不会发送。只能用于自有或已获明确授权的网络；"
+                    "任务结束后只保留含可跑包组合的原始 CAP。\n\n"
                     "请确认你拥有相关设备和网络的管理或测试授权。"
                 )
             if ConfirmDialog(
@@ -1206,7 +1283,7 @@ class PacketCapturePage(QFrame):
         self.openwrt_tab.settings_page.cancel_preview()
         self.openwrt_tab.dispose()
         self.crack_tab.dispose()
-        self.capture_service.verifiedHistoryChanged.disconnect(self._save_openwrt_settings)
+        self.capture_service.verifiedHistoryChanged.disconnect(self._on_verified_history_changed)
         self.capture_service.taskFinishedNotice.disconnect(self._show_task_result_notice)
         try:
             self.capture_service.messageGenerated.disconnect(self.info_panel.append_info)

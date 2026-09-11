@@ -44,6 +44,7 @@ class ReviewRegressions(unittest.TestCase):
         self.pages = []
         self.addCleanup(patch.stopall)
         patch("subprocess.Popen", side_effect=AssertionError("No real process")).start()
+        patch("modules.crack_services.hashcat_runner.is_windows", return_value=False).start()
 
     def tearDown(self):
         from shiboken6 import isValid
@@ -97,7 +98,7 @@ class ReviewRegressions(unittest.TestCase):
 
     def test_background_exception_and_thread_start_failure(self):
         messages = []
-        self.service.messageGenerated.connect(lambda text, _: messages.append(text))
+        self.service.settingsMessageGenerated.connect(lambda text, _: messages.append(text))
         with patch("modules.crack_services.background_job.probe_hashcat", side_effect=OSError("denied")):
             self.assertTrue(self.service.probe_devices_async("fake.exe"))
             self.finish()
@@ -272,11 +273,11 @@ class ReviewRegressions(unittest.TestCase):
         options = {"hashcat_path": str(self.root / "fake.exe"),
                    "dictionaries": [{"path": str(self.root / "dict.txt"), "enabled": True}]}
         with patch("subprocess.Popen", side_effect=lambda *a, **k: FakeProcess()) as process, patch(
-                "subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"")), patch(
+                "modules.crack_services.hashcat_runner.capture_process", return_value=subprocess.CompletedProcess([], 0, b"")), patch(
                 "modules.main_pages.packet_capture_page.MessageDialog"):
-            for _ in range(3):
+            for attempt in range(3):
                 self.service.snapshot = replace(self.service.snapshot, targets=tuple(CrackTarget(
-                    hash_file=str(self.root / name), ssid=name) for name in ("input.22000", "second.22000")))
+                    hash_file=str(self.root / name), ssid=name, attempt=attempt) for name in ("input.22000", "second.22000")))
                 page = self.page()
                 page.resize(1100, 760)
                 page.tabs.setCurrentIndex(1)
@@ -284,7 +285,7 @@ class ReviewRegressions(unittest.TestCase):
                 self.app.processEvents()
                 table = page.crack_tab.work_page.targets
                 table.set_masked(True, True)
-                rect = table.visualItemRect(table.item(1, 2))
+                rect = table.visualItemRect(table.item(1, 1))
                 QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.NoModifier,
                                  QPoint(rect.left() + 8, rect.center().y()))
                 self.assertEqual([t.selected for t in self.service.snapshot.targets], [False, True])

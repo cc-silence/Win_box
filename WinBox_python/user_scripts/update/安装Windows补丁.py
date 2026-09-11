@@ -44,6 +44,7 @@ import tempfile
 import time
 import re
 from pathlib import Path
+from diagnostic_paths import diagnostic_log_path
 
 from windows_patch_diagnostics import (
     command_output_summary,
@@ -60,7 +61,7 @@ SC_EXE = SYSTEM_ROOT / "System32" / "sc.exe"
 NET_EXE = SYSTEM_ROOT / "System32" / "net.exe"
 
 
-LOG_PATH = Path(tempfile.gettempdir()) / "WinBox_WindowsPatch.log"
+LOG_PATH = diagnostic_log_path(None, "WinBox_WindowsPatch.log")
 CANCEL_PATH = Path(tempfile.gettempdir()) / "WinBox_WindowsPatch.cancel"
 # 大型 MSU/CAB 在老电脑、机械硬盘或低速系统上可能需要很长时间。
 # 这里限制的是单次 DISM 命令，不是整个更新流程；超过 2 小时仍未退出才认为卡死。
@@ -98,6 +99,7 @@ def log(message: str) -> None:
     """同时输出到控制台和临时日志，便于 WinBox 只显示退出码时继续排查。"""
     print(message, flush=True)
     try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         with LOG_PATH.open("a", encoding="utf-8") as f:
             f.write(message + "\n")
     except OSError:
@@ -105,7 +107,7 @@ def log(message: str) -> None:
 
 
 def configure_runtime_paths(workspace_dir: Path | None) -> None:
-    """把本次补丁任务的日志和取消标记放入 WinBox 提供的独立工作目录。
+    """诊断日志放 TEMP，取消标记保持在 WinBox 提供的工作目录。
 
     参数：workspace_dir 是命令行第五个参数解析出的可写目录；为空时才回退系统临时目录。
     返回值：无。
@@ -115,10 +117,10 @@ def configure_runtime_paths(workspace_dir: Path | None) -> None:
     global LOG_PATH, CANCEL_PATH
     if workspace_dir is not None:
         workspace_dir.mkdir(parents=True, exist_ok=True)
-        LOG_PATH = workspace_dir / "WinBox_WindowsPatch.log"
+        LOG_PATH = diagnostic_log_path(workspace_dir, "WinBox_WindowsPatch.log")
         CANCEL_PATH = workspace_dir / "WinBox_WindowsPatch.cancel"
         return
-    LOG_PATH = Path(tempfile.gettempdir()) / "WinBox_WindowsPatch.log"
+    LOG_PATH = diagnostic_log_path(None, "WinBox_WindowsPatch.log")
     CANCEL_PATH = Path(tempfile.gettempdir()) / "WinBox_WindowsPatch.cancel"
 
 
@@ -695,7 +697,6 @@ def main() -> None:
     configure_runtime_paths(workspace_dir)
 
     try:
-        LOG_PATH.unlink(missing_ok=True)
         CANCEL_PATH.unlink(missing_ok=True)
     except OSError:
         pass

@@ -49,8 +49,8 @@ def ensure_update_workspace(config, software_name):
 
     参数 config 是本次更新的内存配置字典，software_name 用于生成可读目录前缀。
     返回值是工作目录 Path，并会把真实路径写入 config["workspace_dir"]。
-    副作用：在 LOCALAPPDATA\\WinBox\\update-work 下创建目录；LOCALAPPDATA
-    不可用时回退系统临时目录。该字段只存在于运行时配置，不会写回用户 JSON。
+    副作用：在 LOCALAPPDATA/WinBox/update-work 下创建工作目录，保留恢复备份。
+    不迁移或清理已有目录；该字段只存在于运行时配置，不会写回用户 JSON。
     """
 
     configured = str(config.get("workspace_dir", "") or "").strip()
@@ -60,7 +60,6 @@ def ensure_update_workspace(config, software_name):
     else:
         base = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "WinBox" / "update-work"
         base.mkdir(parents=True, exist_ok=True)
-        cleanup_stale_update_workspaces(base)
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(software_name or "update"))[:40] or "update"
         workspace = Path(tempfile.mkdtemp(prefix=f"{safe_name}_", dir=base))
         config["workspace_dir"] = str(workspace)

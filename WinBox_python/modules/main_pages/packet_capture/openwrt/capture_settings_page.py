@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushBu
 from modules.main_pages.page_action_buttons import create_page_icon_button
 from modules.main_pages.packet_capture.ui_helpers import create_capture_card, create_form_row, create_path_row
 from .resource_picker import OpenWrtResourcePicker
+from modules.capture_services.openwrt.hcx_capabilities import SUPPORT_NOTE
 
 
 class CaptureSettingsPage(QWidget):
@@ -70,7 +71,7 @@ class CaptureSettingsPage(QWidget):
         self.pmkid_idle_seconds.setSuffix(" 秒")
         self.pmkid_idle_seconds.setSpecialValueText("关闭")
         self.pmkid_idle_seconds.setToolTip(
-            "仅 PMKID 任务使用。远端包文件大小连续这么久不变，说明空域没新包，"
+            "仅 PMKID 任务使用。本任务包文件大小连续这么久不变，按无进展结束，"
             "提前收工不等满时长（默认 180 秒）。\n"
             "设为 0 关闭该功能，每次都跑满单目标超时。计时从第一次见到数据开始，"
             "全程没数据则跑满全程不断言失败。"
@@ -81,13 +82,14 @@ class CaptureSettingsPage(QWidget):
         self.handshake_rounds.setSuffix(" 轮")
         self.handshake_rounds.setToolTip(
             "多目标定向抓包时，对每个未出可跑包结果的目标重复抓取的轮数，范围 1-99，默认 3 轮。\n"
-            "勾选“无限循环”后忽略该数字，直到手动停止或全部目标出结果才结束。\n"
+            "勾选“无限循环”后忽略该数字；已完成目标跳过，连续两轮完整等待后目标内容相同则停止重复。\n"
             "轮数越多耗时越长；建议保持默认。"
         )
-        self.handshake_rounds_infinite = QCheckBox("无限循环（手动停止前一直抓）", card)
+        self.handshake_rounds_infinite = QCheckBox("无限循环（无进展时结束）", card)
         self.handshake_rounds_infinite.setObjectName("captureCheckBox")
         self.handshake_rounds_infinite.setToolTip(
-            "勾选后多目标定向抓包无限循环，直到手动停止或全部目标已出可跑包结果。\n"
+            "勾选后不限制轮数；手动停止、目标完成、连续两轮完整等待后内容相同，或无法判断内容进展时结束。\n"
+            "工具、准备或保存失败不重复尝试；每目标等待时间仍按单目标超时执行。\n"
             "与轮数设置互斥：勾选时轮数输入框禁用。\n"
             "注意：长时间抓包会持续占用无线网卡，仅在需要时开启。"
         )
@@ -125,11 +127,21 @@ class CaptureSettingsPage(QWidget):
         self.pmkid_beacon = QCheckBox("PMKID 主动发射（默认关闭）", card)
         self.pmkid_beacon.setObjectName("captureCheckBox")
         self.pmkid_beacon.setToolTip(
-            "仅 PMKID 任务使用。开启后伪装 AP 往外发 beacon，引诱客户端与 AP 交互，"
-            "来包快得多，安静环境也有效。\n"
-            "这是主动发射：会暴露、需要网卡注入能力，mt76 这类驱动可能直接起不来；"
-            "只能用于自有或已获明确授权的网络；每次开始任务前仍会再次要求确认。\n"
-            "默认关闭（纯被动监听）。打开后立即生效，下次 PMKID 任务就用。"
+            "仅 PMKID 任务使用，表示允许主动 beacon；默认关闭，要求被动监听。\n"
+            "开启后仍需当次确认；6.2.4 全局发射开放/隐藏及采集 ESSID 的信标，"
+            "关闭 AP/客户端交互，不发送去认证；会暴露自身，需注入兼容驱动。\n"
+            + SUPPORT_NOTE + "\n目标模式单次最多 32 个 BSSID。"
+        )
+        self.idle_radio_only = QCheckBox("仅使用空闲网卡", card)
+        self.idle_radio_only.setObjectName("captureCheckBox")
+        self.idle_radio_only.setToolTip(
+            "用于信号扫描、常规握手、PMKID 和 WPS，不用于在线密码验证。\n"
+            "开启：只使用整块射频（phy）上没有其他无线接口的网卡；未连接 STA、"
+            "AP 和其他 monitor 都算占用。同信道也不借用，不接管、不停用原无线业务；"
+            "找不到或无法核实空闲网卡就说明原因并结束。\n"
+            "默认关闭以保留现有手动行为：优先空闲，允许原有同信道复用及经确认接管。"
+            "需要保护路由器原无线业务时建议开启。\n"
+            "此项只限制选卡，不会关闭主动断连、主动发射或 WPS；这些行为仍按各自设置和授权执行。"
         )
         layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择基础目录后会自动使用其下的 winbox抓包 文件夹；界面显示绝对路径，配置保存为便携路径。"))
         layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "同步远端 CSV/PCAPNG 的间隔，范围 1-60 秒。"))
@@ -141,6 +153,7 @@ class CaptureSettingsPage(QWidget):
         layout.addWidget(self.auto_open)
         layout.addWidget(self.active_deauth)
         layout.addWidget(self.pmkid_beacon)
+        layout.addWidget(self.idle_radio_only)
         self.clear_history_button = QPushButton(card)
         self.clear_history_button.setObjectName("captureSecondaryButton")
         self.clear_history_button.setToolTip(
@@ -171,6 +184,7 @@ class CaptureSettingsPage(QWidget):
         self.auto_open.setChecked(bool(settings.get("auto_open_dir", True)))
         self.active_deauth.setChecked(bool(settings.get("active_deauth", True)))
         self.pmkid_beacon.setChecked(bool(settings.get("pmkid_active_beacon", False)))
+        self.idle_radio_only.setChecked(bool(settings.get("idle_radio_only", False)))
         self._refresh_history_button()
         self.output_dir.editingFinished.connect(self._normalize_output_dir)
         self.output_dir_button.clicked.connect(lambda: self.resource_picker.choose_output_dir(self.output_dir))
@@ -178,7 +192,7 @@ class CaptureSettingsPage(QWidget):
         self.pmkid_idle_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
         self.handshake_rounds.lineEdit().editingFinished.connect(self.settingsChanged)
         self.handshake_rounds_infinite.toggled.connect(self._sync_rounds_enabled)
-        for control in (self.keep_raw, self.generate_22000, self.auto_open, self.active_deauth, self.pmkid_beacon):
+        for control in (self.keep_raw, self.generate_22000, self.auto_open, self.active_deauth, self.pmkid_beacon, self.idle_radio_only):
             control.toggled.connect(lambda _checked: self.settingsChanged.emit())
 
     def _sync_rounds_enabled(self, infinite):
@@ -298,6 +312,7 @@ class CaptureSettingsPage(QWidget):
             "auto_open_dir": self.auto_open.isChecked(),
             "active_deauth": self.active_deauth.isChecked(),
             "pmkid_active_beacon": self.pmkid_beacon.isChecked(),
+            "idle_radio_only": self.idle_radio_only.isChecked(),
             "pmkid_idle_timeout_seconds": self.pmkid_idle_seconds.value(),
             "password_dictionary": self.password_dictionary.text().strip(),
         }

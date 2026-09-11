@@ -1,0 +1,243 @@
+============================================================
+       自动抓包脚本工具集 v2609 — 使用说明
+============================================================
+
+目录日期: 2026-09-03
+注：此文档中是所有脚本的使用说明，若想仅看某个脚本的说明，请到doc目录中查看。
+（会看 md 文档者，建议到 doc 目录中查看 md 文档，比此文档更清晰）
+
+
+
+
+
+============================================================
+一、脚本总览
+============================================================
+
+脚本名称                          功能              适用设备
+─────────────────────────────────────────────────────────────
+aircrackNG_v2609.sh               抓包+Deauth攻击   R6220 / XTR8488 (零影响)
+reaver_v2609.sh                   WPS PIN 攻击      OpenWrt 通用 (零影响)
+hcxdumptool_xtr8488_op26_v2609.sh  多路并行抓帧      XTR8488 (三频, 零影响)
+hcxdumptool_r6220_op22_v2609.sh   多路并行抓帧      R6220 (双频, 零影响)
+zt_v6.sh                          抓包+Deauth攻击   通用(旧版OpenWrt, 会断WiFi)
+reaver_v4.sh                      WPS PIN 攻击      通用(旧版OpenWrt, 会断WiFi)
+
+【推荐】XTR8488 和 R6220 设备请使用 v2609 版本脚本（零影响设计）。
+        旧版脚本（zt_v6.sh / reaver_v4.sh）仅用于旧版 OpenWrt 或兼容性需求。
+
+============================================================
+二、v2609 新版脚本核心优势（零影响设计）
+============================================================
+
+与旧版脚本相比，v2609 系列做了以下关键改进：
+
+1. 不会断开现有 WiFi
+   - 旧版: 会短暂断开 WiFi 连接
+   - 新版: 现有 WiFi 零干扰
+
+2. 空闲射频自动检测
+   - 自动识别哪些 radio 没有在使用
+   - 只用空闲的 radio，绝不触碰正在提供 AP 或 STA 的射频
+
+3. 退出零残留
+   - 退出/中断时自动清理所有临时接口，系统干净
+
+4. 智能残留清理
+   - 区分本脚本遗留 vs 外部进程
+   - 外部手动开的进程不碰，绝不误杀
+
+============================================================
+三、各脚本详细说明
+============================================================
+
+【1】aircrackNG_v2609.sh — 抓包+破解脚本
+────────────────────────────────────────
+功能: 自动扫描 WPA 网络 → 手动/自动选择目标 → Deauth 掉线攻击 →
+      抓取 4-way handshake → Web 服务器导出握手包
+
+用法:
+  sh aircrackNG_v2609.sh
+
+菜单:
+  1-N  选择 WiFi 进行攻击
+  a    自动抓包（依次攻击所有有客户端的 WiFi）
+  s    重新扫描
+  t    列出已抓到的握手包
+  q    退出
+  攻击中: 按任意键停止, d 清理握手包, q 退出自动模式
+
+输出: /tmp/cap/<WiFi名称>.cap
+导出: http://路由器IP:8080/cap/
+
+依赖: airodump-ng, aireplay-ng, aircrack-ng, iw, nginx/uhttpd
+      包名: aircrack-ng, iw, nginx 或 uhttpd
+
+
+【2】reaver_v2609.sh — WPS 秒 PIN 脚本
+────────────────────────────────────────
+功能: 扫描 WPS WiFi → 查找/计算 PIN 码 → reaver PIN 攻击 → 提取密码
+
+用法:
+  sh reaver_v2609.sh
+
+菜单:
+  1-N      选择 WiFi 进行 PIN
+  a        批量 PIN 所有 WPS WiFi
+  s        重新扫描
+  t        查看 PIN 出的密码
+  N 8位PIN 使用指定 PIN 码 (如: 1 12345678)
+  N 次数   设置 PIN 次数 (如: 1 3, 默认 2 次)
+  q        退出
+
+PIN 策略: 内置字典优先 → MAC 算法计算 → 默认 PIN 12345670
+密码保存: /tmp/pin_passwd.txt, /tmp/all_passwd.txt
+
+依赖: reaver, airodump-ng, iw, uci
+      包名: reaver, aircrack-ng, iw, uci
+
+
+【3】hcxdumptool_xtr8488_op26_v2609.sh — 多路并行抓帧（XTR8488）
+────────────────────────────────────────────────────────────────
+功能: 自动检测空闲射频 → 每个空闲 radio 创建 hcxmon* 监听接口 →
+      并行启动 hcxdumptool 全频段跳频抓包 → 实时多路视图
+
+适用固件: openwrt2025 或更高版本（op24 及以下不通用）
+
+用法:
+  sh hcxdumptool_xtr8488_op26_v2609.sh
+
+操作:
+  启动后自动运行，显示实时多路视图
+  Ctrl-C 停止并自动清理（等待 pcapng 文件尾补全）
+
+输出: /root/cap/hcxmon_radio<idx>_####.pcapng
+日志: /root/cap/run_hcxmon<idx>_####.log
+
+特性: 全频段自动跳频 | 多路并行 | 运行锁防双开
+      | 视图行数自适应 | HUP 信号支持
+
+依赖: hcxdumptool 6.3.x, iw, ip, hexdump, uci
+      包名: hcxdumptool, iw, ip, uci（hexdump 为 busybox 内置）
+
+
+【4】hcxdumptool_r6220_op22_v2609.sh — 多路并行抓帧（R6220）
+────────────────────────────────────────────────────────────
+功能: 与 XTR8488 版相同，但适配 R6220 硬件和 hcxdumptool 版本
+
+适用固件: openwrt2022 或更低版本（op23/op24/op25 固件跑一会就死机）
+
+用法:
+  sh hcxdumptool_r6220_op22_v2609.sh
+
+关键差异:
+  - 5G 只跳 DFS-free 信道，避免 radar detection 报错
+  - 2.4G 全 13 信道
+  - 实时视图 3 秒/帧（弱机优化，119MB RAM）
+
+输出: /root/cap/hcxmon_radio<idx>_####.pcapng
+
+依赖: hcxdumptool 6.2.4, iw, ip, hexdump, uci
+      包名: hcxdumptool, iw, ip, uci（hexdump 为 busybox 内置）
+
+
+【5】zt_v6.sh — 抓包+破解脚本（旧版）
+────────────────────────────────────
+功能: 与 aircrackNG_v2609.sh 类似（抓包+Deauth攻击）
+区别: 使用 uci + wifi reload 创建监听接口，会断开现有 WiFi
+适用: 旧版 OpenWrt 设备，通用兼容性
+
+依赖: airodump-ng, aireplay-ng, aircrack-ng, uci, iwinfo, nginx/uhttpd
+      包名: aircrack-ng, uci, iwinfo, nginx 或 uhttpd
+
+用法: sh zt_v6.sh
+
+
+【6】reaver_v4.sh — WPS PIN 攻击脚本（旧版）
+────────────────────────────────────────────
+功能: 与 reaver_v2609.sh 类似（WPS PIN 攻击）
+区别: 使用 uci + wifi reload 创建监听接口，会断开现有 WiFi
+适用: 旧版 OpenWrt 设备，通用兼容性
+
+依赖: reaver, airodump-ng, aircrack-ng, uci, iwinfo
+      包名: reaver, aircrack-ng, uci, iwinfo
+
+用法: sh reaver_v4.sh
+
+============================================================
+四、设备路由与使用方式
+============================================================
+
+XTR8488 (192.168.99.1) — aarch64, ~1GB RAM
+  推荐脚本: aircrackNG_v2609.sh / reaver_v2609.sh / hcxdumptool_xtr8488_op26_v2609.sh
+  固件要求: hcxdumptool_xtr8488 需 openwrt2025 或更高版本
+  SSH: root@192.168.99.1 密码 123123
+
+R6220 (192.168.13.1) — mips, ~119MB RAM
+  推荐脚本: aircrackNG_v2609.sh / hcxdumptool_r6220_op22_v2609.sh
+  固件要求: hcxdumptool_r6220 需 openwrt2022 或更低版本（op23/24/25 跑一会就死机）
+  SSH: root@192.168.13.1 密码 123123
+  注意: 内存极低，建议只用一路抓包
+
+Windows 本机部署:
+  上传脚本到路由器:
+    cd tools
+    .\sshx.ps1 run <路由器IP> "cat > /tmp/script.sh" < script.sh
+  或使用 scp:
+    .\sshx.ps1 put <路由器IP> script.sh /tmp/
+  执行:
+    .\sshx.ps1 run <路由器IP> "sh /tmp/script.sh"
+
+============================================================
+五、依赖安装
+============================================================
+
+XTR8488 (apk 包管理):
+  apk add aircrack-ng reaver hcxdumptool iw
+
+R6220 (opkg 包管理):
+  opkg update
+  opkg install aircrack-ng reaver hcxdumptool
+
+注意: aircrack-ng 包含 airodump-ng / aireplay-ng / aircrack-ng 三个工具
+
+============================================================
+六、常见问题
+============================================================
+
+Q: 脚本报 "缺少工具: xxx"
+A: 先安装对应工具，见第五节依赖安装
+
+Q: 没有空闲射频
+A: v2609 脚本不会占用在用射频。请先禁用一个不使用的接口，
+   或在路由器配置中禁用某个不需要的 radio
+
+Q: R6220 上 5G 报 driver error
+A: 5G DFS 信道在监听模式下会触发 radar detection，
+   hcxdumptool_r6220 脚本已限定 DFS-free 信道
+
+Q: 抓包文件在哪里
+A: aircrack/reaver 系列: /tmp/cap/ (重启丢失，及时导出)
+   hcxdumptool 系列: /root/cap/ (持久存储)
+
+Q: 如何导出抓包文件
+A: aircrack/reaver: 浏览器访问 http://路由器IP:8080/cap/
+   hcxdumptool: 使用 scp 或 sshx 下载 /root/cap/ 下的文件
+
+Q: 旧版脚本 vs 新版脚本怎么选
+A: XTR8488 和 R6220 强烈建议使用 v2609 新版（零影响），
+   旧版脚本仅在旧设备或特殊需求时使用
+
+============================================================
+七、详细文档
+============================================================
+
+各脚本的详细文档见 doc/ 目录:
+  doc/aircrackNG_v2609.sh.md
+  doc/reaver_v2609.sh.md
+  doc/hcxdumptool_xtr8488_op26_v2609.sh.md
+  doc/hcxdumptool_r6220_op22_v2609.sh.md
+  doc/zt_v6.sh.md
+  doc/reaver_v4.sh.md
+
+============================================================

@@ -165,7 +165,8 @@ def _custom_script_failure_details(exit_code, workspace: Path, script: Path):
     if script.name != "安装Windows补丁.py":
         return _exit_code_details(exit_code)
 
-    log_path = Path(workspace) / "WinBox_WindowsPatch.log"
+    from user_scripts.update.diagnostic_paths import diagnostic_log_path
+    log_path = diagnostic_log_path(workspace, "WinBox_WindowsPatch.log")
     if not log_path.is_file():
         return _exit_code_details(exit_code)
     try:

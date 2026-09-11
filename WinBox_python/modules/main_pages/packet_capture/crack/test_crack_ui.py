@@ -41,6 +41,8 @@ class CrackUiTests(unittest.TestCase):
             CrackDevice("2", "Synthetic GPU", "gpu", "fake"),), targets=(
             CrackTarget(hash_file="fake", ssid="Synthetic SSID", bssid="00:11:22:33:44:55"),),
             task_state="running", progress=CrackProgress("fixture", 1, 10))
+        self.service.snapshot = replace(self.service.snapshot, targets=tuple(
+            replace(target, progress=self.service.snapshot.progress) for target in self.service.snapshot.targets))
         self.pages = []
         self.external = patch("subprocess.Popen", side_effect=AssertionError("GUI must not launch processes")).start()
         self.addCleanup(patch.stopall)
@@ -74,7 +76,7 @@ class CrackUiTests(unittest.TestCase):
         header = table.horizontalHeader()
         changed = []
         page.settingsChanged.connect(lambda: changed.append(True))
-        for column in (2, 4):
+        for column in (2, 3):
             center = eye_rect(header._section_rect(column)).center()
             QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.NoModifier, center)
             self.assertEqual(table.item(0, column).text(), MASKED_TEXT)
@@ -84,12 +86,12 @@ class CrackUiTests(unittest.TestCase):
         saved = self.manager.save({"crack": page.collect_settings()})
         self.assertTrue(saved["crack"]["mask_ssid_column"])
         rebuilt = self.page(self.manager.load()["crack"])
-        for column in (2, 4):
+        for column in (2, 3):
             self.assertEqual(rebuilt.work_page.targets.item(0, column).text(), MASKED_TEXT)
             self.assertTrue(rebuilt.work_page.targets.horizontalHeader().is_masked(column))
         table.set_masked(False, False)
         self.assertEqual(table.item(0, 2).text(), "Synthetic SSID")
-        self.assertEqual(table.item(0, 4).text(), "00:11:22:33:44:55")
+        self.assertEqual(table.item(0, 3).text(), "00:11:22:33:44:55")
         for light, color in ((True, EYE_COLOR_LIGHT), (False, EYE_COLOR_DARK)):
             table.set_light_theme(light)
             self.assertEqual(header._eye_color.name(), color)
@@ -196,7 +198,7 @@ class CrackUiTests(unittest.TestCase):
             CrackTarget(hash_file=str(path), ssid="fixture"),))
         page = self.page({"hashcat_path": ""})
         table = page.work_page.targets
-        self.assertEqual(table.columnCount(), 6)
+        self.assertEqual(table.columnCount(), 5)
         self.assertEqual(table.horizontalHeaderItem(1).text(), "状态")
         self.assertEqual(table.horizontalHeaderItem(2).text(), "信号")
         item = table.item(0, 1)
@@ -259,16 +261,23 @@ class CrackUiTests(unittest.TestCase):
         self.assertFalse(self.service.snapshot.targets[0].selected)
         requested = []
         page.retryTargets.connect(requested.append)
-        delete, retry, clear = object(), object(), object()
+        delete, retry, export, clear = object(), object(), object(), object()
         with patch("modules.dialog_theme.create_themed_menu") as menu:
-            menu.return_value.addAction.side_effect = (delete, retry, clear)
+            menu.return_value.addAction.side_effect = (delete, retry, export, clear)
             menu.return_value.exec.return_value = retry
             table._open_menu(QPoint(10, 10))
         self.assertEqual(requested, [(0,)])
         self.assertFalse(self.service.snapshot.targets[0].selected)
+        exported = []
+        page.exportTargets.connect(exported.append)
+        with patch("modules.dialog_theme.create_themed_menu") as menu:
+            menu.return_value.addAction.side_effect = (delete, retry, export, clear)
+            menu.return_value.exec.return_value = export
+            table._open_menu(QPoint(10, 10))
+        self.assertEqual(exported, [(0,)])
         table.set_targets(self.service.snapshot.targets, {"fake": "fixture-password"})
-        item = table.item(0, 5)
-        self.assertEqual(table.horizontalHeaderItem(5).text(), "最终密码")
+        item = table.item(0, 4)
+        self.assertEqual(table.horizontalHeaderItem(4).text(), "最终密码")
         table.scrollToItem(item)
         self.app.processEvents()
         with patch("modules.main_pages.packet_capture.crack.crack_target_table.QApplication") as application, patch(
@@ -299,7 +308,7 @@ class CrackUiTests(unittest.TestCase):
         self.pages.append(page)
         settings = page.settings_page
         self.assertIs(settings.info_panel, info)
-        self.assertEqual(info.parentWidget(), settings)
+        self.assertEqual(info.parentWidget(), settings.settings_splitter)
         # 忙时锁定并改字。
         busy_snapshot = replace(
             self.service.snapshot, task_state="starting",
@@ -327,6 +336,245 @@ class CrackUiTests(unittest.TestCase):
         self.assertFalse(CrackService.probe_devices_async(self.service, ""))
         self.assertTrue(any("hashcat" in text for text, _level in seen))
         self.assertFalse(seen_main)
+
+    def test_native_cpu_settings_save_reopen_and_action_routing(self):
+        self.service.snapshot = replace(self.service.snapshot, task_state="idle")
+        page = self.page(self.manager.normalize({"crack": {"compute_mode": "cpu", "cpu_threads": 1,
+                                                           "hashcat_path": ""}})["crack"])
+        form = page.settings_page
+        self.assertTrue(form.cpu_radio.isChecked())
+        self.assertTrue(form.cpu_core_combo.isEnabled())
+        self.assertFalse(form.workload_combo.isEnabled())
+        self.assertIn("内置 OpenSSL", form.cpu_radio.toolTip())
+        saved = self.manager.save({"crack": page.collect_settings()})
+        rebuilt = self.page(self.manager.load()["crack"])
+        self.assertEqual(rebuilt.collect_settings()["compute_mode"], "cpu")
+        self.assertEqual(rebuilt.collect_settings()["cpu_threads"], 1)
+        self.assertEqual(saved["crack"]["hashcat_path"], "")
+        actions = []
+        rebuilt.actionRequested.connect(actions.append)
+        rebuilt.settings_page.probe_button.click()
+        rebuilt.settings_page.bench_button.click()
+        self.assertEqual(actions, ["probe_devices", "benchmark"])
+        rebuilt.settings_page.gpu_radio.click()
+        self.assertTrue(rebuilt.settings_page.workload_combo.isEnabled())
+
+    def test_export_default_dir_is_idempotent(self):
+        from modules.main_pages.packet_capture_page import PacketCapturePage
+
+        base = Path(self.tmp.name) / "winbox跑包"
+        first = PacketCapturePage._export_default_dir(str(base))
+        self.assertEqual(Path(first).name, "导出包")
+        # 已是导出包结尾不再追加，避免套娃。
+        self.assertEqual(PacketCapturePage._export_default_dir(first), first)
+        # 抓包旧尾巴先去掉再拼。
+        grab = Path(self.tmp.name) / "winbox抓包"
+        self.assertEqual(
+            Path(PacketCapturePage._export_default_dir(str(grab))).parent, grab.parent)
+
+    def test_info_splitter_sizes_roundtrip(self):
+        from modules.main_pages.info_panel import InfoPanel
+
+        settings = self.manager.normalize(
+            {"crack": {"info_splitter_sizes": [600, 200]}})["crack"]
+        self.assertEqual(settings["info_splitter_sizes"], [600, 200])
+        info = InfoPanel()
+        page = CrackPage(self.service, settings, info_panel=info)
+        self.pages.append(page)
+        page.resize(1100, 760)
+        page.show()
+        self.app.processEvents()
+        sizes = page.work_page.left_splitter.sizes()
+        self.assertEqual(len(sizes), 2)
+        self.assertGreater(sizes[0], sizes[1])
+        collected = page.collect_settings()["info_splitter_sizes"]
+        self.assertEqual(len(collected), 2)
+        self.assertTrue(all(40 <= value <= 2000 for value in collected))
+        clamped = self.manager.normalize(
+            {"crack": {"info_splitter_sizes": [5, 99999]}})["crack"]
+        self.assertEqual(clamped["info_splitter_sizes"], [40, 2000])
+
+    def test_settings_splitter_drag_save_rebuild_and_dictionary_directory(self):
+        from modules.main_pages.info_panel import InfoPanel
+        settings = self.manager.load()["crack"]
+        page = CrackPage(self.service, settings, settings_info_panel=InfoPanel())
+        self.pages.append(page)
+        page.resize(1500, 800)
+        page.tabs.setCurrentIndex(1)
+        page.show()
+        self.app.processEvents()
+        form = page.settings_page
+        splitter = form.settings_splitter
+        self.assertEqual(form.layout().spacing(), 0)
+        self.assertGreater(form.info_panel.maximumWidth(), 450)
+        self.assertGreaterEqual(form.dict_list.height(), 240)
+        self.assertEqual(form.info_panel.x() - form.scroll_area.geometry().right() - 1, splitter.handleWidth())
+        changes = []
+        form.settingsChanged.connect(lambda: changes.append(True))
+        handle = splitter.handle(1)
+        center = handle.rect().center()
+        QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, center)
+        QTest.mouseMove(handle, center - QPoint(180, 0), 10)
+        QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, center - QPoint(180, 0))
+        self.app.processEvents()
+        self.assertTrue(changes)
+        self.assertGreater(form.info_panel.width(), 450)
+        before = splitter.sizes()
+        fixture = Path(self.tmp.name) / "words.zip"
+        fixture.write_bytes(b"dialog fixture only")
+        with patch("PySide6.QtWidgets.QFileDialog.getOpenFileNames", return_value=([str(fixture)], "")):
+            form._add_dictionaries()
+        self.assertEqual(form._dictionary_start_dir(), self.tmp.name)
+        self.manager.save({"crack": page.collect_settings()})
+        saved = self.manager.load()["crack"]
+        rebuilt = CrackPage(self.service, saved, settings_info_panel=InfoPanel())
+        self.pages.append(rebuilt)
+        rebuilt.resize(1500, 800)
+        rebuilt.tabs.setCurrentIndex(1)
+        rebuilt.show()
+        self.app.processEvents()
+        self.assertLess(abs(rebuilt.settings_page.settings_splitter.sizes()[1] - before[1]), 4)
+        self.assertEqual(rebuilt.settings_page._dictionary_start_dir(), self.tmp.name)
+        rebuilt.settings_page._dictionary_dir = str(Path(self.tmp.name) / "missing")
+        self.assertEqual(Path(rebuilt.settings_page._dictionary_start_dir()), CaptureSettingsManager.resolve_path("{USER_DOWNLOADS}"))
+        with patch("PySide6.QtWidgets.QFileDialog.getExistingDirectory", return_value=self.tmp.name):
+            rebuilt.settings_page._add_dictionary_folder()
+        self.assertEqual(rebuilt.settings_page.dict_list.count(), 2)
+        original = rebuilt.settings_page.collect_settings()
+        with patch("PySide6.QtWidgets.QFileDialog.getOpenFileNames", return_value=([], "")):
+            rebuilt.settings_page._add_dictionaries()
+        self.assertEqual(rebuilt.settings_page.collect_settings(), original)
+
+    def test_active_target_privacy_history_and_stable_parameter_geometry(self):
+        one = CrackTarget(hash_file="one", ssid="<b>private active SSID</b>", status="running")
+        two = CrackTarget(hash_file="two", ssid="history", status="exhausted",
+                          progress=CrackProgress(title="old", speed="1.0 H/s"))
+        progress = CrackProgress(title="GPU dictionary", current=4_000_000_000, total=5_000_000_000,
+            indeterminate=False, speed="123.4 kH/s", average_speed=120000, eta="01:02:00",
+            hw="#1", temperature="65.0°C", utilization="99.0%", core_clock="1800.0MHz")
+        self.service.snapshot = replace(self.service.snapshot, current_index=0, progress=progress,
+                                       targets=(replace(one, progress=progress), two))
+        page = self.page({"hashcat_path": ""})
+        work = page.work_page
+        styles = CapturePageStyleManager(SimpleNamespace(scale_manager=None))
+        for light in (False, True):
+            page.setStyleSheet(styles._capture_stylesheet(light))
+            for width in (760, 1100):
+                page.resize(width, 760)
+                self.app.processEvents()
+                labels = list(work._status_values.values()) + list(work._device_values.values())
+                geometry = [label.geometry() for label in labels]
+                device_geometry = work.device_grid.geometry()
+                for speed, hardware in (("9.0 H/s", ""), ("999.9 GH/s", "#1 / #2 / #3")):
+                    changed = replace(progress, speed=speed, hw=hardware, temperature="", fan="100.0%",
+                                      utilization="0.0%", memory_clock="10000.0MHz")
+                    self.service.snapshot = replace(self.service.snapshot, progress=changed,
+                        targets=(replace(one, progress=changed), two))
+                    self.service.snapshotChanged.emit(self.service.snapshot)
+                    self.app.processEvents()
+                    self.assertEqual([label.geometry() for label in labels], geometry)
+                    self.assertEqual(work.device_grid.geometry(), device_geometry)
+                    self.assertTrue(work.hw_label.isVisible())
+                    self.assertEqual(work.percent_label.text(), "80.00%")
+                work.targets.setCurrentCell(1, 2)
+                self.assertEqual(work._status_values["target"].text(), one.ssid)
+                self.assertEqual(work.progress.title_label.text(), progress.title)
+                work.targets.set_masked(False, True, notify=True)
+                self.assertEqual(work._status_values["target"].text(), MASKED_TEXT)
+                self.assertEqual(work._status_values["target"].toolTip(), MASKED_TEXT)
+                work.targets.set_masked(False, False)
+                self.assertEqual(work._status_values["target"].textFormat(), Qt.PlainText)
+        self.service.snapshot = replace(self.service.snapshot, task_state="paused")
+        self.service.snapshotChanged.emit(self.service.snapshot)
+        self.assertEqual(work._status_values["speed"].text(), "999.9 GH/s")
+        self.service.snapshot = replace(self.service.snapshot, task_state="idle", targets=(replace(one, status="exhausted", progress=progress), two))
+        self.service.snapshotChanged.emit(self.service.snapshot)
+        work.targets.setCurrentCell(0, 2)
+        work.targets.setCurrentCell(1, 2)
+        self.assertEqual(work._status_values["speed"].text(), "1.0 H/s")
+
+    def test_active_row_green_selected_hover_theme_and_terminal_clearing(self):
+        from PySide6.QtCore import qInstallMessageHandler
+        from PySide6.QtGui import QPalette
+        errors = []
+        previous = qInstallMessageHandler(lambda _kind, _context, text: errors.append(text))
+        self.addCleanup(lambda: qInstallMessageHandler(previous))
+        target = replace(self.service.snapshot.targets[0], status="running")
+        self.service.snapshot = replace(self.service.snapshot, current_index=0, targets=(target,))
+        page = self.page({"hashcat_path": ""})
+        table = page.work_page.targets
+        styles = CapturePageStyleManager(SimpleNamespace(scale_manager=None))
+        for light, background, foreground in ((False, "#214732", "#d6f5df"), (True, "#ccebd5", "#154526")):
+            page.setStyleSheet(styles._capture_stylesheet(light))
+            table.set_light_theme(light)
+            self.app.processEvents()
+            self.assertEqual(table._active_palette.palette().color(QPalette.Window).name(), background)
+            for selected in (False, True):
+                table.selectRow(0) if selected else table.clearSelection()
+                rect = table.visualItemRect(table.item(0, 2))
+                for hover in (False, True):
+                    QTest.mouseMove(table.viewport(), rect.center() if hover else QPoint(1, table.height() - 2))
+                    self.app.processEvents()
+                    image = table.viewport().grab().toImage()
+                    for column in range(table.columnCount()):
+                        cell = table.visualItemRect(table.item(0, column))
+                        self.assertEqual(image.pixelColor(cell.right() - 8, cell.center().y()).name(), background)
+                    text_colors = {image.pixelColor(x, y).name()
+                                   for x in range(rect.left() + 5, rect.right() - 5)
+                                   for y in range(rect.top() + 2, rect.bottom() - 2)}
+                    self.assertIn(foreground, text_colors)
+                    self.assertTrue(table.item(0, 2).data(Qt.UserRole + 1))
+            table.set_targets((replace(target, status="exhausted"),), busy=False)
+            self.assertFalse(table.item(0, 2).data(Qt.UserRole + 1))
+            table.clearSelection()
+            self.app.processEvents()
+            self.assertNotEqual(table.viewport().grab().toImage().pixelColor(rect.right() - 8, rect.center().y()).name(), background)
+            table.set_targets((target,), busy=True)
+        self.assertFalse([text for text in errors if "parse" in text.lower() and "style" in text.lower()], errors)
+
+    def test_target_selection_and_restart_replay_password_and_terminal_state(self):
+        self.service.snapshot = replace(self.service.snapshot, task_state="idle", targets=())
+        self.service.configure_state(self.manager)
+        self.service._last_options = {"output_dir": self.tmp.name, "auto_open_dir": False}
+        one = CrackTarget(hash_file=str(Path(self.tmp.name) / "missing-input.22000"), source="synthetic-one", ssid="one")
+        two = replace(one, hash_file=str(Path(self.tmp.name) / "two.22000"), ssid="two")
+        self.service.snapshot = replace(self.service.snapshot, targets=(one, two), task_state="running")
+        self.service._on_target_started(one.hash_file)
+        self.service._on_progress({"title": "first dictionary", "speed": "3 kH/s", "current": 4000000000,
+                                   "total": 5000000000, "job_index": 1, "job_total": 2, "job_text": "first"})
+        self.service._on_target_done({"index": 0, "cracked": True, "password": " fixture-password "})
+        self.service._on_target_started(two.hash_file)
+        self.service._on_progress({"title": "second dictionary", "speed": "7 kH/s", "current": 7, "total": 10})
+        self.service._on_target_done({"index": 1, "exhausted": True})
+        self.service._on_queue_done({"cracked": 1, "failed": 0})
+        self.service.deleteLater()
+        self.service = CrackService()
+        self.service.configure_state(self.manager)
+        page = self.page(self.manager.load()["crack"])
+        work = page.work_page
+        self.assertEqual(work.targets.item(0, 4).text(), " fixture-password ")
+        work.targets.setCurrentCell(0, 2)
+        self.app.processEvents()
+        self.assertEqual(work._status_values["speed"].text(), "3.0 kH/s")
+        self.assertEqual(work.progress.progress_bar.value(), 8000)
+        first_elapsed = work._status_values["elapsed"].text()
+        work._tick_elapsed()
+        self.assertEqual(work._status_values["elapsed"].text(), first_elapsed)
+        work.targets.setCurrentCell(1, 2)
+        self.assertEqual(work._status_values["speed"].text(), "7.0 kH/s")
+        self.assertEqual(work.progress.title_label.text(), "second dictionary")
+        self.service.reset_targets((0,))
+        self.assertEqual(work.targets.item(0, 4).text(), " fixture-password ")
+        rebuilt = self.page(self.manager.load()["crack"])
+        rebuilt.work_page.targets.setCurrentCell(0, 2)
+        self.assertEqual(rebuilt.work_page._status_values["speed"].text(), "3.0 kH/s")
+        self.assertEqual(rebuilt.work_page.targets.item(0, 4).text(), " fixture-password ")
+        self.service.snapshot = replace(self.service.snapshot, task_state="starting", current_index=-1,
+                                        progress=CrackProgress(title="preparing archive"))
+        self.service.snapshotChanged.emit(self.service.snapshot)
+        self.assertEqual(rebuilt.work_page._status_values["speed"].text(), "—")
+        self.service._on_target_started(two.hash_file)
+        self.assertEqual(rebuilt.work_page.progress.title_label.text(), "准备跑包")
 
 
 if __name__ == "__main__":

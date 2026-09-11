@@ -34,6 +34,10 @@ class PmkidStartupTests(unittest.TestCase):
         self.process.is_running.return_value = False
         self.process.early_exit_detail.return_value = KNOWN_LOG
         self.capture = pmkid.OpenWrtPmkidCapture(self.runner, self.process)
+        from modules.capture_services.test_hcx_capabilities import response
+        with patch.object(self.runner, "run", return_value=response()):
+            plan = self.capture.prepare("2.4G", False, (), session_id="mock-session")
+        self.capture.prepare = Mock(return_value=plan)
         self.manager = Mock()
         self.recover = Mock(return_value=(True, 'recovered'))
         self.cancel = Event()
@@ -183,7 +187,8 @@ class PmkidStartupTests(unittest.TestCase):
         self.recover.assert_not_called()
 
     def test_cancel_skips_diagnostics_and_recovery_but_stops_probe(self):
-        self.cancel.set()
+        # Cancel once the process exists; pre-start cancellation must start nothing.
+        self.process.start.side_effect = lambda *args: (self.cancel.set(), Mock())[1]
         with self.assertRaisesRegex(RuntimeError, '已取消'):
             self.probe()
         self.process.stop.assert_called_once()

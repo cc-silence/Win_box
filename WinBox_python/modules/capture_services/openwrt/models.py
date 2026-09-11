@@ -5,6 +5,14 @@ from enum import Enum
 from typing import Tuple
 
 
+class CaptureCleanupError(RuntimeError):
+    """主体错误与清理错误并存，供扫描/捕获及编排器传递结构化清理信息。"""
+
+    def __init__(self, message, cleanup_errors):
+        super().__init__(message)
+        self.cleanup_errors = tuple(cleanup_errors)
+
+
 class CaptureTaskType(str, Enum):
     """OpenWrt 后端支持的互斥任务类型。"""
 
@@ -18,6 +26,7 @@ class CaptureTaskType(str, Enum):
     PMKID_GLOBAL = "pmkid_global"
     PMKID_FILTER = "pmkid_filter"
     HANDSHAKE = "handshake"
+    AUTO_HANDSHAKE = "auto_handshake"
     WPS = "wps"
     PASSWORD_VERIFY = "password_verify"
     RECOVERY = "recovery"
@@ -53,6 +62,8 @@ class AccessPointCaptureState(str, Enum):
     PARTIAL = "partial"
     CAPTURED = "captured"
     FAILED = "failed"
+    NO_RESULT = "no_result"
+    NO_PROGRESS = "no_progress"
 
 
 @dataclass(frozen=True)
@@ -78,6 +89,7 @@ class AccessPointInfo:
     encryption: str = ""
     selected: bool = False
     capture_state: AccessPointCaptureState = AccessPointCaptureState.PENDING
+    result_availability: str = ""
 
     def with_selected(self, selected):
         """返回仅改变选择状态的新对象，避免页面直接修改后端模型。"""
@@ -154,6 +166,7 @@ class CaptureArtifact:
     bssid: str = ""
     ssid: str = ""
     verified: bool = False
+    availability: str = ""
 
 
 @dataclass(frozen=True)
@@ -195,6 +208,12 @@ class OpenWrtSessionSnapshot:
     # 入口在抓包过程中就能变绿。断开连接后快照复位，标记自动清除。
     has_verified_result: bool = False
     last_error: str = ""
+    auto_stage: str = ""
+    auto_outcome: str = ""
+    auto_summary: str = ""
+    auto_scope: Tuple[str, ...] = field(default_factory=tuple)
+    auto_skipped: tuple = ()
+    cleanup_errors: tuple = ()
 
     @classmethod
     def initial(cls):

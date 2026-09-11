@@ -94,36 +94,28 @@ excludes = [
 ]
 
 # 用户脚本在运行时通过 runpy 执行，PyInstaller 无法静态分析这些脚本。
-# 这里列出内置示例脚本和常见用户脚本需要的标准库，保证无 Python 环境也能执行。
-script_host_hiddenimports = [
-    'json',
-    're',
-    'ssl',
-    'platform',
-    'urllib',
-    'urllib.request',
-    'urllib.error',
-    'urllib.parse',
-    'http',
-    'http.client',
-    'html',
-    'html.parser',
-    'requests',
-    'datetime',
-    'time',
-    'os',
-    'pathlib',
-    'subprocess',
-    'zipfile',
-    'shutil',
-    'typing',
-    'argparse',
-    'tempfile',
-    'base64',
-    'struct',
-    'zlib',
-    'sys',
-]
+# 这里在 spec 加载时用 AST 扫描 user_scripts 的全部 Python 脚本，收集顶层导入，
+# 排除脚本自身同级模块，保证无 Python 环境也能执行（与构建校验使用同一规则）。
+_spec_script_root = SPEC_DIR / "user_scripts"
+_spec_local_modules = {
+    script.stem for script in _spec_script_root.rglob("*.py")
+} if _spec_script_root.is_dir() else set()
+_spec_collected_imports = {"requests"}
+if _spec_script_root.is_dir():
+    for _script in _spec_script_root.rglob("*.py"):
+        _script_tree = ast.parse(_script.read_text(encoding="utf-8"), filename=str(_script))
+        for _node in ast.walk(_script_tree):
+            if isinstance(_node, ast.Import):
+                _spec_collected_imports.update(
+                    _alias.name for _alias in _node.names
+                    if _alias.name.split(".", 1)[0] not in _spec_local_modules
+                )
+            elif isinstance(_node, ast.ImportFrom) and _node.level == 0 and _node.module:
+                if _node.module.split(".", 1)[0] not in _spec_local_modules:
+                    _spec_collected_imports.add(_node.module)
+script_host_hiddenimports = sorted(
+    module for module in _spec_collected_imports if module != "__future__"
+)
 
 
 gui_a = Analysis(

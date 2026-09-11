@@ -185,7 +185,9 @@ class UpdateWorker(QObject):
             return False, f"更新后脚本不存在：{script}"
 
         workspace = ensure_update_workspace(update_config, self.row_data.get("node", {}).get("name", ""))
-        log_path = workspace / "post-script.log"
+        from user_scripts.update.diagnostic_paths import diagnostic_log_path
+        log_path = diagnostic_log_path(workspace, "post-script.log")
+        log_path.parent.mkdir(parents=True, exist_ok=True)
         # extract_copy/multi_target_copy 的目标目录保存在 target_dirs，不在 target_dir。
         # 单目标场景把真实目录传给第 3 个参数，避免后置脚本收到 "." 后误写工作目录。
         script_target_dir = str(update_config.get("target_dir", "") or ".").strip() or "."

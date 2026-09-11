@@ -48,7 +48,7 @@ class CrackSettingsPage(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(8)
+        outer.setSpacing(0)
         from modules.common_widgets.bounce_scroll_area import BounceScrollArea
         self.scroll_area = BounceScrollArea(self)
         self.scroll_area.setObjectName("captureScrollArea")
@@ -60,12 +60,26 @@ class CrackSettingsPage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
         self.scroll_area.setWidget(content)
-        outer.addWidget(self.scroll_area, 3)
         self.info_panel = info_panel
+        self.settings_splitter = None
         if self.info_panel is not None:
-            self.info_panel.setMinimumWidth(220)
-            self.info_panel.setMaximumWidth(360)
-            outer.addWidget(self.info_panel, 1)
+            from PySide6.QtWidgets import QSplitter
+
+            splitter = QSplitter(Qt.Horizontal, self)
+            self.settings_splitter = splitter
+            splitter.setHandleWidth(5)
+            splitter.setChildrenCollapsible(False)
+            splitter.addWidget(self.scroll_area)
+            self.info_panel.setMinimumWidth(275)
+            self.info_panel.setMaximumWidth(16777215)
+            splitter.addWidget(self.info_panel)
+            splitter.setStretchFactor(0, 1)
+            splitter.setStretchFactor(1, 1)
+            splitter.setSizes(settings.get("settings_splitter_sizes", [825, 375]))
+            splitter.splitterMoved.connect(lambda *_: self.settingsChanged.emit())
+            outer.addWidget(splitter)
+        else:
+            outer.addWidget(self.scroll_area, 3)
 
         self._build_hashcat_card(content, root)
         self._build_device_card(content, root)
@@ -84,7 +98,7 @@ class CrackSettingsPage(QWidget):
     def _build_hashcat_card(self, parent, root):
         card, layout = create_capture_card(
             parent, "hashcat 本体",
-            "跑包引擎。WinBox 自带一份；也可选自己的，选完点检测设备确认可用。",
+            "GPU 跑包引擎。CPU 使用内置后端，不需要此程序；检测与性能测试按当前计算模式执行。",
         )
         self.hashcat_path = QLineEdit(card)
         self.hashcat_path.setObjectName("captureLineEdit")
@@ -93,8 +107,8 @@ class CrackSettingsPage(QWidget):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
-        self.probe_button = create_page_text_button(self, "检测设备", "读取 hashcat 版本与 CPU/GPU 列表。")
-        self.bench_button = create_page_text_button(self, "性能测试", "跑 22000 基准约半分钟，看当前设备真实速度。")
+        self.probe_button = create_page_text_button(self, "检测设备", "CPU 执行内置后端自检；GPU 读取 Hashcat 设备列表。")
+        self.bench_button = create_page_text_button(self, "性能测试", "CPU 测约两秒的实际 PMKID 校验吞吐；GPU 跑 Hashcat 22000 基准。速度不能直接跨后端比较。")
         row.addWidget(self.probe_button)
         row.addWidget(self.bench_button)
         layout.addLayout(row)
@@ -109,17 +123,17 @@ class CrackSettingsPage(QWidget):
 
         card, layout = create_capture_card(
             parent, "计算设备",
-            "CPU 和 GPU 二选一，以检测设备结果为准。CPU 需要 OpenCL 运行时；虚拟机通常不透传宿主机 CUDA。",
+            "CPU 内置后端无需 OpenCL，适合小字典，远慢于 GPU。GPU 仍需兼容显卡及计算运行时。",
         )
         self.cpu_radio = QCheckBox("CPU 跑包", card)
         self.cpu_radio.setObjectName("captureCheckBox")
-        self.cpu_radio.setToolTip("只用 CPU 跑；右侧选核心数。需要 hashcat 可识别的 CPU OpenCL 运行时。")
+        self.cpu_radio.setToolTip("内置 OpenSSL 后端，支持 PMKID、准确 M2 的 WPA1/WPA2 字典验证。不支持掩码、nonce 修正及密钥版本 3；不支持的输入会明确报错。")
         self.cpu_core_combo = QComboBox(card)
         self.cpu_core_combo.setObjectName("captureComboBox")
         self.cpu_core_combo.addItem("自动（全核）", 0)
         for count in range(1, max(1, min(int(_os.cpu_count() or 4), 64)) + 1):
             self.cpu_core_combo.addItem(f"{count} 核", count)
-        self.cpu_core_combo.setToolTip("纯 CPU 跑包时只用前 N 个核心；自动为全核。")
+        self.cpu_core_combo.setToolTip("N 核启动 N 个并行工作线程，由系统调度，不固定物理核心；自动使用可见逻辑处理器，最多 64 个。")
         self.gpu_radio = QCheckBox("GPU 跑包", card)
         self.gpu_radio.setObjectName("captureCheckBox")
         self.gpu_radio.setToolTip("用检测到的兼容显卡跑；右侧选显卡。虚拟显卡不等于可用 CUDA/OpenCL 设备。")
@@ -161,6 +175,7 @@ class CrackSettingsPage(QWidget):
         cpu = self.cpu_radio.isChecked()
         self.cpu_core_combo.setEnabled(cpu)
         self.gpu_combo.setEnabled(not cpu)
+        self.workload_combo.setEnabled(not cpu)
 
     def _build_dictionary_card(self, parent, root):
         card, layout = create_capture_card(
@@ -169,6 +184,7 @@ class CrackSettingsPage(QWidget):
         )
         self.dict_list = QListWidget(card)
         self.dict_list.setObjectName("crackDictionaryList")
+        self.dict_list.setMinimumHeight(240)
         self.dict_list.setDragDropMode(QAbstractItemView.InternalMove)
         self.dict_list.setDefaultDropAction(Qt.MoveAction)
         self.dict_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -179,15 +195,18 @@ class CrackSettingsPage(QWidget):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
-        self.dict_add_button = create_page_text_button(self, "添加字典", "选择 txt/lst/dic 字典，可多选。")
+        self.dict_add_button = create_page_text_button(self, "添加字典", "选择字典文件或 ZIP/7Z/GZ 压缩包，可多选。")
+        self.dict_folder_button = create_page_text_button(self, "添加文件夹", "按相对路径排序使用文件夹中的字典；不复制原始文本。")
         self.dict_remove_button = create_page_text_button(self, "移除选中", "移除选中的字典条目，不删文件。")
         row.addWidget(self.dict_add_button)
+        row.addWidget(self.dict_folder_button)
         row.addWidget(self.dict_remove_button)
         layout.addLayout(row)
         root.addWidget(card)
         self.dict_list.itemChanged.connect(lambda _item: self.settingsChanged.emit())
         self.dict_list.model().rowsMoved.connect(lambda *_args: self.settingsChanged.emit())
         self.dict_add_button.clicked.connect(self._add_dictionaries)
+        self.dict_folder_button.clicked.connect(self._add_dictionary_folder)
         self.dict_remove_button.clicked.connect(self._remove_dictionaries)
 
     def _build_run_card(self, parent, root):
@@ -195,7 +214,7 @@ class CrackSettingsPage(QWidget):
         self.workload_combo = QComboBox(card)
         self.workload_combo.setObjectName("captureComboBox")
         self.workload_combo.addItems(_WORKLOAD_LABELS)
-        self.workload_combo.setToolTip("节能最慢最不卡；极限最快，机器可能卡顿。默认高性能。")
+        self.workload_combo.setToolTip("仅控制 GPU Hashcat 性能档位；CPU 并行度由核心数控制。")
         layout.addLayout(create_form_row(card, "性能档位", self.workload_combo, "hashcat 性能档位。"))
         self.output_dir = QLineEdit(card)
         self.output_dir.setObjectName("captureLineEdit")
@@ -225,7 +244,7 @@ class CrackSettingsPage(QWidget):
             self.settingsChanged.emit()
 
     def _apply_devices(self, devices):
-        """按探测快照重建显卡下拉；无 GPU 时自动切 CPU 并提示一次。"""
+        """按探测快照重建显卡下拉，保留用户选择的计算模式。"""
 
         gpus = [item for item in (devices or ()) if item.kind == "gpu"]
         current = self.gpu_combo.currentData()
@@ -244,9 +263,6 @@ class CrackSettingsPage(QWidget):
                     break
         finally:
             self.gpu_combo.blockSignals(False)
-        if any(item.kind == "cpu" for item in (devices or ())) and not gpus and self.gpu_radio.isChecked():
-            self.cpu_radio.setChecked(True)
-            self.actionRequested.emit("note_no_gpu")
 
     def _apply_busy_state(self, snapshot):
         """按后台状态锁定检测/基准按钮并改字，结束自动恢复；只读快照。"""
@@ -269,14 +285,32 @@ class CrackSettingsPage(QWidget):
     def _add_dictionaries(self):
         try:
             selected, _ = QFileDialog.getOpenFileNames(
-                self.window(), "添加密码字典", str(Path.home()),
-                "字典 (*.txt *.lst *.dic *.wordlist);;所有文件 (*.*)")
+                self.window(), "添加密码字典", self._dictionary_start_dir(),
+                "字典与压缩包 (*.txt *.lst *.dic *.wordlist *.zip *.7z *.gz);;所有文件 (*.*)")
         except (RuntimeError, OSError) as exc:
             from modules.common_widgets.common_dialogs import MessageDialog
             MessageDialog("添加字典失败", f"文件选择框无法打开：{exc}", self.window()).exec()
             return
         if not selected:
             return
+        self._dictionary_dir = str(Path(selected[0]).parent)
+        self._append_dictionaries(selected)
+
+    def _dictionary_start_dir(self):
+        """回显上次选择目录，目录失效回退系统下载目录。"""
+        manager = self.resource_picker.settings_manager
+        path = manager.resolve_path(self._dictionary_dir) if self._dictionary_dir else None
+        return str(path if path and path.is_dir() else manager.resolve_path("{USER_DOWNLOADS}"))
+
+    def _add_dictionary_folder(self):
+        """添加文件夹引用，实际枚举和准备由后台完成。"""
+        selected = QFileDialog.getExistingDirectory(self.window(), "添加字典文件夹", self._dictionary_start_dir())
+        if selected:
+            self._dictionary_dir = selected
+            self._append_dictionaries([selected])
+
+    def _append_dictionaries(self, selected):
+        """按用户选择顺序添加引用并保存最近目录，不读取文件正文。"""
         existing = {self.dict_list.item(row).data(Qt.UserRole) for row in range(self.dict_list.count())}
         self.dict_list.blockSignals(True)
         try:
@@ -289,6 +323,7 @@ class CrackSettingsPage(QWidget):
                 item.setCheckState(Qt.Checked)
                 item.setData(Qt.UserRole, path)
                 item.setToolTip(path)
+                existing.add(path)
                 added += 1
         finally:
             self.dict_list.blockSignals(False)
@@ -355,9 +390,12 @@ class CrackSettingsPage(QWidget):
             self.gpu_combo, self.workload_combo, self.auto_open_dir,
         )]
         data = settings if isinstance(settings, dict) else {}
+        self._dictionary_dir = str(data.get("dictionary_dir", "") or "")
+        if self.settings_splitter is not None:
+            self.settings_splitter.setSizes(data.get("settings_splitter_sizes", [825, 375]))
         try:
-            shown = str(self.resource_picker.settings_manager.resolve_path(
-                str(data.get("hashcat_path", "") or "")))
+            raw_path = str(data.get("hashcat_path", "") or "")
+            shown = str(self.resource_picker.settings_manager.resolve_path(raw_path)) if raw_path else ""
         except (OSError, ValueError):
             shown = str(data.get("hashcat_path", "") or "")
         self.hashcat_path.setText(shown)
@@ -426,6 +464,8 @@ class CrackSettingsPage(QWidget):
             "workload": self.workload_combo.currentIndex() + 1,
             "cpu_threads": int(self.cpu_core_combo.currentData() or 0),
             "dictionaries": dictionaries,
+            "dictionary_dir": make_portable_path(self._dictionary_dir) if self._dictionary_dir else "",
+            "settings_splitter_sizes": self.settings_splitter.sizes() if self.settings_splitter else [825, 375],
             "mask": self.mask_edit.text().strip(),
             "output_dir": self.output_dir.text().strip(),
             "auto_open_dir": self.auto_open_dir.isChecked(),
@@ -440,7 +480,7 @@ class CrackSettingsPage(QWidget):
         self.mask_edit = QLineEdit(card)
         self.mask_edit.setObjectName("captureLineEdit")
         self.mask_edit.setPlaceholderText("如 ?d?d?d?d?d?d?d?d（8 位数字），留空只跑字典")
-        self.mask_edit.setToolTip("字典之后追加跑的掩码；留空跳过。")
+        self.mask_edit.setToolTip("仅 GPU 支持；CPU 必须留空，否则启动时明确拒绝。")
         layout.addLayout(create_form_row(card, "掩码格式", self.mask_edit, "字典之后追加跑的掩码；留空只跑字典。"))
         cheat = QLabel(
             "?l＝小写字母（a-z，一格一位）\n"
@@ -450,7 +490,7 @@ class CrackSettingsPage(QWidget):
             "?a＝上面全部混在一起\n"
             "例子：?d?d?d?d?d?d?d?d＝试遍 8 位数字；"
             "?l?l?l?l?d?d＝4 个小写字母加 2 个数字；"
-            "位数越长越慢，8 位数字几分钟，8 位混合字母几年都跑不完。",
+            "位数越长越慢，实际耗时取决于设备和记录；CPU 后端不支持掩码。",
             card,
         )
         cheat.setObjectName("captureDescription")

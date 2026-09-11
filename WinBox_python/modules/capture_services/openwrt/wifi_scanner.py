@@ -3,6 +3,7 @@
 import csv
 import io
 import re
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -13,7 +14,7 @@ from modules.capture_services.openwrt.device_probe import (
     monitor_status_text,
     read_monitor_status,
 )
-from modules.capture_services.openwrt.models import AccessPointInfo, ClientInfo
+from modules.capture_services.openwrt.models import AccessPointInfo, ClientInfo, CaptureCleanupError
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,14 @@ class OpenWrtWifiScanner:
                     last_reported_second = elapsed
                 time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
         finally:
-            self.process_manager.stop(handle)
+            primary_error = sys.exc_info()[1]
+            try:
+                self.process_manager.stop(handle)
+            except Exception as exc:
+                note = f"停止本任务扫描进程失败：{exc}"
+                raise CaptureCleanupError(
+                    f"{primary_error}；{note}" if primary_error else note, (note,),
+                ) from exc
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Wi-Fi 扫描已取消。")
         exists = self.command_runner.run(
@@ -136,7 +144,7 @@ class OpenWrtWifiScanner:
         )
         if exists.exit_code != 0:
             raise RuntimeError("扫描没有生成有效 CSV 结果，请确认无线网卡支持 monitor 模式并重试。")
-        workspace_manager.download_atomic(remote_csv, local_csv)
+        workspace_manager.download_atomic(remote_csv, local_csv, cancel_event)
         final_points = tuple(self.parse_csv(local_csv, band))
         if progress_callback is not None:
             progress_callback(WifiScanUpdate(duration, duration, final_points))
@@ -161,7 +169,7 @@ class OpenWrtWifiScanner:
         if exists.exit_code != 0:
             return ()
         try:
-            workspace_manager.download_atomic(remote_csv, local_csv)
+            workspace_manager.download_atomic(remote_csv, local_csv, cancel_event)
             return tuple(self.parse_csv(local_csv, band))
         except (OSError, EOFError, csv.Error, RuntimeError):
             # airodump 正在改写文件时可能得到短暂的不完整快照，下一刷新周期重试即可；

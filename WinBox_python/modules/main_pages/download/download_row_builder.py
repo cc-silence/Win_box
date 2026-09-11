@@ -197,6 +197,7 @@ class DownloadRowBuilder:
 
     def refresh_category_icons(self):
         """主题切换后重绘分类行的线框展开图标。"""
+        self._category_icon_cache.clear()
         page = self._page
         for row in page.category_rows.values():
             item = page.table.item(row, 0)

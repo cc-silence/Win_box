@@ -92,6 +92,7 @@ class OpenWrtCapturePage(QWidget):
         """从常驻快照刷新表格、进度和动作状态。"""
 
         self.access_points.set_access_points(snapshot.access_points)
+        self.access_points.setEnabled(snapshot.task_type.value != "auto_handshake")
         self.progress.apply_progress(snapshot.progress, snapshot.task_state)
         enabled = {
             "scan": False,

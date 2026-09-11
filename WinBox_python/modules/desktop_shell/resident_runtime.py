@@ -103,7 +103,9 @@ class ResidentRuntime(QObject):
         """按需创建跑包常驻服务，页面销毁或托盘隐藏不会结束 hashcat 会话。"""
         if self._crack_service is None:
             from modules.crack_services.crack_service import CrackService
+            from modules.config_services.capture_settings_manager import CaptureSettingsManager
             self._crack_service = CrackService(self)
+            self._crack_service.configure_state(CaptureSettingsManager())
             self._crack_service.activityChanged.connect(self.notify_activity_changed)
         return self._crack_service
     def start(self, background=False):

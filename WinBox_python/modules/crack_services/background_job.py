@@ -34,14 +34,26 @@ class CrackBackgroundJob(QObject):
             if self.kind == "import":
                 self.result = import_handshake_files(*self.arguments, cancel_event=self.cancel)
             elif self.kind == "probe":
-                self.result = probe_hashcat(*self.arguments, cancel_event=self.cancel)
+                if len(self.arguments) > 1 and self.arguments[1] == "cpu":
+                    from .native_cpu_runner import benchmark_cpu, worker_count
+                    from .models import CrackDevice
+                    benchmark_cpu(self.arguments[2], self.cancel, seconds=0.05)
+                    count = worker_count(self.arguments[2])
+                    self.result = ("", (CrackDevice("native-cpu", "本机 CPU", "cpu", "OpenSSL"),),
+                        (f"本机 CPU 后端自检通过，{count} 个并行工作线程；无需 Hashcat 或 OpenCL。仅支持字典、PMKID 和准确 M2 的 WPA1/WPA2；不支持掩码、nonce 修正及版本 3。",))
+                else:
+                    self.result = probe_hashcat(*self.arguments, cancel_event=self.cancel)
             elif self.kind == "power":
                 from modules.platform_services.windows_power import perform_power_action
                 self.result = perform_power_action(*self.arguments)
             else:
-                self.result = _run_capture(
-                    self.arguments[0], ["-b", "-m", "22000", "--quiet"],
-                    self.cancel, timeout=300)
+                if len(self.arguments) > 1 and self.arguments[1] == "cpu":
+                    from .native_cpu_runner import benchmark_cpu
+                    self.result = benchmark_cpu(self.arguments[2], self.cancel)
+                else:
+                    self.result = _run_capture(
+                        self.arguments[0], ["-b", "-m", "22000", "--quiet", "-D", "2"],
+                        self.cancel, timeout=300)
         except Exception as exc:
             self.error = f"{type(exc).__name__}: {exc}"
         finally:

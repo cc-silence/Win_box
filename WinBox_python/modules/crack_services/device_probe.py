@@ -6,8 +6,10 @@ import time
 from pathlib import Path
 
 from modules.platform_services.runtime import is_windows, subprocess_creationflags
+from modules.platform_services.windows_compute_host import WindowsComputeHost, probe_windows_compute_host
 
 from .models import CrackDevice
+from .cpu_runtime_guidance import host_detection_notes
 
 
 _PROBE_TIMEOUT = 60
@@ -17,17 +19,16 @@ def runtime_error_hint(text, cpu_only=False):
     """按明确的后端缺失签名返回中文说明；未知错误不推断驱动故障。"""
 
     if cpu_only and re.search(r"no devices (?:found|left)|no .*cpu.*device", str(text or ""), re.IGNORECASE):
-        return "CPU 模式未找到通过筛选的 CPU OpenCL 设备。NVIDIA OpenCL 显卡不能充当 CPU 设备；请检测并核对 CPU OpenCL 运行时。"
+        return "Hashcat 未找到通过筛选的 CPU OpenCL 设备；WinBox 的 CPU 字典模式使用内置后端，无需 Hashcat 或 OpenCL。"
     if not re.search(r"no\s+(?:opencl,?\s*(?:hip\s+or\s+)?cuda|opencl|cuda|hip)\s+compatible\s+platform", str(text or ""), re.IGNORECASE):
         return ""
     return (
         "hashcat 未发现任何可用的 OpenCL/HIP/CUDA 计算平台，无法开始计算；此报错不是握手包或字典错误。"
-        "CPU 模式也需要兼容的 CPU OpenCL 运行时（如 Intel CPU Runtime for OpenCL 或 PoCL，"
-        "需核对当前 Windows 与处理器支持情况）；GPU 模式需要受支持的显卡及对应计算运行时。"
+        "WinBox 的 CPU 字典模式使用内置后端，无需 Hashcat 或 OpenCL；可切换 CPU 后使用支持的字典任务。"
+        "GPU 模式需要受支持的显卡及对应计算运行时。"
         "如果在 VMware 虚拟机中运行，VMware SVGA 3D 等虚拟显示适配器通常不提供 CUDA/HIP 计算能力，"
         "宿主机有显卡不等于虚拟机内可用；使用 GPU 需真正受支持的显卡透传及虚拟机内对应运行时，或改在宿主机运行。"
-        "虚拟机仍可测试界面和文件导入；具备兼容且能被 hashcat 检测到的 CPU OpenCL 运行时后，也可进行 CPU 计算。"
-        "请先确认本机或虚拟机可用的硬件与运行时，再点“检测设备”；仅切换 CPU/GPU 不能补齐运行时。"
+        "虚拟机可使用内置 CPU 字典后端；GPU 仍需确认本机或虚拟机可用的硬件与运行时，再点“检测设备”。"
     )
 
 
@@ -73,30 +74,35 @@ def probe_hashcat(exe, cancel_event=None):
     如缺 GPU 运行时。副作用仅启动短进程，不跑包、不写文件。
     """
 
+    try:
+        host = probe_windows_compute_host(cancel_event)
+    except (OSError, TimeoutError) as exc:
+        host = WindowsComputeHost(errors=(f"本机 CPU/Windows 信息读取失败：{exc}；请重新检测设备。",))
+    host_notes = host_detection_notes(host)
     exe = str(exe or "").strip()
     if not exe or not Path(exe).is_file():
-        return "", (), ("未找到 hashcat，请在跑包设置中选择 hashcat.exe。",)
+        return "", (), (*host_notes, "未找到 hashcat，请在跑包设置中选择 hashcat.exe。")
     try:
         code, output = _run_capture(exe, ["--version"], cancel_event)
     except (OSError, RuntimeError, TimeoutError) as exc:
-        return "", (), (f"hashcat 无法启动：{exc}",)
+        return "", (), (*host_notes, f"hashcat 无法启动：{exc}")
     version = ""
     match = re.search(r"v(\d+\.\d+\.\d+)", output)
     if match:
         version = match.group(1)
     if code != 0 or not version:
-        return "", (), ("hashcat 版本读取失败，请确认文件可执行。",)
+        return "", (), (*host_notes, "hashcat 版本读取失败，请确认文件可执行。")
     try:
         code, info = _run_capture(exe, ["-I"], cancel_event)
     except (OSError, RuntimeError, TimeoutError) as exc:
-        return version, (), (f"设备列表读取失败：{exc}",)
+        return version, (), (*host_notes, f"设备列表读取失败：{exc}")
     devices = _parse_devices(info)
-    warnings = []
+    warnings = list(host_notes)
     if not devices:
         warnings.append(runtime_error_hint(info) or "未发现可用计算设备，请根据下方探测原文核对硬件、运行时及 hashcat 兼容性。")
     elif not any(item.kind == "gpu" for item in devices):
         warnings.append("只检测到 CPU，未检测到兼容 GPU；GPU 是否可用取决于硬件、计算运行时及虚拟机透传情况。")
-    if code != 0 or not devices or re.search(r"fail|falling back", info, re.IGNORECASE):
+    if code != 0 or not any(item.kind == "cpu" for item in devices) or re.search(r"fail|falling back", info, re.IGNORECASE):
         if devices and code == 0:
             warnings.append("设备枚举成功；CUDA 初始化警告后仍可回退 OpenCL，警告本身不代表任务失败。")
         warnings.append(f"hashcat 设备探测退出码：{code}。\n探测原文：\n{info.strip() or '（无输出）'}")

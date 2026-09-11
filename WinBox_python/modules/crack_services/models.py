@@ -32,6 +32,10 @@ class CrackTarget:
     result_file: str = ""
     selected: bool = False
 
+    progress: "CrackProgress" = field(default_factory=lambda: CrackProgress())
+    elapsed_seconds: float = 0.0
+    attempt: int = 0
+
 
 @dataclass(frozen=True)
 class CrackDevice:
@@ -61,6 +65,16 @@ class CrackProgress:
     job_total: int = 0
     eta: str = ""
     hw: str = ""
+    average_speed: float = 0.0
+    phase_id: str = ""
+    counter_unit: str = "hashes"
+    speed_unit: str = "H/s"
+    temperature: str = ""
+    utilization: str = ""
+    fan: str = ""
+    core_clock: str = ""
+    memory_clock: str = ""
+    workers: str = ""
 
 
 @dataclass(frozen=True)

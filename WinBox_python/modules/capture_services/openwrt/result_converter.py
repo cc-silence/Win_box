@@ -1,6 +1,7 @@
 """抓包结果验证和格式转换边界。"""
 
 import re
+import hashlib
 import shutil
 import struct
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 
 _MAX_STEM_LENGTH = 80
+CONVERTIBLE_VERDICTS = frozenset({"complete", "m1m2", "pmkid"})
 
 
 def safe_result_stem(ssid, bssid):
@@ -107,8 +109,8 @@ _KEY_ACK = 0x0080
 _KEY_MIC = 0x0100
 _KEY_SECURE = 0x0200
 
-# M1 附带的 PMKID 密钥数据标识：DD 14 00 0F AC 01 + 16 字节 PMKID。
-_PMKID_KDE_PREFIX = b"\xdd\x14\x00\x0f\xac\x01"
+# M1 附带的 PMKID 密钥数据标识：DD 14 00 0F AC 04 + 16 字节 PMKID。
+_PMKID_KDE_PREFIX = b"\xdd\x14\x00\x0f\xac\x04"
 
 
 @dataclass(frozen=True)
@@ -244,10 +246,17 @@ def _parse_eapol_key_frame(frame, has_radiotap):
     if kind == "m1":
         keydata_len = (frame[key_off + 93] << 8) | frame[key_off + 94]
         keydata = frame[key_off + 95:key_off + 95 + keydata_len]
-        at = keydata.find(_PMKID_KDE_PREFIX)
-        if at >= 0 and len(keydata) >= at + 22 and any(keydata[at + 6:at + 22]):
-            has_pmkid = True
-            pmkid_hex = bytes(keydata[at + 6:at + 22]).hex()
+        at = 0
+        while at + 2 <= len(keydata):
+            end = at + 2 + keydata[at + 1]
+            if end > len(keydata):
+                break
+            if (keydata[at:at + 6] == _PMKID_KDE_PREFIX
+                    and any(keydata[at + 6:end])):
+                has_pmkid = True
+                pmkid_hex = bytes(keydata[at + 6:end]).hex()
+                break
+            at = end
     return {
         "kind": kind,
         "ap": _format_mac(ap),
@@ -271,13 +280,28 @@ def convertible_pairs(pairs):
 
     found = {}
     for key, entry in (pairs or {}).items():
-        if _find_complete(entry) is not None:
-            found[key] = "complete"
-        elif _find_m1m2(entry) is not None:
-            found[key] = "m1m2"
-        elif getattr(entry, "pmkid", False):
-            found[key] = "pmkid"
+        selected = _select_best({key: entry})
+        if selected is not None:
+            found[key] = selected[0]
     return found
+
+
+def handshake_content_fingerprint(analysis, pairs):
+    """返回可完整判断的目标内容指纹；未知返回空串，不将流量字节数当进展。
+
+    忽略包时间戳、无关流量及相同帧重传，只比较解析出的 EAPOL 密钥内容。
+    调用方仅保存摘要；空的有效集合也有指纹，可在完整超时后比较两次无结果。
+    """
+    if analysis.status == "unknown":
+        return ""
+    frames = set()
+    for (ap, sta), entry in pairs.items():
+        for kind in ("m1", "m2", "m3", "m4"):
+            for frame in getattr(entry, kind):
+                frames.add((ap, sta, kind, frame["nonce"], frame["replay"],
+                            frame["mic"], frame["eapol"], frame["keyver"],
+                            frame.get("pmkid_hex", "")))
+    return hashlib.sha256(repr(sorted(frames)).encode("ascii")).hexdigest()
 
 
 def analyze_handshake_cap(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
@@ -473,6 +497,8 @@ def _iter_pcapng_frames(blob):
                 raise _PcapngFormatError("pcapng 缺少包所引用的接口。")
             yield _frame_by_linktype(data, ifaces[0])
         offset += block_len
+    if offset != size:
+        raise _PcapngFormatError("pcapng 文件尾部不完整，无法完整判断。")
 
 
 def _analyze_pcapng_detailed(blob, target, truncated):
@@ -481,10 +507,14 @@ def _analyze_pcapng_detailed(blob, target, truncated):
     解析与排名复用 classic 路径同一套函数，结论口径一致；空文件判损坏。
     """
 
+    frames = []
+    parse_error = ""
     try:
-        frames = list(_iter_pcapng_frames(blob))
+        for frame in _iter_pcapng_frames(blob):
+            frames.append(frame)
     except _PcapngFormatError as exc:
-        return HandshakeAnalysis("unknown", str(exc)), {}
+        # 增长中的快照可能只有尾块不完整，前部完整组合仍是有效证据。
+        parse_error = str(exc)
     pairs = {}
     eapol_total = 0
     records = 0
@@ -519,6 +549,10 @@ def _analyze_pcapng_detailed(blob, target, truncated):
     best = _rank_pairs(pairs)
     if best is not None:
         return best, pairs
+    if parse_error:
+        return HandshakeAnalysis("unknown", parse_error), pairs
+    if truncated:
+        return HandshakeAnalysis("unknown", "只分析了文件前部，无法判断完整结果或无进展。"), pairs
     if any(not body for body, _radiotap in frames):
         return HandshakeAnalysis("unknown", "原始包包含不支持的链路类型，无法完整判断。"), pairs
     if eapol_total > 0:
@@ -527,7 +561,7 @@ def _analyze_pcapng_detailed(blob, target, truncated):
         ), pairs
     if records == 0:
         return HandshakeAnalysis("unknown", "原始包损坏，无法判断。"), {}
-    return HandshakeAnalysis("none", "包中未发现 EAPOL，本次空中没有发生握手。"), pairs
+    return HandshakeAnalysis("none", "本次包中未发现 EAPOL，无有效结果。"), pairs
 
 
 def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
@@ -609,13 +643,15 @@ def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
     best = _rank_pairs(pairs)
     if best is not None:
         return best, pairs
+    if truncated or incomplete_tail or offset != len(blob):
+        return HandshakeAnalysis("unknown", "文件不完整或只分析了前部，无法判断完整结果或无进展。"), pairs
     if eapol_total > 0:
         return HandshakeAnalysis(
             "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出可跑包组合，未保留文件。"
         ), pairs
     if records == 0 and incomplete_tail:
         return HandshakeAnalysis("unknown", "原始包损坏，无法判断。"), {}
-    return HandshakeAnalysis("none", "包中未发现 EAPOL，本次空中没有发生握手。"), pairs
+    return HandshakeAnalysis("none", "本次包中未发现 EAPOL，无有效结果。"), pairs
 
 
 def _find_m1m2(frames):
@@ -801,6 +837,28 @@ def _mac_bytes(text):
     """把冒号分隔的 MAC 字符串转成 6 字节；格式非法时抛 ValueError。"""
 
     return bytes.fromhex(str(text or "").replace(":", "").replace("-", ""))
+
+
+def normalize_hccapx_record(record):
+    """将旧 WinBox 的 HCCA 记录恢复为标准布局，返回字节串，不改源文件。
+
+    仅修复已发布的版本 4、M1+M2 布局；结构不符抛错，其他签名交由导入校验。
+    """
+
+    if record[:4] != b"HCCA":
+        return record
+    if len(record) != 393:
+        raise ValueError("旧 WinBox HCCAPX 记录不足 393 字节，请从原始包重新转换。")
+    signature, version, pair, length, ssid, keyver, mic, ap, sta, anonce, snonce, size, eapol = struct.unpack(
+        "<4sIBB32sB16s6s6s32s32sH256s", record)
+    if (version != 4 or pair != 0 or not 1 <= length <= 32
+            or keyver not in (1, 2, 3) or not 99 <= size <= 256
+            or int.from_bytes(eapol[2:4], "big") + 4 != size
+            or not any(snonce) or eapol[17:49] != snonce):
+        raise ValueError("旧 WinBox HCCAPX 结构无效，请从原始包重新转换。")
+    eapol = eapol[:81] + bytes(16) + eapol[97:]
+    return struct.pack("<4sIBB32sB16s6s32s6s32sH256s", b"HCPX", version, pair,
+                       length, ssid, keyver, mic, ap, anonce, sta, snonce, size, eapol)
 
 
 def write_hccapx(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):

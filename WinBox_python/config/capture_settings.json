@@ -19,42 +19,78 @@
     "mask": "",
     "after_action": "none",
     "import_dir": "{USER_DOWNLOADS}\\winbox抓包",
+    "dictionary_dir": "",
+    "settings_splitter_sizes": [
+      874,
+      275
+    ],
     "targets": [
       {
-        "hash_file": "C:\\Users\\CC\\AppData\\Local\\WinBox\\crack-work\\import-e0e6cd1cc00b411889c8a24bc5693b7b\\target-001-0001.22000",
-        "source": "C:\\Users\\CC\\Downloads\\winbox抓包\\转换产物\\@Ruijie-s8AF9.22000",
+        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-e0e6cd1cc00b411889c8a24bc5693b7b\\target-001-0001.22000",
+        "source": "{USER_DOWNLOADS}\\winbox抓包\\转换产物\\@Ruijie-s8AF9.22000",
         "mode": "22000",
         "ssid": "@Ruijie-s8AF9",
         "bssid": "72:85:C4:88:8A:FB",
-        "status": "failed",
-        "note": "hashcat 异常退出（4294967295）。hashcat 未发现任何可用的 OpenCL/HIP/CUDA 计算平台，无法开始计算；此报错不是握手包或字典错误。CPU 模式也需要兼容的 CPU OpenCL 运行时（如 Intel CPU Runtime for OpenCL 或 PoCL，需核对当前 Windows 与处理器支持情况）；GPU 模式需要受支持的显卡及对应计算运行时。如果在 VMware 虚拟机中运行，VMware SVGA 3D 等虚拟显示适配器通常不提供 CUDA/HIP 计算能",
-        "result_file": "",
-        "selected": false
+        "status": "cracked",
+        "note": "已跑出，见结果文件。",
+        "result_file": "{USER_DOWNLOADS}\\winbox跑包\\导出包\\winbox抓包\\最终结果\\@Ruijie-s8AF9-crack.txt",
+        "selected": true,
+        "attempt": 0
       },
       {
-        "hash_file": "C:\\Users\\CC\\AppData\\Local\\WinBox\\crack-work\\import-e0e6cd1cc00b411889c8a24bc5693b7b\\target-003-0001.22000",
-        "source": "C:\\Users\\CC\\Downloads\\winbox抓包\\转换产物\\蛋挞🍏🍏.22000",
+        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-e0e6cd1cc00b411889c8a24bc5693b7b\\target-003-0001.22000",
+        "source": "{USER_DOWNLOADS}\\winbox抓包\\转换产物\\蛋挞🍏🍏.22000",
         "mode": "22000",
         "ssid": "蛋挞🍏🍏",
         "bssid": "A4:BA:70:AB:34:A4",
         "status": "pending",
         "note": "已导入（22000）；旧版转换产物，EAPOL 内 MIC 已按规范清零，可直接跑包。",
         "result_file": "",
-        "selected": false
+        "selected": false,
+        "attempt": 0
       },
       {
-        "hash_file": "C:\\Users\\CC\\AppData\\Local\\WinBox\\crack-work\\import-f9f1f0cc5b3d4b8fa1e7daf8d765a91b\\target-001-0001.22000",
-        "source": "C:\\Users\\CC\\Downloads\\winbox抓包\\@Ruijie-s8AF9.cap",
+        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-f9f1f0cc5b3d4b8fa1e7daf8d765a91b\\target-001-0001.22000",
+        "source": "{USER_DOWNLOADS}\\winbox抓包\\@Ruijie-s8AF9.cap",
         "mode": "22000",
         "ssid": "@Ruijie-s8AF9",
         "bssid": "72:85:C4:88:8A:FB",
         "status": "failed",
         "note": "hashcat 异常退出（4294967295）。hashcat 未发现任何可用的 OpenCL/HIP/CUDA 计算平台，无法开始计算；此报错不是握手包或字典错误。CPU 模式也需要兼容的 CPU OpenCL 运行时（如 Intel CPU Runtime for OpenCL 或 PoCL，需核对当前 Windows 与处理器支持情况）；GPU 模式需要受支持的显卡及对应计算运行时。如果在 VMware 虚拟机中运行，VMware SVGA 3D 等虚拟显示适配器通常不提供 CUDA/HIP 计算能",
         "result_file": "",
-        "selected": true
+        "selected": false,
+        "attempt": 0
+      },
+      {
+        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-b5ed5cbf6cec46a48dc47e9521f67c3d\\target-001-0001.22000",
+        "source": "{USER_DOWNLOADS}\\winbox抓包\\@Ruijie-s8AF9.cap",
+        "mode": "22000",
+        "ssid": "@Ruijie-s8AF9",
+        "bssid": "72:85:C4:88:8A:FB",
+        "status": "failed",
+        "note": "hashcat 异常退出（4294967295）。hashcat 未发现任何可用的 OpenCL/HIP/CUDA 计算平台，无法开始计算；此报错不是握手包或字典错误。CPU 模式也需要兼容的 CPU OpenCL 运行时（如 Intel CPU Runtime for OpenCL 或 PoCL，需核对当前 Windows 与处理器支持情况）；GPU 模式需要受支持的显卡及对应计算运行时。如果在 VMware 虚拟机中运行，VMware SVGA 3D 等虚拟显示适配器通常不提供 CUDA/HIP 计算能",
+        "result_file": "",
+        "selected": false,
+        "attempt": 0
+      },
+      {
+        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-26a4cd3e711249819c4a6446b5083496\\target-001-0001.22000",
+        "source": "{USER_DOWNLOADS}\\winbox抓包\\蛋挞🍏🍏.cap",
+        "mode": "22000",
+        "ssid": "蛋挞🍏🍏",
+        "bssid": "A4:BA:70:AB:34:A4",
+        "status": "pending",
+        "note": "已转 22000（complete），可跑包。",
+        "result_file": "",
+        "selected": false,
+        "attempt": 0
       }
     ],
-    "output_dir": "{USER_DOWNLOADS}\\winbox跑包\\winbox抓包",
+    "info_splitter_sizes": [
+      380,
+      201
+    ],
+    "output_dir": "{USER_DOWNLOADS}\\winbox跑包\\导出包\\winbox抓包",
     "auto_open_dir": true
   },
   "openwrt": {
@@ -94,6 +130,7 @@
     "keep_raw_capture": true,
     "generate_22000": true,
     "pmkid_active_beacon": true,
+    "idle_radio_only": false,
     "active_deauth": true,
     "online_dependency_install": true,
     "memory_warning_mb": 32,

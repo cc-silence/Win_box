@@ -20,6 +20,7 @@ class CrackPage(QWidget):
     deleteTargets = Signal(object)
     retryTargets = Signal(object)
     clearFinished = Signal()
+    exportTargets = Signal(object)
 
     def __init__(self, service, settings, info_panel=None, parent=None,
                  settings_info_panel=None):
@@ -33,6 +34,7 @@ class CrackPage(QWidget):
         self.tabs.setObjectName("crackCaptureTabs")
         self.work_page = CrackWorkPage(service, info_panel, self.tabs)
         self.work_page.tools.load_settings(settings)
+        self.work_page.restore_splitter_sizes(settings.get("info_splitter_sizes"))
         self.work_page.targets.set_masked(
             settings.get("mask_bssid_column", False), settings.get("mask_ssid_column", False))
         self.work_page.targets.maskingChanged.connect(self.settingsChanged)
@@ -47,6 +49,8 @@ class CrackPage(QWidget):
         self.work_page.deleteTargets.connect(self.deleteTargets)
         self.work_page.retryTargets.connect(self.retryTargets)
         self.work_page.clearFinished.connect(self.clearFinished)
+        self.work_page.exportTargets.connect(self.exportTargets)
+        self.work_page.splitterChanged.connect(self.settingsChanged)
         self.work_page.tools.settingsChanged.connect(self.settingsChanged)
         self.settings_page.settingsChanged.connect(self.settingsChanged)
         self.settings_page.actionRequested.connect(self.actionRequested)
@@ -66,6 +70,7 @@ class CrackPage(QWidget):
         data.update(self.work_page.tools.collect_settings())
         data.update(self.work_page.targets.mask_state())
         data["targets"] = self.service.saved_targets_snapshot()
+        data["info_splitter_sizes"] = self.work_page.splitter_sizes()
         return data
 
     def dispose(self):

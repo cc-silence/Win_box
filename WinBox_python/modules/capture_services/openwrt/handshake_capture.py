@@ -1,6 +1,7 @@
 """OpenWrt 定向四次握手任务接口。"""
 
 import re
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -11,7 +12,9 @@ from modules.capture_services.openwrt.command_builder import (
     quote_argument,
 )
 from modules.capture_services.openwrt.device_probe import monitor_lost_note
-from modules.capture_services.openwrt.result_converter import analyze_handshake_cap
+from modules.capture_services.openwrt.models import CaptureCleanupError
+from modules.capture_services.openwrt.radio_policy import IdleRadioUnavailable
+from modules.capture_services.openwrt.result_converter import analyze_handshake_cap, handshake_content_fingerprint
 from modules.capture_services.openwrt.wifi_scanner import OpenWrtWifiScanner
 from modules.capture_services.openwrt.wireless_diagnostics import (
     collect_tool_failure_diagnostics,
@@ -44,6 +47,7 @@ class HandshakeCaptureResult:
     hc22000_note: str = ""
     hccapx_path: str = ""
     hccapx_note: str = ""
+    content_fingerprint: str = ""
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,7 @@ class HandshakeCaptureUpdate:
     target_index: int = 0
     target_total: int = 0
     round_no: int = 1
+    stage: str = "capturing"
 
 
 class OpenWrtHandshakeCapture:
@@ -117,7 +122,6 @@ class OpenWrtHandshakeCapture:
             str(workspace.remote_dir),
             cancel_event,
         )
-        body_failed = True
         try:
             self._verify_tuned_channel(
                 handle, monitor_interface, channel, cancel_event, heal_link
@@ -166,14 +170,15 @@ class OpenWrtHandshakeCapture:
                     progress_callback(HandshakeCaptureUpdate(elapsed, duration))
                     last_second = elapsed
                 time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
-            body_failed = False
         finally:
+            primary_error = sys.exc_info()[1]
             try:
                 self.process_manager.stop(handle)
-            except Exception:
-                # 停止命令失败时句柄已由管理器保留；任务主体已失败时优先报告原错误。
-                if not body_failed:
-                    raise
+            except Exception as exc:
+                note = f"停止本任务抓包进程失败：{exc}"
+                raise CaptureCleanupError(
+                    f"{primary_error}；{note}" if primary_error else note, (note,),
+                ) from exc
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("定向握手抓包已取消。")
         exists = self.command_runner.run(
@@ -187,10 +192,10 @@ class OpenWrtHandshakeCapture:
                 "定向抓包没有生成原始 CAP，请确认目标仍在当前信道并检查无线驱动。"
             )
         local_cap = workspace.local_dir / (f"handshake-{tag}.cap" if tag else "handshake.cap")
-        workspace_manager.download_atomic(remote_cap, local_cap)
+        workspace_manager.download_atomic(remote_cap, local_cap, cancel_event)
         if progress_callback is not None:
-            progress_callback(HandshakeCaptureUpdate(duration, duration))
-        analysis, _pairs = analyze_handshake_cap(local_cap, bssid)
+            progress_callback(HandshakeCaptureUpdate(duration, duration, stage="analyzing"))
+        analysis, pairs = analyze_handshake_cap(local_cap, bssid)
         return HandshakeCaptureResult(
             str(local_cap),
             bssid,
@@ -198,6 +203,7 @@ class OpenWrtHandshakeCapture:
             analysis.status,
             analysis.detail,
             deauth_rounds,
+            content_fingerprint=handshake_content_fingerprint(analysis, pairs),
         )
 
     def _monitor_lost_note(self, monitor_interface, cancel_event):
@@ -250,6 +256,8 @@ class OpenWrtHandshakeCapture:
                 heal_tried = True
                 try:
                     healed, _note = heal_link()
+                except IdleRadioUnavailable:
+                    raise
                 except Exception:
                     healed = False
                 if healed:

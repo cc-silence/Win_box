@@ -29,13 +29,14 @@ import time
 import zipfile
 import zlib
 from pathlib import Path
+from diagnostic_paths import diagnostic_log_path
 
 
 CUSTOM_TARGET_DIR = r"C:\software\VPN Gate"
 CUSTOM_UNINSTALL_KEY = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\VPN Gate"
 OFFICIAL_TARGET_DIR = r"C:\software\SoftEther VPN Client"
 OFFICIAL_UNINSTALL_KEY = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\softether_sevpnclient"
-LOG_PATH = os.path.join(tempfile.gettempdir(), "WinBox_VPNGate_update.log")
+LOG_PATH = diagnostic_log_path(None, "VPNGate_update.log")
 
 INSTALLER_FILES = [
     ("VPNCLIENT_X64.EXE", "vpnclient_x64.exe"),
@@ -72,6 +73,7 @@ def log(message):
     """同时写控制台和临时日志，便于 WinBox 只显示退出码时排查。"""
     print(message, flush=True)
     try:
+        Path(LOG_PATH).parent.mkdir(parents=True, exist_ok=True)
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(message + "\n")
     except OSError:
@@ -495,12 +497,8 @@ def main():
     if not owns_workspace:
         os.makedirs(work_dir, exist_ok=True)
     global LOG_PATH
-    LOG_PATH = os.path.join(work_dir, "VPNGate_update.log")
+    LOG_PATH = diagnostic_log_path(work_dir, "VPNGate_update.log")
     try:
-        try:
-            os.remove(LOG_PATH)
-        except OSError:
-            pass
         log("正在备份 VPN Gate 用户配置...")
         config_backup_dir = backup_user_configs(work_dir)
 

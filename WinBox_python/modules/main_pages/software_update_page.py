@@ -374,7 +374,8 @@ class SoftwareUpdatePage(QFrame):
             workspace = ensure_update_workspace(update_config, row_data.get("name", "WindowsPatch"))
             row_data["_update_workspace_dir"] = str(workspace)
             self._update_cancel_path = workspace / "WinBox_WindowsPatch.cancel"
-            self._update_log_path = workspace / "WinBox_WindowsPatch.log"
+            from user_scripts.update.diagnostic_paths import diagnostic_log_path
+            self._update_log_path = diagnostic_log_path(workspace, "WinBox_WindowsPatch.log")
             try:
                 self._update_cancel_path.unlink(missing_ok=True)
             except OSError:

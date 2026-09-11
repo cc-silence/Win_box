@@ -9,7 +9,9 @@ $ErrorActionPreference = 'Stop'
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $workspace = Join-Path $env:LOCALAPPDATA "WinBox\vmware-uninstall-repair\$timestamp"
 New-Item -ItemType Directory -Path $workspace -Force | Out-Null
-$logPath = Join-Path $workspace 'VMware-uninstall-repair.log'
+$diagnosticDir = Join-Path ([IO.Path]::GetTempPath()) ("WinBox\diagnostics\vmware-repair-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $diagnosticDir -Force | Out-Null
+$logPath = Join-Path $diagnosticDir 'VMware-uninstall-repair.log'
 
 function Write-Log {
     param([string]$Message)

@@ -10,6 +10,7 @@ from modules.capture_services.openwrt.result_converter import (
     analyze_handshake_cap,
     converted_output_dir,
     extract_beacon_ssids,
+    normalize_hccapx_record,
     safe_result_stem,
     unique_result_path,
     write_22000,
@@ -52,7 +53,7 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, cancel_ev
     落这里，ASCII 命名）；output_dir 是用户结果根目录；ssid_map 是
     {源文件绝对路径: 信号名}，cap 类文件转 22000 离不开 SSID，缺失直接拒收。
     cap/pcap/pcapng 先走本地 EAPOL 结构分析，无可跑包组合（none/partial）
-    直接拒收并记因；22000/hccapx 直接拷贝。返回 (targets, notes)，notes 是
+    直接拒收并记因；22000 校验复制，hccapx 转为 22000。返回 (targets, notes)，notes 是
     逐文件的用户可读说明；密码永不进返回与日志。
     """
 
@@ -213,8 +214,12 @@ def _convert_hccapx_record(raw, offset, number):
 
     if len(raw) < offset + 393:
         raise RuntimeError(f"第 {number} 条不足 393 字节，文件可能截断。")
+    try:
+        record = normalize_hccapx_record(raw[offset:offset + 393])
+    except ValueError as exc:
+        raise RuntimeError(f"第 {number} 条：{exc}") from exc
     signature, version, pair, length, ssid, keyver, mic, ap, anonce, sta, snonce, size, eapol = struct.unpack(
-        "<4sIBB32sB16s6s32s6s32sH256s", raw[offset:offset + 393])
+        "<4sIBB32sB16s6s32s6s32sH256s", record)
     if signature != b"HCPX":
         raise RuntimeError(f"第 {number} 条签名不是 HCPX，不是标准 HCCAPX 文件。")
     if version != 4:
@@ -252,6 +257,7 @@ def _import_hccapx(source, work, order):
     if complete <= 0:
         raise RuntimeError("HCCAPX 没有完整记录，请从原始包重新转换。")
     lines, names, skipped = [], "", []
+    repaired = 0
     first_ap = b""
     for offset in range(0, complete, 393):
         number = offset // 393 + 1
@@ -261,6 +267,7 @@ def _import_hccapx(source, work, order):
             skipped.append(str(exc))
             continue
         lines.append(line)
+        repaired += raw[offset:offset + 4] == b"HCCA"
         names = names or name
         first_ap = first_ap or ap
     if not lines:
@@ -268,6 +275,8 @@ def _import_hccapx(source, work, order):
     out = work / _ascii_work_name(order, ".22000")
     out.write_text("\n".join(lines) + "\n", encoding="ascii")
     note = "HCCAPX 已转换为 22000。"
+    if repaired:
+        note += f"{repaired} 条旧 WinBox 记录的签名和字段顺序已修复，原文件未修改。"
     if skipped:
         note += f"{len(skipped)} 条记录无效已跳过（{skipped[0]}）。"
     if len(raw) % 393:
