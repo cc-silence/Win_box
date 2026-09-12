@@ -8,6 +8,20 @@ from .runtime import is_windows
 from .system_architecture import current_system_architecture
 
 
+def cpu_model_name():
+    """读取本机 CPU 型号供计算状态展示，不触发平台命令或完整设备探测。"""
+    if sys.platform != "win32":
+        return ""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+            value = winreg.QueryValueEx(key, "ProcessorNameString")[0]
+        return " ".join(value.split()) if isinstance(value, str) else ""
+    except OSError:
+        return ""
+
+
 @dataclass(frozen=True)
 class WindowsComputeHost:
     """保存本机硬件/系统事实及读取失败原因，不表示 OpenCL 可用。"""

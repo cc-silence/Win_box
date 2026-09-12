@@ -35,8 +35,12 @@ def _parse_22000_line(line, number, enforce_mic):
 def read_hash_records(path):
     """逐行校验并返回 (原文, SSID, BSSID)，拒绝空文件及损坏的结构。"""
     records = []
+    total = 0
     with path.open("r", encoding="ascii") as handle:
-        for number, raw in enumerate(handle, 1):
+        for number, raw in enumerate(iter(lambda: handle.readline(2049), ""), 1):
+            total += len(raw)
+            if len(raw) > 2048 or total > 8 * 1024 * 1024 or number > 20000:
+                raise ValueError("22000 超过 8 MiB、20000 行或单行长度上限，请拆分后导入。")
             line = raw.strip()
             if not line:
                 continue

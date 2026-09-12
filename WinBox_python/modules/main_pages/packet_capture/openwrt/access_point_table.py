@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTableWidge
 from modules.capture_services.openwrt.models import AccessPointCaptureState
 from modules.capture_services.privacy_mask import mask_text
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
+from modules.common_widgets.checkbox_paint import CheckboxPaintController
 from modules.dialog_theme import create_themed_menu, detect_light_theme
 
 from .privacy_header_view import EYE_COLOR_DARK, EYE_COLOR_LIGHT, PrivacyHeaderView
@@ -85,6 +86,17 @@ class AccessPointTable(QTableWidget):
         self.itemChanged.connect(self._on_item_changed)
         self.customContextMenuRequested.connect(self._open_context_menu)
         header.sectionResized.connect(self._column_width_changed)
+        self._checkbox_paint = CheckboxPaintController(
+            self, self.STATUS_COLUMN, can_edit=self._can_paint, on_finished=self._paint_finished)
+
+    def _can_paint(self, index):
+        point = next((entry for entry in self._points if entry.bssid == index.data(Qt.UserRole)), None)
+        return bool(not self._updating and point and
+                    not (point.encryption.upper() == "OPN" and point.ssid != "__hidden__"))
+
+    def _paint_finished(self):
+        """一次涂选结束后统一通知服务，避免每行快照回放打断排序冻结。"""
+        self.selectionChangedByUser.emit(self.selected_bssids())
 
     def set_column_widths(self, widths):
         """恢复用户保存的列宽；列数对不上（旧存档）时直接用默认，不错位。"""
@@ -226,6 +238,7 @@ class AccessPointTable(QTableWidget):
         if old_ids and sorted(old_ids) == sorted(point.bssid for point in points):
             self._update_rows_in_place(points)
         else:
+            self._checkbox_paint.cancel()
             self._rebuild_rows(points)
 
     @contextmanager
@@ -243,10 +256,12 @@ class AccessPointTable(QTableWidget):
         saved_order = header.sortIndicatorOrder()
         was_sorting = self.isSortingEnabled()
         prev_updating = self._updating
+        painting = self._checkbox_paint.active
         self._updating = True
         try:
             self.setSortingEnabled(False)
-            header.setSortIndicator(-1, saved_order)
+            if not painting:
+                header.setSortIndicator(-1, saved_order)
             yield
         finally:
             self.setSortingEnabled(was_sorting)
@@ -273,7 +288,7 @@ class AccessPointTable(QTableWidget):
                     continue
                 self._refresh_status_cell(row, point)
                 status_item = self.item(row, self.STATUS_COLUMN)
-                if status_item.checkState() != (Qt.Checked if point.selected else Qt.Unchecked):
+                if not self._checkbox_paint.active and status_item.checkState() != (Qt.Checked if point.selected else Qt.Unchecked):
                     status_item.setCheckState(Qt.Checked if point.selected else Qt.Unchecked)
                 self.item(row, 3).setText(self._display_ssid(point))
                 self.item(row, 4).setText("未知" if point.power is None else str(point.power))
@@ -495,7 +510,8 @@ class AccessPointTable(QTableWidget):
                 self._updating = True
                 item.setCheckState(Qt.Unchecked)
                 self._updating = False
-        self.selectionChangedByUser.emit(self.selected_bssids())
+        if not self._checkbox_paint.active:
+            self.selectionChangedByUser.emit(self.selected_bssids())
 
     def _open_context_menu(self, pos):
         if not self._points:

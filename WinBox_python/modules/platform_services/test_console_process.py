@@ -95,3 +95,117 @@ class ConsoleProcessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(OSError):
                 ConsoleProcess([str(Path(directory) / "missing.exe")], directory)
+
+    def test_timeout_checkpoint_restart_drains_large_console_tail(self):
+        """真实 ConPTY 超时发 q，排空大于管道容量的尾部后复用恢复文件。"""
+        import time
+        import queue
+        from types import SimpleNamespace
+        from modules.crack_services.hashcat_runner import HashcatPlan, HashcatRunner
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target, dictionary = root / "input.22000", root / "dict.txt"
+            target.write_bytes(b"synthetic")
+            dictionary.write_bytes(b"synthetic")
+            first = root / "first.txt"
+            first.write_bytes(b"synthetic first")
+            plan = HashcatPlan(exe=sys.executable, hash_file=str(target), dictionaries=(str(first), str(dictionary)),
+                               session_dir=root, potfile=root / "potfile")
+            offset = [0]
+            running = Event()
+            processes, arguments = [], []
+            def progress(payload):
+                if payload.get("current") == 9:
+                    running.set()
+            class OutputQueue(queue.Queue):
+                def get(self, *args, **kwargs):
+                    try:
+                        return super().get(*args, **kwargs)
+                    except queue.Empty:
+                        if running.is_set():
+                            offset[0] = 121
+                        raise
+            script = (
+                "import msvcrt,sys; from pathlib import Path; "
+                "print('Status...........: Running',flush=True); "
+                "print('Progress.........: 9/100',flush=True); "
+                "assert msvcrt.getwch()=='q'; "
+                "Path(sys.argv[1]).write_bytes(b'engine-safe-word=4'); "
+                "print(('cleanup tail '*100+'\\n')*300,flush=True); sys.exit(2)"
+            )
+            def spawn(args, cwd):
+                arguments.append(args)
+                restore = args[args.index("--restore-file-path") + 1]
+                if "--restore" in args:
+                    self.assertTrue(all(p._handle is None for p in processes))
+                    self.assertEqual(Path(restore).read_bytes(), b"engine-safe-word=4")
+                    code = "import sys; print('Status...........: Exhausted',flush=True); sys.exit(1)"
+                elif args[-1] == str(first):
+                    code = "import sys; print('Status...........: Exhausted',flush=True); sys.exit(1)"
+                else:
+                    code = script
+                process = ConsoleProcess([sys.executable, "-u", "-c", code, restore], cwd)
+                processes.append(process)
+                return process
+            try:
+                with patch("modules.crack_services.hashcat_runner.ConsoleProcess", side_effect=spawn), \
+                        patch("queue.Queue", OutputQueue), \
+                        patch("modules.crack_services.hashcat_runner.time", SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0])), \
+                        patch.object(HashcatRunner, "_query_show", return_value=(False, "")):
+                    runner = HashcatRunner(plan, progress)
+                    result = runner.run()
+                    self.assertEqual(result.get("error_code"), "status_timeout", result)
+                    self.assertTrue(result["checkpoint_available"])
+                    self.assertFalse(result["forced_stop"])
+                    self.assertIsNone(runner._pump)
+                    result = HashcatRunner(plan).run()
+                    self.assertTrue(result.get("exhausted"), result)
+                self.assertEqual(len(arguments), 3)
+                self.assertIn("--restore", arguments[2])
+                self.assertTrue(all(p._handle is None and p.stdout.closed for p in processes))
+            finally:
+                for process in processes:
+                    if process._handle is not None:
+                        process.kill()
+                        process.wait(timeout=3)
+                        process.close_console()
+
+    def test_runner_pause_resume_ack_over_real_console(self):
+        """真实 ConPTY 传递 p/r/q；合成引擎回报状态后才触发下一次动作。"""
+        from modules.crack_services.hashcat_runner import HashcatPlan, HashcatRunner
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target, dictionary = root / "input.22000", root / "dict.txt"
+            target.write_bytes(b"synthetic")
+            dictionary.write_bytes(b"synthetic")
+            plan = HashcatPlan(exe=sys.executable, hash_file=str(target), dictionaries=(str(dictionary),),
+                               session_dir=root, potfile=root / "potfile")
+            acknowledged = []
+            runner = HashcatRunner(plan)
+            def progress(payload):
+                if "paused" in payload:
+                    acknowledged.append(payload["paused"])
+                    if payload["paused"]:
+                        self.assertTrue(runner.request_pause(False))
+                    else:
+                        runner.request_stop()
+                elif payload.get("current") == 9 and not acknowledged:
+                    self.assertTrue(runner.request_pause(True))
+            runner._progress = progress
+            script = (
+                "import msvcrt; print('Status...........: Running',flush=True); "
+                "print('Progress.........: 9/100',flush=True); "
+                "assert msvcrt.getwch()=='p'; print('Status...........: Paused',flush=True); "
+                "assert msvcrt.getwch()=='r'; print('Status...........: Running',flush=True); "
+                "assert msvcrt.getwch()=='q'"
+            )
+            def spawn(args, cwd):
+                return ConsoleProcess([sys.executable, "-u", "-c", script], cwd)
+            with patch("modules.crack_services.hashcat_runner.ConsoleProcess", side_effect=spawn), \
+                    patch.object(runner, "STARTUP_TIMEOUT", 3), patch.object(runner, "EXIT_TIMEOUT", 2):
+                result = runner.run()
+            self.assertEqual(acknowledged, [True, False])
+            self.assertTrue(result.get("cancelled"), result)
+            self.assertFalse(result.get("error"), result)
+            self.assertIsNone(runner._process)
+            self.assertIsNone(runner._pump)

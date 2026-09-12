@@ -1,0 +1,172 @@
+"""虚拟时钟验证静默恢复，不启动 GPU 或执行电源动作。"""
+
+import io
+import queue
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from .hashcat_runner import HashcatPlan, HashcatRunner
+from .timeout_recovery import TimeoutRecovery
+from .test_crack_queue import CrackQueueFixture, FakeProcess
+
+
+class RecoveryPolicyTests(unittest.TestCase):
+    """独立队列策略覆盖次数、诊断目标和取消边界。"""
+
+    def worker(self):
+        return SimpleNamespace(_cancel=Event(), _runner=None,
+                               progress=SimpleNamespace(emit=Mock()), message=SimpleNamespace(emit=Mock()))
+
+    def test_success_on_second_third_fourth_attempt(self):
+        for failures in (1, 2, 3):
+            worker = self.worker()
+            plan = object()
+            factory = Mock(side_effect=[Mock(run=Mock(return_value={"error": "silent", "error_code": "status_timeout"}))
+                                       for _ in range(failures)] + [Mock(run=Mock(return_value={"exhausted": True}))])
+            result = TimeoutRecovery().run(worker, plan, factory)
+            self.assertTrue(result["exhausted"])
+            self.assertEqual(result["retry_count"], failures)
+            self.assertEqual(factory.call_count, failures + 1)
+            self.assertTrue(all(call.args[0] is plan for call in factory.call_args_list))
+
+    def test_next_timeout_single_attempt_then_stop(self):
+        worker = self.worker()
+        factory = Mock(return_value=Mock(run=Mock(return_value={"error": "silent", "error_code": "status_timeout"})))
+        policy = TimeoutRecovery()
+        first = policy.run(worker, object(), factory)
+        self.assertEqual(factory.call_count, 4)
+        self.assertTrue(policy.continue_queue(first))
+        second = policy.run(worker, object(), factory)
+        self.assertEqual(factory.call_count, 5)
+        self.assertFalse(policy.continue_queue(second))
+
+    def test_next_success_resets_budget(self):
+        policy = TimeoutRecovery()
+        self.assertTrue(policy.continue_queue({"error": "silent", "error_code": "status_timeout"}))
+        self.assertTrue(policy.continue_queue({"exhausted": True}))
+        self.assertFalse(policy.checking_next)
+
+    def test_cancel_between_attempts_and_permanent_error(self):
+        worker = self.worker()
+        worker.progress.emit.side_effect = lambda _: worker._cancel.set()
+        factory = Mock(return_value=Mock(run=Mock(return_value={"error": "silent", "error_code": "status_timeout"})))
+        self.assertTrue(TimeoutRecovery().run(worker, object(), factory)["cancelled"])
+        self.assertEqual(factory.call_count, 1)
+        for error in ("permission", "corrupt", "temperature", "memory", "cleanup"):
+            factory = Mock(return_value=Mock(run=Mock(return_value={"error": error})))
+            result = TimeoutRecovery().run(self.worker(), object(), factory)
+            self.assertEqual(factory.call_count, 1)
+            self.assertFalse(TimeoutRecovery().continue_queue(result))
+
+
+class RuntimeRecoveryTests(CrackQueueFixture):
+    """真实执行器与服务使用脚本输出队列；时钟跳转代替等待 120 秒。"""
+
+    def scripted_run(self, chunks, on_quit=None, cleanup_error=False):
+        now = [0.0]
+        process = FakeProcess(hold=True)
+        keys = []
+        def write(raw):
+            keys.append(raw)
+            if raw == b"q":
+                process.returncode = 2
+                process.ended.set()
+                if on_quit:
+                    on_quit()
+        process.stdin = Mock(write=Mock(side_effect=write))
+        self.popen.side_effect = lambda *a, **k: process
+        plan = HashcatPlan(exe=str(self.root / "fake.exe"), hash_file=str(self.root / "input.22000"),
+                           dictionaries=(str(self.root / "dict.txt"),), session_dir=self.root,
+                           potfile=self.root / "test.potfile")
+        runner = HashcatRunner(plan)
+        self.runner = runner
+        steps = iter(chunks)
+        def get(timeout):
+            moment, value = next(steps)
+            now[0] = moment
+            if callable(value):
+                value(runner)
+                raise queue.Empty
+            if value is queue.Empty:
+                raise queue.Empty
+            return value
+        box = Mock(get=Mock(side_effect=get))
+        thread = Mock(is_alive=Mock(return_value=cleanup_error))
+        with patch("queue.Queue", return_value=box), patch("threading.Thread", return_value=thread), \
+                patch("modules.crack_services.hashcat_runner.time", SimpleNamespace(monotonic=lambda: now[0])), \
+                patch("modules.crack_services.hashcat_runner.FailureDiagnostic.save", return_value="test-diagnostic.log"):
+            result = runner.run()
+        return result, keys, process
+
+    def test_runtime_timeout_quits_and_preserves_checkpoint(self):
+        def checkpoint():
+            (self.root / "checkpoint-written").write_bytes(b"safe")
+        result, keys, process = self.scripted_run([
+            (0, b"Status...........: Running\nProgress.........: 37158912/100000000\n"),
+            (120, queue.Empty), (120, None)], checkpoint)
+        self.assertEqual(result["error_code"], "status_timeout")
+        self.assertEqual(keys, [b"q"])
+        self.assertFalse(process.killed)
+        self.assertTrue((self.root / "checkpoint-written").exists())
+        self.assertIsNone(self.runner._process)
+        self.assertIsNone(self.runner._pump)
+
+    def test_regular_fragmented_transcript_and_metrics_heartbeat(self):
+        steps = [(0, b"hashcat (v7.1.2)\nCUDA API (CUDA 13.2)\n"
+                      b"* Device #1: NVIDIA GeForce RTX 5060 Ti, 14000/16384 MB\n"
+                      b"Dictionary cache hit:\n* Words: 100000000\n* Bytes: 1000000000\n")]
+        for second in range(1, 66, 2):
+            steps += [(second, b"\x1b[32mStatus...........: Running\x1b[0"),
+                      (second, b"m\r\nSpeed.#1.........: 575.6 kH/s\nHardware.Mon.#1..: Temp: 46c Util: 32%\n")]
+        steps += [(65, b"Progress.........: 37158912/100000000 (37.16%)\n"),
+                  (180, b"Speed.#1.........: 575.6 kH/s\n"),
+                  (299, lambda runner: runner.request_stop()), (299, None)]
+        result, keys, _ = self.scripted_run(steps)
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(keys, [b"q"])
+
+    def test_startup_preparation_parser_and_permanent_fault_not_recoverable(self):
+        for raw in (b"Initializing backend runtimes...\n", b"Dictionary cache building x: 5 bytes (1%)\n",
+                    b"Status...........: Running\nERROR: out of memory\n"):
+            result, _, _ = self.scripted_run([(0, raw), (120, queue.Empty)])
+            self.assertTrue(result["error"])
+            self.assertNotIn("error_code", result)
+        result, _, _ = self.scripted_run([(0, b"Status...........: Running\n"), (120, b"unrecognized output\n")])
+        self.assertNotIn("error_code", result)
+
+    def test_pause_and_cancel_override_timeout(self):
+        result, keys, _ = self.scripted_run([(0, b"Status...........: Paused\n"),
+            (500, queue.Empty), (1000, lambda runner: runner.request_stop()), (1000, None)])
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(keys, [b"q"])
+        result, keys, _ = self.scripted_run([(0, b"Status...........: Running\n"),
+            (120, queue.Empty), (120, lambda runner: runner.request_stop()), (120, None)])
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(keys, [b"q"])
+
+    def test_cleanup_failure_removes_recoverable_code(self):
+        result, _, _ = self.scripted_run([(0, b"Status...........: Running\n"),
+            (120, queue.Empty), (120, None)], cleanup_error=True)
+        self.assertTrue(result["error"])
+        self.assertNotIn("error_code", result)
+
+    def test_queue_counts_targets_and_blocks_after_action(self):
+        self.two_targets()
+        first, second = self.service.snapshot.targets
+        third = replace(second, target_id="third", hash_file=str(self.root / "third.22000"))
+        Path(third.hash_file).write_bytes(b"synthetic")
+        self.service.snapshot = replace(self.service.snapshot, targets=(first, second, third))
+        calls = []
+        def run(runner):
+            calls.append(runner.plan.hash_file)
+            return {"error": "silent", "error_code": "status_timeout"}
+        with patch.object(HashcatRunner, "run", run):
+            self.assertTrue(self.service.start_async(self.options))
+            self.finish()
+        self.assertEqual(calls, [first.hash_file] * 4 + [second.hash_file])
+        self.assertEqual([t.status for t in self.service.snapshot.targets], ["failed", "failed", "pending"])
+        self.service._run_after_action.assert_not_called()

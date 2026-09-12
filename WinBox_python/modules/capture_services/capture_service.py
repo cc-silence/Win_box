@@ -92,12 +92,18 @@ class CaptureService(QObject):
         # 抓包依赖安装同样独立编排，只借任务槽与 worker，不进本文件。
         self.dependency_service = OpenWrtDependencyService(self)
         self.auto_handshake = AutoHandshakeService(self)
+        from modules.cache_maintenance import CacheMaintenance
+        self._shutdown_maintenance = CacheMaintenance(self)
+        self._shutdown_maintenance.warning.connect(self.messageGenerated)
+        self._shutdown_maintenance.activityChanged.connect(self._shutdown_activity_changed)
+        self._shutdown_started = False
 
     @property
     def is_busy(self):
         """返回探测、启动、抓包或停止是否正在进行，无副作用。"""
 
-        return self.state in {
+        return (self._shutdown_maintenance.active or bool(self._openwrt_workers)
+                or bool(self._probe_thread and self._probe_thread.is_alive())) or self.state in {
             CaptureSessionState.CHECKING,
             CaptureSessionState.STARTING,
             CaptureSessionState.CAPTURING,
@@ -302,7 +308,6 @@ class CaptureService(QObject):
                     )
             finally:
                 self._probe_lock.release()
-                self._probe_thread = None
                 if not self._shutting_down:
                     self._set_state(CaptureSessionState.IDLE)
 
@@ -1869,7 +1874,8 @@ class CaptureService(QObject):
 
         normalized = str(bssid).upper()
         return tuple(
-            replace(point, capture_state=state)
+            replace(point, capture_state=state,
+                    result_availability="present" if state == AccessPointCaptureState.CAPTURED else "")
             if point.bssid.upper() == normalized
             else point
             for point in access_points
@@ -1913,6 +1919,10 @@ class CaptureService(QObject):
         """线程结束后释放服务强引用，页面生命周期不参与该过程。"""
 
         self._openwrt_workers.pop(str(session_id), None)
+        if self._shutting_down and not self._openwrt_workers:
+            self.shutdown()
+        else:
+            self.activityChanged.emit()
 
     def set_openwrt_password(self, password):
         """仅在当前进程内保存 SSH 密码；不写配置、不记录日志、不发送信号。"""
@@ -1984,21 +1994,18 @@ class CaptureService(QObject):
         self._shutting_down = True
         self._probe_cancel.set()
         self.task_controller.cancel()
-        self.windows_backend.stop()
-        self.openwrt_backend.stop()
-        # SSH close 会中断正在握手、探测或打开 SFTP 的 worker；随后限时等待服务持有的
-        # QThread 退出，避免 QApplication 销毁时出现 QThread still running。
-        for thread, _worker in tuple(self._openwrt_workers.values()):
-            thread.quit()
-            # SSH connect 最长 15 秒；close 通常会立即中断，但 DNS/系统调用不一定响应。
-            # 退出阶段最多等待 20 秒，优先保证 QObject 销毁前线程真正结束。
-            thread.wait(20000)
-        self._openwrt_workers.clear()
-        probe_thread = self._probe_thread
-        if probe_thread is not None and probe_thread.is_alive():
-            # 平台探测会观察取消事件并终止 netsh；短暂等待避免 QObject 父链先于线程销毁。
-            probe_thread.join(timeout=2)
-        self._probe_thread = None
+        if self._openwrt_workers or self._shutdown_started:
+            # 所有模式均先等待 worker 的 finally；不能提前关闭其共享连接。
+            return
+        self._shutdown_started = True
+        from .shutdown_cleanup import finish_backends
+        self._shutdown_maintenance.start(lambda cancel: finish_backends(self, cancel))
+
+    def _shutdown_activity_changed(self):
+        """后台停止完成后才发布退出就绪，不在 GUI 线程等待。"""
+        if self._shutdown_maintenance.active:
+            self.activityChanged.emit()
+            return
         self._openwrt_password = ""
         self.state = CaptureSessionState.IDLE
         self.activityChanged.emit()

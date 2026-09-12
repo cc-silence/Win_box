@@ -12,6 +12,7 @@ from modules.capture_services.backends.openwrt_backend import HandshakeBatchResu
 from modules.capture_services.models import CaptureSessionState
 from modules.capture_services.openwrt.models import AccessPointCaptureState, CaptureProgress, CaptureTaskType
 from modules.capture_services.privacy_mask import mask_text
+from modules.capture_services.parallel_handshake import ParallelProgress, capture_parallel
 from modules.capture_services.verified_results import VerifiedResultCheck, check_verified_results
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
 from modules.platform_services.windows_wifi_capture import get_connected_wifi_band
@@ -38,7 +39,7 @@ class AutoHandshakeResult:
 
 
 class AutoHandshakeService(QObject):
-    """主线程冻结/启动/回放，后台顺序调用既有扫描与一轮串行捕获。"""
+    """主线程冻结/启动/回放，后台扫描后执行单轮串行或多空闲射频捕获。"""
 
     def __init__(self, owner):
         super().__init__(owner)
@@ -144,10 +145,14 @@ class AutoHandshakeService(QObject):
         progress(plan)
         if plan.status != "ready" or event.is_set():
             return AutoHandshakeResult(plan)
-        batch = self.owner.openwrt_backend.capture_handshakes_passive(
-            uuid4().hex, request.backend_settings(), plan.targets, event, progress, message,
-            target_callback=progress, stop_on_idle_unavailable=True,
-        )
+        if request.parallel_radios:
+            batch = capture_parallel(self.owner.openwrt_backend, request.backend_settings(),
+                                     plan.targets, event, progress, message)
+        else:
+            batch = self.owner.openwrt_backend.capture_handshakes_passive(
+                uuid4().hex, request.backend_settings(), plan.targets, event, progress, message,
+                target_callback=progress, stop_on_idle_unavailable=True,
+            )
         return AutoHandshakeResult(plan, batch)
 
     def _active(self):
@@ -193,8 +198,9 @@ class AutoHandshakeService(QObject):
         if isinstance(update, AutoScanPlan):
             self._plan = update
             fresh = {
-                p.bssid: owner.verified_results.decorate(replace(p, capture_state=AccessPointCaptureState.CAPTURED))
-                if p.bssid in self._request.completed else p
+                p.bssid: owner.verified_results.decorate(
+                    replace(p, capture_state=AccessPointCaptureState.CAPTURED)
+                    if p.bssid in self._request.completed else p)
                 for p in update.access_points
             }
             scope = {p.bssid for p in self._request.authorized}
@@ -212,6 +218,20 @@ class AutoHandshakeService(QObject):
             owner.openwrtSnapshotChanged.emit(owner.openwrt_snapshot)
             return
         if self._event.is_set():
+            return
+        if isinstance(update, ParallelProgress):
+            owner.task_controller.set_state(CaptureSessionState.CAPTURING)
+            if self._event.is_set():
+                return
+            stages = {"等待": "等待", "准备": "准备", "结束": "结束", **_STAGES}
+            detail = "；".join(f"{phy}：{stages.get(stage, stage)}" for phy, stage in update.lanes)
+            owner.openwrt_backend.snapshot = replace(
+                owner.openwrt_snapshot, auto_stage="capturing",
+                progress=CaptureProgress(
+                    f"并行 {update.active}/{update.workers} 路 · 已处理 {update.completed}/{update.total}",
+                    update.completed, update.total, detail, False),
+            )
+            owner.openwrtSnapshotChanged.emit(owner.openwrt_snapshot)
             return
         if owner.openwrt_snapshot.task_state == "starting":
             owner.task_controller.set_state(CaptureSessionState.CAPTURING)

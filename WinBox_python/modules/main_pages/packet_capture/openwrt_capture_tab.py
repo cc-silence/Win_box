@@ -3,7 +3,6 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -13,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from modules.capture_services.backends import CaptureBackendError
+from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 from modules.common_widgets.bounce_scroll_area import BounceScrollArea
 from modules.common_widgets.common_dialogs import MessageDialog
 from modules.main_pages.page_action_buttons import create_page_text_button

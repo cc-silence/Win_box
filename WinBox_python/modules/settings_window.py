@@ -573,7 +573,10 @@ class SettingsWindow(FramelessDialog):
         font_size = UiScaleManager.clamp_font_size(self.config.get("ui", "font_size", fallback="10"))
         self.ui_font_size_slider.setValue(font_size)
         self.ui_font_size_value_label.setValue(font_size)
+        hotkey_enabled = self.config_manager.bool_value(self.config.get("launcher", "hotkey_enabled", fallback="true"))
+        self.launcher_hotkey_enabled.setChecked(hotkey_enabled)
         self.launcher_hotkey_edit.setKeySequence(QKeySequence(self.config.get("launcher", "hotkey", fallback="Alt+Shift+F")))
+        self.launcher_hotkey_edit.setEnabled(hotkey_enabled)
         self.launcher_resident_enabled.setChecked(self.config_manager.bool_value(self.config.get("launcher", "resident_enabled", fallback="true")))
         self.run_at_login_enabled.setChecked(self.config_manager.bool_value(self.config.get("runtime", "run_at_login", fallback="false")))
         self.auto_optimize_memory_enabled.setChecked(
@@ -1200,11 +1203,14 @@ class SettingsWindow(FramelessDialog):
         self.config["ui"]["scale"] = str(UiScaleManager.clamp_global_scale(self.ui_scale_slider.value()))
         self.config["ui"]["font"] = self._appearance_ctrl.current_font_family()
         self.config["ui"]["font_size"] = str(self._appearance_ctrl.current_font_size())
+        hotkey_enabled = self.launcher_hotkey_enabled.isChecked()
         hotkey_sequence = self.launcher_hotkey_edit.keySequence()
-        if hotkey_sequence.count() != 1 or hotkey_sequence[0] == 0:
+        if hotkey_enabled and (hotkey_sequence.count() != 1 or hotkey_sequence[0] == 0):
             MessageDialog("无法保存快捷键", "快捷命令弹窗快捷键必须是一组非空组合键，例如 Alt+Shift+F。", self).exec()
             return
-        self.config["launcher"]["hotkey"] = hotkey_sequence.toString(QKeySequence.PortableText)
+        if hotkey_enabled:
+            self.config["launcher"]["hotkey"] = hotkey_sequence.toString(QKeySequence.PortableText)
+        self.config["launcher"]["hotkey_enabled"] = str(hotkey_enabled).lower()
         self.config["launcher"]["resident_enabled"] = str(self.launcher_resident_enabled.isChecked()).lower()
         self.config["runtime"]["run_at_login"] = str(self.run_at_login_enabled.isChecked()).lower()
         self.config["runtime"]["auto_optimize_memory"] = str(self.auto_optimize_memory_enabled.isChecked()).lower()
@@ -1278,6 +1284,8 @@ class SettingsWindow(FramelessDialog):
         hotkey_changed = (
             self.config["launcher"]["hotkey"]
             != self._edit_snapshot["config"].get("launcher", "hotkey", fallback="")
+            or self.config["launcher"].get("hotkey_enabled", "true")
+            != self._edit_snapshot["config"].get("launcher", "hotkey_enabled", fallback="true")
         )
         if global_changed:
             self.config_manager.save(self.config)

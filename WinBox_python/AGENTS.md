@@ -33,7 +33,11 @@
 - 标题栏等普通图标按钮可用 `setIcon()`：亮色图标走 `get_theme_icon()`；QSS 图标亮色走 `generate_dark_icon_file()`。
 - 新增控件、页面或弹窗前，依次搜索 `common_widgets/`、`folder_dialogs.py`、`settings_widgets.py`、`dialog_form_helpers.py` 和相似页面；两处以上复用的结构抽为公共组件。
 - 弹窗继承 `FramelessDialog`，禁止使用不跟随主题的 `QInputDialog` 和 `QMessageBox`。
+- 字典文件/文件夹选择使用 Windows 原生 `QFileDialog` 静态入口，不设置 `DontUseNativeDialog`，不套公共弹窗主题；此类系统选择器不受上一条无边框弹窗要求限制。运行中只读列表应保留视图及滚动条启用，修改入口使用显式编辑许可。
 - 新增公共组件时同步更新 `common_widgets/README.md`。
+- 公共复选框回归必须核对弹出视图实际绘制的尺寸及勾选图像；模型值或 QSS 字符串正确不能替代绘制验收。
+- 下拉框优先复用 `common_widgets/combo_box.py` 的 `CommonComboBox`；多选只扩展选择语义。弹出列表尺寸/间距统一维护 `themes/combo_popup.qss`，配色使用对应明暗片段，通过 `dialog_theme.combo_popup_stylesheet()` 加载，禁止再写页面专属下拉勾选样式；普通单选与多选应分别验证点击、键盘和状态回显。
+- 可拖动高度的列表/表格复用 `common_widgets/resizable_list_panel.py`，先查 README 的 API 与样式键；页面独立保存显式高度偏好，禁止复制手柄类或保存隐藏页瞬时几何。复选框（含多选下拉的 item-view indicator）统一复用 `themes/checkbox_light.qss` / `checkbox_dark.qss`；弹出视图使用支持该样式的代理并随主题刷新，不另造图标或页面专用勾选样式。
 - 用户不易理解或存在风险的设置项提供直白 tooltip，说明作用、影响、默认建议和风险。
 - 未经用户明确要求，不改变现有视觉布局或风格。
 

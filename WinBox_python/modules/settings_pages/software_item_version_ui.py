@@ -7,7 +7,8 @@
 调用限制：dialog 必须已初始化 config_manager 等基础对象；版本配置收集仍由原 collector 负责。
 """
 
-from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit
+from PySide6.QtWidgets import QCheckBox, QLineEdit
+from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 
 from ..common_widgets.path_list_editor import PathListEditor
 from .dialog_form_helpers import create_dialog_path_input, form_row, path_row

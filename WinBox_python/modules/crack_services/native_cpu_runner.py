@@ -8,10 +8,12 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
+from threading import Condition, Event
 
 from .hash_records import read_hash_records
 from .progress_metrics import format_duration
+from .dictionary_completion import DictionaryCompletion
+from .dictionary_availability import DictionarySourceUnavailable, source_call
 
 
 def worker_count(selected=0):
@@ -84,7 +86,7 @@ def dictionary_candidate(raw, first=False):
 class NativeCpuRunner:
     """在队列后台线程执行字典，线程池只计算固定成本候选；批次完成后原子提交恢复偏移。"""
 
-    SUPPORTS_PAUSE = False
+    SUPPORTS_PAUSE = True
     MAX_SECONDS = 7 * 24 * 3600
 
     def __init__(self, plan, progress_callback=None, message_callback=None):
@@ -92,23 +94,47 @@ class NativeCpuRunner:
         self._progress = progress_callback or (lambda _payload: None)
         self._message = message_callback or (lambda _text, _level: None)
         self._stop_event = Event()
+        self._condition = Condition()
+        self._pause_requested = False
+        self._paused_seconds = 0.0
+        self._worked = False
 
     def request_stop(self):
         """请求在固定成本的当前候选结束后停止；未提交批次下次重跑，不跳过候选。"""
         self._stop_event.set()
+        with self._condition:
+            self._condition.notify_all()
 
     def request_pause(self, paused):
-        raise RuntimeError("CPU 后端请使用停止与重新开始，已提交字典检查点会自动恢复。")
+        """请求在已提交批次边界暂停；唤醒由继续或取消直接触发。"""
+        with self._condition:
+            self._pause_requested = bool(paused)
+            self._condition.notify_all()
+        return True
+
+    def _checkpoint(self):
+        """只有队列线程等待，计算线程完成当前批次后才确认暂停。"""
+        with self._condition:
+            if self._pause_requested and not self._stop_event.is_set():
+                started = time.monotonic()
+                self._progress({"paused": True, "active_at": started})
+                self._condition.wait_for(lambda: not self._pause_requested or self._stop_event.is_set())
+                now = time.monotonic()
+                self._paused_seconds += now - started
+                if not self._stop_event.is_set():
+                    self._progress({"paused": False, "active_at": now})
+        self._check()
 
     def _check(self):
         if self._stop_event.is_set():
             raise InterruptedError()
-        if time.monotonic() - self._started >= self.MAX_SECONDS:
+        if time.monotonic() - self._started - self._paused_seconds >= self.MAX_SECONDS:
             raise TimeoutError("CPU 任务达到七天时限；已提交检查点保留，可重新开始续跑。")
 
     def run(self):
         """返回与 GPU 相同的终局字段，失败和取消绝不标记 exhausted。"""
         self._started = time.monotonic()
+        original_progress = self._progress
         try:
             self._check()
             if self.plan.mode != "22000" or self.plan.mask:
@@ -116,26 +142,60 @@ class NativeCpuRunner:
             if not self.plan.dictionaries:
                 raise ValueError("CPU 没有可用字典，请启用文本字典。")
             records = load_cpu_records(Path(self.plan.hash_file))
+            from .remaining_time import RemainingTime
+            ledger = RemainingTime(self.plan, self._progress, self._stop_event)
+            ledger.prepare()
+            self._progress = ledger.progress
             workers = worker_count(self.plan.cpu_threads)
+            from modules.platform_services.windows_compute_host import cpu_model_name
+            self._cpu_name = cpu_model_name() or "CPU（型号不可用）"
             self._message(f"本机 CPU / OpenSSL：{workers} 个并行工作线程，无需 OpenCL。适合小字典，速度不能与 GPU 相比；不支持掩码、nonce 修正及密钥版本 3。", "info")
             # OpenSSL 的 PBKDF2 释放 GIL；有界线程池可并行且不需要冻结程序派生子进程。
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="WinBoxCPU") as pool:
-                for _, name, index, job in self.plan.iter_jobs(self._stop_event, self._progress):
+                for _, name, index, job, provenance in self.plan.iter_jobs(self._stop_event, self._progress):
+                    ledger.begin(index, provenance)
+                    self._check()
+                    completion = DictionaryCompletion(self.plan, provenance)
+                    if completion.exists():
+                        self._message(f"已跳过当前目标已跑完的{job}", "info")
+                        ledger.completed()
+                        continue
                     self._job_text = job
-                    result = self._dictionary(Path(name), records, pool, workers, index)
+                    try:
+                        result = self._dictionary(Path(name), records, pool, workers, index)
+                    except DictionarySourceUnavailable as exc:
+                        self.plan.skip_source(exc)
+                        continue
                     if result is not None:
+                        if result.get("cracked"):
+                            result["found_dictionary"] = self.plan.dictionary_name("dict", name, index)
                         return result
+                    self._check()
+                    completion.commit()
+                    ledger.completed()
             self._check()
-            return {"cracked": False, "exhausted": True, "error": ""}
+            if not self.plan.skipped_sources:
+                ledger.finished()
+            return {"cracked": False, "exhausted": not self.plan.skipped_sources,
+                    "incomplete": bool(self.plan.skipped_sources), "error": ""}
         except InterruptedError:
-            return {"cracked": False, "cancelled": True, "exhausted": False, "error": ""}
+            return {"cracked": False, "cancelled": True, "exhausted": False, "worked": self._worked, "error": ""}
         except Exception as exc:
+            if self._stop_event.is_set():
+                return {"cracked": False, "cancelled": True, "exhausted": False, "worked": self._worked, "error": ""}
             return {"cracked": False, "exhausted": False, "error": f"CPU 后端失败：{exc}"}
+        finally:
+            self._progress = original_progress
 
     def _dictionary(self, path, records, pool, workers, index):
         """按有界批次读字典；身份绑定输入内容、字典路径/大小/时间，恢复不依赖核心数。"""
+        original = Path(self.plan.dictionaries[index - 1])
+        def source_call(name, operation, *args):
+            # 提取后的缓存属于工作空间，其读取失败仍须停止队列。
+            from .dictionary_availability import source_call as read_source
+            return read_source(name, operation, *args) if path == original else operation(*args)
         self._check()
-        stamp = path.stat()
+        stamp = source_call(path, path.stat)
         identity = ("native-cpu-1", records, str(path.resolve()), stamp.st_size, stamp.st_mtime_ns)
         key = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
         checkpoint = self.plan.session_dir / f"cpu-{key}.json"
@@ -152,15 +212,16 @@ class NativeCpuRunner:
         title = f"CPU 字典：{path.name}"
         job = self._job_text
         self._message(f"当前{job}，从字节 {offset} 开始。", "info")
-        started = time.monotonic()
+        started = time.monotonic() - self._paused_seconds
         base_checked = checked
         base_offset = offset
         last_sample = (started, checked)
         last_emit = 0.0
+        guess = ""
 
         def report():
             nonlocal last_sample
-            now = time.monotonic()
+            now = time.monotonic() - self._paused_seconds
             elapsed = max(now - started, 0.001)
             speed = (checked - base_checked) / elapsed
             sample_time, sample_checked = last_sample
@@ -170,30 +231,36 @@ class NativeCpuRunner:
             self._progress({"title": title, "current": offset, "total": stamp.st_size,
                 "phase_id": key + ":compute", "counter_unit": "bytes", "speed_unit": "candidates/s",
                 "speed": f"{current_speed:.1f} candidates/s" if checked > sample_checked else "", "average_speed": speed,
+                "guess": guess, "worked": self._worked,
                 "eta": format_duration((stamp.st_size - offset) / byte_speed) if byte_speed > 0 else "",
+                "eta_rate": byte_speed,
+                "checked": checked,
+                "candidate_total": checked if offset == stamp.st_size else None,
                 "job_text": job, "job_index": index, "job_total": len(self.plan.dictionaries),
-                "hw": "CPU / OpenSSL", "workers": str(workers), "indeterminate": False,
+                "hw": self._cpu_name, "workers": str(workers), "indeterminate": False,
                 "detail": f"按字节进度；已验证 {checked} 行，跳过长度不符 {skipped} 行。剩余时间按本次字节吞吐估算，候选长度和有效行比例变化会影响估计。密码长度按 8-63 字节计算，原始 PMK 不作为口令。"})
 
         def verify(password):
             self._check()
-            return verify_candidate(password, records)
+            matched = verify_candidate(password, records)
+            self._worked = True
+            return matched
 
         report()
-        with path.open("rb") as stream:
+        with source_call(path, path.open, "rb") as stream:
             if offset and offset != stamp.st_size:
-                stream.seek(offset - 1)
-                if stream.read(1) != b"\n":
+                source_call(path, stream.seek, offset - 1)
+                if source_call(path, stream.read, 1) != b"\n":
                     raise ValueError("CPU 检查点不在字典行边界，请移开损坏的会话文件。")
-            stream.seek(offset)
+            source_call(path, stream.seek, offset)
             while True:
-                self._check()
+                self._checkpoint()
                 candidates = []
                 invalid = 0
                 for _ in range(workers * 4):
                     self._check()
-                    position = stream.tell()
-                    raw = stream.readline(1024 * 1024 + 1)
+                    position = source_call(path, stream.tell)
+                    raw = source_call(path, stream.readline, 1024 * 1024 + 1)
                     if not raw:
                         break
                     if len(raw) > 1024 * 1024:
@@ -203,11 +270,13 @@ class NativeCpuRunner:
                         invalid += 1
                     else:
                         candidates.append(candidate)
-                end = stream.tell()
+                end = source_call(path, stream.tell)
                 if end == offset:
                     break
                 matches = list(pool.map(verify, candidates))
-                if (path.stat().st_size, path.stat().st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns):
+                if candidates:
+                    guess = candidates[-1].decode("utf-8", errors="replace")
+                if (source_call(path, path.stat).st_size, source_call(path, path.stat).st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns):
                     raise ValueError("CPU 字典运行期间发生变化，请重新开始。")
                 for candidate, matched in zip(candidates, matches):
                     if matched:
@@ -245,6 +314,9 @@ class NativeCpuRunner:
                     report()
                     last_emit = now
         report()
+        self._check()
+        if (source_call(path, path.stat).st_size, source_call(path, path.stat).st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns):
+            raise ValueError("CPU 字典运行期间发生变化，请重新开始。")
         return None
 
 

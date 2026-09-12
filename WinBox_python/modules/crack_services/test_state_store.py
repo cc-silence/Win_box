@@ -1,0 +1,134 @@
+"""状态存储回归；只使用临时文件，不访问用户配置或修改其权限。"""
+
+import ctypes
+import os
+import stat
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+from modules.config_services.capture_settings_manager import CaptureSettingsManager
+from .state_store import CrackStateStore
+
+
+class StateStoreTests(unittest.TestCase):
+    """验证原子提交、真实 Windows 句柄冲突及跨实例读写互斥。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.manager = CaptureSettingsManager(Path(self.temp.name) / "settings.json")
+        self.store = CrackStateStore(self.manager)
+        self.record = {"hash_file": str(Path(self.temp.name) / "input.22000"), "target_id": "fixture", "group_id": ""}
+        self.store.save([dict(self.record, status="pending")])
+
+    def test_replace_failure_preserves_state_and_cleans_temp(self):
+        previous = self.store.path.read_bytes()
+        error = ctypes.WinError(5) if os.name == "nt" else PermissionError("access denied")
+        with patch.object(Path, "replace", side_effect=error) as replace:
+            with self.assertRaises(PermissionError) as caught:
+                self.store.save([dict(self.record, status="failed")])
+        self.assertIs(caught.exception.__cause__, error)
+        self.assertIn("无法仅凭此错误确定权限原因", str(caught.exception))
+        self.assertNotIn("具有只读属性", str(caught.exception))
+        self.assertEqual(replace.call_count, 1)
+        self.assertEqual(self.store.path.read_bytes(), previous)
+        self.assertEqual(list(self.store.path.parent.glob("*.tmp")), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing semantics")
+    def test_external_reader_blocks_replace_until_handle_closed(self):
+        # Python 普通 open 不共享删除；即使文件可写也会阻止 Windows 替换。
+        with self.store.path.open("rb") as reader:
+            previous = reader.read()
+            with self.assertRaises(PermissionError) as caught:
+                self.store.save([dict(self.record, status="failed")])
+            self.assertIn(caught.exception.__cause__.winerror, (5, 32))
+        self.assertEqual(self.store.path.read_bytes(), previous)
+        self.store.save([dict(self.record, status="failed")])
+        self.assertEqual(self.store.load(), [dict(self.record, status="failed")])
+
+    def test_fsync_failure_preserves_previous_file(self):
+        previous = self.store.path.read_bytes()
+        with patch("modules.crack_services.state_store.os.fsync", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.store.save([])
+        self.assertEqual(self.store.path.read_bytes(), previous)
+        self.assertEqual(list(self.store.path.parent.glob("*.tmp")), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows readonly attribute")
+    def test_readonly_is_reported_without_changing_attribute(self):
+        path = self.store.path
+        previous = path.read_bytes()
+        path.chmod(stat.S_IREAD)
+        try:
+            with self.assertRaisesRegex(PermissionError, "具有只读属性"):
+                self.store.save([])
+            self.assertTrue(path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+            self.assertEqual(path.read_bytes(), previous)
+            self.assertEqual(list(path.parent.glob("*.tmp")), [])
+        finally:
+            path.chmod(stat.S_IWRITE)
+        self.store.save([])
+        self.assertEqual(self.store.load(), [])
+
+    def test_reader_handle_closes_before_other_instance_replaces(self):
+        entered, release, saving, replacing = Event(), Event(), Event(), Event()
+        original_replace = Path.replace
+
+        def read(path, *args, **kwargs):
+            with path.open("r", encoding="utf-8") as stream:
+                entered.set()
+                if not release.wait(3):
+                    raise TimeoutError("test reader deadline")
+                return stream.read()
+
+        def replace(path, target):
+            replacing.set()
+            return original_replace(path, target)
+
+        def save():
+            saving.set()
+            CrackStateStore(self.manager).save([])
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with patch.object(Path, "read_text", read), patch.object(Path, "replace", replace):
+                reader = pool.submit(self.store.load)
+                try:
+                    self.assertTrue(entered.wait(2))
+                    writer = pool.submit(save)
+                    self.assertTrue(saving.wait(2))
+                    self.assertFalse(replacing.wait(0.1))
+                finally:
+                    release.set()
+                self.assertEqual(reader.result(timeout=3), [dict(self.record, status="pending")])
+                writer.result(timeout=3)
+        self.assertTrue(replacing.is_set())
+        self.assertEqual(self.store.load(), [])
+
+    def test_concurrent_saves_and_reads_across_store_instances(self):
+        def work(index):
+            store = CrackStateStore(self.manager)
+            for serial in range(20):
+                store.save([dict(self.record, writer=index, serial=serial)])
+                record = store.load()[0]
+                self.assertIn(record["writer"], range(4))
+                self.assertIn(record["serial"], range(20))
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(work, index) for index in range(4)]
+            for future in futures:
+                future.result(timeout=15)
+        self.assertEqual(list(self.store.path.parent.glob("*.tmp")), [])
+
+    def test_invalid_state_is_not_overwritten_by_load(self):
+        self.store.path.write_text('{"version": 2, "targets": []}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.store.load()
+        self.assertIn('"version": 2', self.store.path.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

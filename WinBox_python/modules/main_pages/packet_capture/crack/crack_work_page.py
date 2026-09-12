@@ -1,16 +1,16 @@
 """跑包工作页：状态格、目标列表、进度、猜测行、信息窗与右侧工具栏。"""
 
-import time
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QSplitter, QStylePainter, QVBoxLayout, QWidget
 
 from modules.main_pages.packet_capture.openwrt.task_progress import CaptureTaskProgress
 from .crack_target_table import CrackTargetTable
 from .crack_tool_panel import CrackToolPanel
 from modules.capture_services.privacy_mask import mask_text
-from modules.crack_services.progress_metrics import format_speed
+from modules.crack_services.progress_metrics import password_speed, parse_speed
 
 
 def _format_hs(value):
@@ -40,6 +40,16 @@ def _format_duration(seconds):
     return f"{secs}秒"
 
 
+class _ElidedLabel(QLabel):
+    """仅在绘制时省略超长状态值，原文及隐私掩码仍由页面维护。"""
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.contentsRect().width())
+        painter.drawItemText(self.contentsRect(), self.alignment(), self.palette(),
+                             self.isEnabled(), text, QPalette.WindowText)
+
+
 class CrackWorkPage(QWidget):
     """跑包工作区：目标表、下方状态格与进度，底部信息窗口。
 
@@ -61,6 +71,8 @@ class CrackWorkPage(QWidget):
         self.setObjectName("crackWorkPage")
         self._rendered_targets = None
         self._rendered_busy = None
+        self._rendered_groups = None
+        self._rendered_root_order = None
         self._secrets = {}
         self._display_hash = ""
         self._active_hash = ""
@@ -79,44 +91,51 @@ class CrackWorkPage(QWidget):
         upper_layout.setContentsMargins(0, 0, 0, 0)
         upper_layout.setSpacing(4)
         self.status_grid, self._status_values = self._build_status_grid(upper_panel)
-        self.targets = CrackTargetTable(upper_panel)
+        self.targets = CrackTargetTable(upper_panel, commit_checks=lambda changes:
+            service._commit_structure(targets=tuple(
+                replace(target, selected=changes.get(target.target_id, target.selected))
+                for target in service.snapshot.targets)))
         self.progress = CaptureTaskProgress(upper_panel)
-        self.progress.title_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.progress.layout().setStretch(0, 1)
-        self.progress.layout().setStretch(1, 2)
+        self.progress.layout().removeWidget(self.progress.title_label)
         self.percent_label = QLabel("—", self.progress)
         self.percent_label.setObjectName("captureDescription")
         self.percent_label.setFixedWidth(self.percent_label.fontMetrics().horizontalAdvance("100.00%") + 12)
         self.progress.layout().addWidget(self.percent_label)
-        self.guess_label = QLabel("", upper_panel)
+        self.guess_label = _ElidedLabel("", self.status_grid)
         self.guess_label.setObjectName("captureDescription")
         self.guess_label.setTextFormat(Qt.PlainText)
         self.guess_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.progress.setMaximumWidth(360)
+        self.status_grid.layout().addWidget(self.progress, 2, 0, 1, 6)
+        self.status_grid.layout().addWidget(self._field_label("正在尝试", self.status_grid), 2, 6)
+        self.status_grid.layout().addWidget(self.guess_label, 2, 7)
         self.device_grid = QWidget(upper_panel)
         device_layout = QGridLayout(self.device_grid)
         device_layout.setContentsMargins(0, 0, 0, 0)
-        device_layout.setHorizontalSpacing(12)
+        device_layout.setHorizontalSpacing(6)
+        device_layout.setColumnStretch(12, 1)
         self._device_values = {}
+        self._device_fields = {}
         for index, (key, title) in enumerate((("hw", "设备"), ("temperature", "温度"),
-                ("utilization", "利用率"), ("fan", "风扇"), ("core_clock", "核心频率"),
-                ("memory_clock", "显存频率"), ("workers", "工作线程"))):
-            row, column = divmod(index, 3)
-            device_layout.addWidget(self._field_label(title, self.device_grid), row, column * 2)
-            label = QLabel("—", self.device_grid)
+                ("utilization", "利用率"), ("core_clock", "核心频率"),
+                ("memory_capacity", "显存"), ("workers", "线程"))):
+            field = self._field_label(title, self.device_grid)
+            field.setToolTip({"core_clock": "核心频率", "memory_clock": "显存频率",
+                              "workers": "工作线程数"}.get(key, title))
+            device_layout.addWidget(field, 0, index * 2)
+            label = _ElidedLabel("—", self.device_grid)
             label.setObjectName("captureDescription")
             label.setTextFormat(Qt.PlainText)
             label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            device_layout.addWidget(label, row, column * 2 + 1)
+            device_layout.addWidget(label, 0, index * 2 + 1)
+            stretch = 5 if key == "hw" else 0
+            device_layout.setColumnStretch(index * 2 + 1, stretch)
             self._device_values[key] = label
+            self._device_fields[key] = field
         self.hw_label = self._device_values["hw"]
-        for column in range(3):
-            device_layout.setColumnMinimumWidth(column * 2, 64)
-            device_layout.setColumnStretch(column * 2 + 1, 1)
         # 中间不再留弹性空白：表格吃掉全部剩余高度，进度钉在表格区最下方。
         upper_layout.addWidget(self.targets, 1)
         upper_layout.addWidget(self.status_grid)
-        upper_layout.addWidget(self.progress)
-        upper_layout.addWidget(self.guess_label)
         upper_layout.addWidget(self.device_grid)
         left_splitter.addWidget(upper_panel)
         if info_panel is not None:
@@ -135,13 +154,15 @@ class CrackWorkPage(QWidget):
         self.targets.clearFinishedRequested.connect(self.clearFinished)
         self.targets.exportRequested.connect(self.exportTargets)
         self.targets.checkedChanged.connect(service.set_target_selected)
-        self.targets.currentCellChanged.connect(self._select_target)
+        self.targets.currentItemChanged.connect(self._select_target)
+        self.targets.groupChecked.connect(service.set_group_selected)
+        self.targets.passwordStatusSelected.connect(service.select_password_status)
+        self.targets.groupExpanded.connect(service.set_group_expanded)
+        self.targets.groupsMoved.connect(service.move_groups)
+        self.targets.targetsMoved.connect(service.move_targets)
+        self.targets.sortRequested.connect(service.sort_targets)
         self.targets.privacyDisplayChanged.connect(self._refresh_privacy)
         service.snapshotChanged.connect(self.apply_snapshot)
-        self._tick_timer = QTimer(self)
-        self._tick_timer.setInterval(1000)
-        self._tick_timer.timeout.connect(self._tick_elapsed)
-        self._tick_timer.start()
         self.apply_snapshot(service.snapshot)
 
     @staticmethod
@@ -157,37 +178,29 @@ class CrackWorkPage(QWidget):
         box.setObjectName("crackStatusBox")
         grid = QGridLayout(box)
         grid.setContentsMargins(0, 2, 0, 2)
-        grid.setHorizontalSpacing(12)
+        grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(2)
         values = {}
         cells = [
-            ("全部字典", "total"), ("剩余字典", "remain"), ("已用时间", "elapsed"),
-            ("剩余时间", "eta"), ("当前速度", "speed"), ("平均速度", "avg"),
+            ("当前信号", "target"), ("全部字典", "total"), ("剩余字典", "remain"), ("已用时间", "elapsed"),
+            ("字典", "dictionary"), ("剩余时间", "eta"), ("当前速度", "speed"), ("平均速度", "avg"),
         ]
         for index, (name, key) in enumerate(cells):
-            row, column = divmod(index, 3)
-            grid.addWidget(self._field_label(name, box), row, column * 2)
-            value = QLabel("—", box)
+            row, column = divmod(index, 4)
+            field = self._field_label(name, box)
+            field.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            if key == "eta":
+                field.setToolTip("预计剩余计算时间：当前信号的全部剩余字典及掩码；准备时间未计入。")
+            grid.addWidget(field, row, column * 2)
+            value = _ElidedLabel("—", box)
             value.setObjectName("captureDescription")
+            value.setTextFormat(Qt.PlainText)
             value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            value.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             grid.addWidget(value, row, column * 2 + 1)
             values[key] = value
-        grid.addWidget(self._field_label("最后密码", box), 2, 0)
-        last = QLabel("—", box)
-        last.setObjectName("captureDescription")
-        last.setTextFormat(Qt.PlainText)
-        last.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        grid.addWidget(last, 2, 1, 1, 5)
-        values["last"] = last
-        grid.addWidget(self._field_label("当前信号", box), 3, 0)
-        target = QLabel("—", box)
-        target.setObjectName("captureDescription")
-        target.setTextFormat(Qt.PlainText)
-        target.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        grid.addWidget(target, 3, 1, 1, 5)
-        values["target"] = target
-        for column in range(3):
-            grid.setColumnMinimumWidth(column * 2, 64)
+        for column in range(4):
+            grid.setColumnMinimumWidth(column * 2, box.fontMetrics().horizontalAdvance("当前信号"))
             grid.setColumnStretch(column * 2 + 1, 1)
         return box, values
 
@@ -220,15 +233,21 @@ class CrackWorkPage(QWidget):
         from modules.crack_services.models import CrackProgress
         table_targets = tuple(replace(target, progress=CrackProgress(), elapsed_seconds=0) for target in snapshot.targets)
         if table_targets != self._rendered_targets:
+            previous = {t.hash_file: (t.status, t.result_file) for t in (self._rendered_targets or ())}
             self._secrets = {
-                target.hash_file: self.service.password_for_display(target)
+                target.hash_file: (self._secrets.get(target.hash_file, "")
+                                  if previous.get(target.hash_file) == (target.status, target.result_file)
+                                  else self.service.password_for_display(target))
                 for target in snapshot.targets
             }
         busy = self.service.is_busy
-        if table_targets != self._rendered_targets or busy != self._rendered_busy:
-            self.targets.set_targets(table_targets, self._secrets, busy)
+        if (table_targets != self._rendered_targets or busy != self._rendered_busy or snapshot.groups != self._rendered_groups
+                or snapshot.root_order != self._rendered_root_order):
+            self.targets.set_targets(table_targets, self._secrets, busy, snapshot.groups, snapshot.root_order)
             self._rendered_targets = table_targets
             self._rendered_busy = busy
+            self._rendered_groups = snapshot.groups
+            self._rendered_root_order = snapshot.root_order
         active = snapshot.targets[snapshot.current_index].hash_file if 0 <= snapshot.current_index < len(snapshot.targets) else ""
         if active and (busy or active != self._active_hash):
             self._active_hash = active
@@ -247,15 +266,31 @@ class CrackWorkPage(QWidget):
         if bar_progress.total > 2147483647:
             bar_progress = replace(bar_progress, current=bar_progress.current * 10000 // bar_progress.total, total=10000)
         self.progress.apply_progress(bar_progress, "running" if shown.progress.title else "idle")
+        self.progress.title_label.hide()
         self.percent_label.setText(f"{min(100, max(0, shown.progress.current * 100 / shown.progress.total)):.2f}%"
                                   if shown.progress.total > 0 else "—")
-        guess = (shown.progress.guess or "").strip()
-        self.guess_label.setText(f"正在尝试：{guess or '—'}")
+        guess = shown.progress.guess or ""
+        self.guess_label.setText(guess or "—")
         for key, label in self._device_values.items():
+            label.ensurePolished()
+            if key == "hw":
+                label.setMinimumWidth(0)
+                label.setMaximumWidth(280)
+            else:
+                label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                sample = {"temperature": "100.0°C", "utilization": "100.0%",
+                          "core_clock": "9999 MHz", "memory_capacity": "999.9 GB", "workers": "1024"}[key]
+                label.setFixedWidth(label.fontMetrics().horizontalAdvance(sample) + 4)
+            cpu = shown.progress.speed_unit == "candidates/s" or bool(shown.progress.workers)
+            visible = key in {"hw", "workers"} if cpu else key != "workers"
+            label.setVisible(visible)
+            self._device_fields[key].setVisible(visible)
+            self.device_grid.layout().setColumnStretch(list(self._device_values).index(key) * 2 + 1,
+                (5 if key == "hw" else 0) if visible else 0)
             value = getattr(shown.progress, key) or "—"
             label.setText(value)
             label.setToolTip(value)
-        self._refresh_status(shown, self._secrets)
+        self._refresh_status(shown)
         self.tools.set_state(
             snapshot.task_state,
             paused=snapshot.task_state == "paused",
@@ -264,13 +299,13 @@ class CrackWorkPage(QWidget):
             or any(item.status == "cracked" for item in snapshot.targets),
         )
 
-    def _select_target(self, row, _column, _old_row, _old_column):
+    def _select_target(self, item, _previous):
         """空闲时查看历史；任务期间进度区始终跟随当前执行目标。"""
         if self.service.is_busy:
             return
-        targets = self.service.snapshot.targets
-        if 0 <= row < len(targets):
-            self._display_hash = targets[row].hash_file
+        target = next((t for t in self.service.snapshot.targets if item and t.target_id == item.data(0, Qt.UserRole)), None)
+        if target:
+            self._display_hash = target.hash_file
             self.apply_snapshot(self.service.snapshot)
 
     def _refresh_privacy(self):
@@ -283,7 +318,7 @@ class CrackWorkPage(QWidget):
         self._rendered_targets = None
         self.apply_snapshot(self.service.snapshot)
 
-    def _refresh_status(self, snapshot, secrets):
+    def _refresh_status(self, snapshot):
         """刷新状态格；平均速度按当前任务累计，本任务内不清零。"""
 
         progress = snapshot.progress
@@ -293,12 +328,20 @@ class CrackWorkPage(QWidget):
         values["total"].setText(str(total) if total else "—")
         values["remain"].setText(str(max(0, total - index)) if total else "—")
         values["eta"].setText(progress.eta or "—")
-        values["speed"].setText(progress.speed or "—")
-        values["avg"].setText(format_speed(progress.average_speed, progress.speed_unit) if progress.average_speed > 0 else "—")
-        last_password = ""
-        if snapshot.last_cracked_file:
-            last_password = secrets.get(snapshot.last_cracked_file, "")
-        values["last"].setText(last_password if last_password else "—")
+        values["eta"].setToolTip(progress.detail)
+        speed = parse_speed(progress.speed)
+        values["speed"].setText(password_speed(speed[0]) if speed else "—")
+        values["speed"].setToolTip(values["speed"].text())
+        values["avg"].setText(password_speed(progress.average_speed) if progress.average_speed > 0 else "—")
+        values["avg"].setToolTip(values["avg"].text())
+        title = progress.title or "—"
+        # 只剥离执行器已知的字典前缀，准备阶段、掩码等上下文原样保留。
+        for prefix in ("CPU 字典：", "GPU 字典：", "字典："):
+            if title.startswith(prefix):
+                title = title[len(prefix):]
+                break
+        values["dictionary"].setText(title)
+        values["dictionary"].setToolTip(title)
         self._tick_elapsed()
 
     def _tick_elapsed(self):

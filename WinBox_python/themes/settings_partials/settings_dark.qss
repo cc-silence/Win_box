@@ -598,12 +598,6 @@ QComboBox::drop-down {
 	background-repeat: no-repeat;
 }
 
-QComboBox QAbstractItemView {
-	color: rgb(221, 221, 221);
-	background-color: rgb(33, 37, 43);
-	padding: 10px;
-	selection-background-color: rgb(50, 80, 90);
-}
 
 QCheckBox,
 QRadioButton {

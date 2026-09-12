@@ -5,10 +5,11 @@
 
 from PySide6.QtCore import Qt, QRect
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QLabel, QComboBox, QStyle, QStyleOptionComboBox, QStylePainter
+from PySide6.QtWidgets import QLabel, QStyle, QStyleOptionComboBox, QStylePainter
+from .combo_box import CommonComboBox
 
 
-class CenteredComboBox(QComboBox):
+class CenteredComboBox(CommonComboBox):
     """文本居中的下拉框。
     
     适合场景：在 QTableWidget 等网格布局中使用，需要下拉框文字居中显示。

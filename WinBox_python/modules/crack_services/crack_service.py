@@ -14,18 +14,20 @@ from modules.config_services.capture_settings_manager import CaptureSettingsMana
 
 from .hashcat_runner import HashcatPlan, HashcatRunner
 from .native_cpu_runner import NativeCpuRunner
-from .models import CrackProgress, CrackSnapshot, CrackTarget, CrackTaskState
+from .models import CrackProgress, CrackSnapshot, CrackTarget, CrackTaskState, TargetGroup
 from .background_job import CrackBackgroundJob
+from .import_policy import ImportResult, network_identity
+from .target_groups import TargetGroupsMixin, FolderIntakeJob, unique_group_name, target_root_order, ordered_targets
 
 
-class CrackService(QObject):
+class CrackService(QObject, TargetGroupsMixin):
     """长期持有跑包目标与 hashcat 会话，页面只订阅快照。
 
     信号 snapshotChanged 回放 CrackSnapshot；messageGenerated 进跑包信息窗；
     settingsMessageGenerated 进跑包设置页右侧信息窗（探测、基准与设备消息）；
     passwordFound 携带 (目标显示名, 结果文件, 取密码钥匙)（绝不带密码，密码
     由页面经 take_found_password 一次性取走显示）；taskFinishedNotice 发终局
-    弹窗文本。跑出的密码只写结果文件与内存一次传递，不进配置、日志与快照。
+    弹窗文本。最终密码独立保存在名单状态文件，不进普通配置、日志与快照。
     """
 
     snapshotChanged = Signal(object)
@@ -37,64 +39,123 @@ class CrackService(QObject):
     devicesChanged = Signal(object)
     targetsChanged = Signal()
     resultDirectoryRequested = Signal(str)
+    importPrepared = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.snapshot = CrackSnapshot()
         self._worker = None
         self._found_passwords = {}
+        self._final_passwords = {}
         self._last_options = {}
+        self._preferences = None
+        self._preferences_provider = None
+        self._task_generation = 0
+        self._eta_stats = {}
         self._shutting_down = False
         self._write_failures = 0
         self._background_job = None
         self._state_store = None
         self._state_error = ""
+        self._pending_import = None
+        self._import_groups = ()
+        self._import_membership = {}
         self._target_started_at = 0.0
+        self._compute_started_at = None
+        self._compute_seconds = 0.0
         self._average_base = None
         self._speed_updated_at = None
         self._paused_at = None
         self._paused_seconds = 0.0
+        self._recovering_progress = False
+        from modules.cache_maintenance import CacheMaintenance
+        self.cache_maintenance = CacheMaintenance(self)
+        self.startup_maintenance = None
+        self.cache_maintenance.activityChanged.connect(self.activityChanged)
+        self.cache_maintenance.warning.connect(self.messageGenerated)
+        from .wordlist_tools_service import WordlistToolsService
+        self.wordlist_tools = WordlistToolsService(self)
+        self.wordlist_tools.activityChanged.connect(self._on_auxiliary_activity)
+        from .conversion_service import ConversionService
+        self.handshake_conversion = ConversionService(self)
+        self.handshake_conversion.activityChanged.connect(self._on_auxiliary_activity)
+        from .completion_action import CompletionAction
+        self.completion_action = CompletionAction(self)
+        from .dictionary_availability import DictionaryAvailability
+        self.dictionary_availability = DictionaryAvailability(self)
+
+    def _on_auxiliary_activity(self):
+        """文件工具活动使旧终局失效，并取消尚未执行的电源工作。"""
+        self._task_generation += 1
+        self.completion_action.cancel()
+        if self._background_job is not None and self._background_job.kind == "power":
+            self._background_job.cancel.set()
+        self.activityChanged.emit()
 
     def configure_state(self, settings_manager):
         """绑定持久存储一次；页面释放后仍由服务保存，迁移旧名单。"""
+        self.wordlist_tools.configure_store(settings_manager)
+        self.handshake_conversion.configure_store(settings_manager)
         if self._state_store is not None:
             return
         from .state_store import CrackStateStore
         store = CrackStateStore(settings_manager)
         try:
-            saved = store.load()
-            self.set_saved_targets(saved)
+            saved = store.load_state()
+            self.snapshot = replace(self.snapshot, root_order=tuple(saved["root_order"]),
+                                    groups=tuple(TargetGroup(g["group_id"], g["name"], g.get("expanded", True)) for g in saved["groups"]))
+            self.set_saved_targets(saved["targets"])
             self._state_store = store
             self._persist_targets()
         except (OSError, ValueError) as exc:
             self._state_error = f"读取目标状态失败：{exc}。请检查状态文件与目录权限。"
             self.snapshot = replace(self.snapshot, last_error=self._state_error)
 
-    def _persist_targets(self):
+    def _persist_targets(self, recover=False):
         """在发布结果前保存；失败会阻止后置动作并取消当前队列。"""
+        if self._state_error and not recover:
+            return False
         if self._state_store is None:
             return not self._state_error
         try:
-            self._state_store.save(self.saved_targets_snapshot())
+            records = [dict(record, final_password=self._final_passwords.get(record["target_id"], ""))
+                       for record in self.saved_targets_snapshot()]
+            self._state_store.save(records, [asdict(g) for g in self.snapshot.groups],
+                                   target_root_order(self.snapshot.targets, self.snapshot.groups, self.snapshot.root_order))
+            if recover:
+                if self.snapshot.last_error == self._state_error:
+                    self.snapshot = replace(self.snapshot, last_error="")
+                self._state_error = ""
             return True
         except (OSError, ValueError) as exc:
-            self._state_error = f"保存目标状态失败：{exc}。结果文件已保留，请检查目录权限和剩余空间。"
+            self._state_error = f"保存目标状态失败：{exc}。上次成功状态和已写入的结果文件保留；请处理文件错误后重新开始。"
             self.snapshot = replace(self.snapshot, last_error=self._state_error)
-            self.messageGenerated.emit(self._state_error, "error")
             if self._worker is not None:
+                self.snapshot = replace(self.snapshot, task_state=CrackTaskState.STOPPING.value)
                 self._worker.runner_request_stop()
+            self.messageGenerated.emit(self._state_error, "error")
             return False
 
     @property
     def is_busy(self):
         """返回是否有跑包任务占用 hashcat。"""
 
-        return self._background_job is not None or self.snapshot.task_state in {
+        return self.maintenance_active or self._worker is not None or self._background_job is not None or self.snapshot.task_state in {
             CrackTaskState.STARTING.value,
             CrackTaskState.RUNNING.value,
             CrackTaskState.PAUSED.value,
             CrackTaskState.STOPPING.value,
         }
+
+    @property
+    def maintenance_active(self):
+        """启动及目标删除维护期间禁止重用输入路径。"""
+        return self.cache_maintenance.active or bool(self.startup_maintenance and self.startup_maintenance.active)
+
+    @property
+    def has_activity(self):
+        """聚合独立任务槽，仅供常驻生命周期与退出等待使用。"""
+        return self.is_busy or self.wordlist_tools.is_busy or self.handshake_conversion.is_busy
 
     def work_dir(self):
         """返回本机会话中间目录（归一化 22000、restore、potfile 落这里）。"""
@@ -118,37 +179,85 @@ class CrackService(QObject):
 
     # ---------------- 目标导入 ----------------
 
-    def import_files_async(self, paths, settings, ssid_map=None):
+    def update_preferences(self, settings):
+        """主线程同步最新普通偏好；运行参数仍冻结，待执行电源动作可取消。"""
+        self._preferences = dict(settings or {})
+        self.completion_action.preferences_changed(self._preferences.get("after_action", "none"))
+        job = self._background_job
+        if job is not None and job.kind == "power" and job.arguments != (self._preferences.get("after_action", "none"),):
+            job.cancel.set()
+
+    def set_preferences_provider(self, provider=None):
+        """绑定主线程内存配置读取器；页面释放前清除，最后偏好由服务保留。"""
+        self._preferences_provider = provider
+
+    def _current_preferences(self):
+        """仅在服务主线程读取实时配置，不从后台访问页面或重读磁盘。"""
+        if self._preferences_provider is not None:
+            self.update_preferences(self._preferences_provider())
+        return dict(self._last_options if self._preferences is None else self._preferences)
+
+    def prepare_import_async(self, paths, settings, group_id=""):
+        """文件按钮与拖放共用后台准备；确认期间继续持有导入任务槽。"""
+        if self.is_busy or self._shutting_down or self._state_error:
+            return False
+        if group_id and group_id not in {g.group_id for g in self.snapshot.groups}:
+            return False
+        self._pending_import = dict(settings or {})
+        return self._start_background("intake", (tuple(paths), group_id))
+
+    def finish_import_preparation(self, prepared, ssid_map=None, accepted=True):
+        """确认返回后复核准备结果身份；取消不创建分组。"""
+        if prepared is not self._pending_import:
+            return False
+        self._pending_import = None
+        cancelled = not accepted or self._shutting_down or self.snapshot.task_state == "stopping"
+        self.snapshot = replace(self.snapshot, task_state="idle", progress=CrackProgress())
+        if cancelled:
+            self.snapshotChanged.emit(self.snapshot)
+            self.activityChanged.emit()
+            return False
+        entries, folders, suggestions, notes, _diagnostics, settings = prepared
+        groups = list(self.snapshot.groups)
+        for group in folders:
+            groups.append(replace(group, name=unique_group_name(group.name, groups)))
+        self._import_groups = tuple(groups[len(self.snapshot.groups):])
+        self._import_membership = dict(entries)
+        suggestions = dict(suggestions, **dict(ssid_map or {}))
+        for note in notes:
+            self.messageGenerated.emit(note, "warning")
+        return self.import_files_async([p for p, _g in entries], settings, suggestions)
+
+    def import_files_async(self, paths, settings, ssid_map=None, group_id=""):
         """后台校验导入并追加到队列；界面不阻塞，主线程不碰文件解析。"""
 
-        if self._shutting_down or self.is_busy:
+        if self._shutting_down or self.is_busy or self._state_error:
             return False
+        if group_id and group_id not in {g.group_id for g in self.snapshot.groups}:
+            return False
+        paths = tuple(paths)
         work = Path.home() / "AppData" / "Local" / "WinBox" / "crack-work" / f"import-{uuid4().hex}"
         options = dict(settings or {})
-        return self._start_background("import", (tuple(paths), work, options.get("output_dir", ""), dict(ssid_map or {})))
+        if not self._import_membership and not self._import_groups:
+            self._import_membership = {str(Path(p)): group_id for p in paths}
+        return self._start_background("import", (tuple(paths), work, options.get("output_dir", ""),
+                                                  dict(ssid_map or {}), self.snapshot.targets))
 
     def remove_targets(self, indexes):
-        """移除指定下标的目标；运行中只允许删未开始的，主线程调用。"""
+        """提交稳定目标删除后后台清理自有缓存，原始来源与结果文件保留。"""
 
         if self.is_busy:
             self.messageGenerated.emit("队列运行期间不能删除目标，请先停止。", "warning")
             return 0
-        kept = [
-            item for index, item in enumerate(self.snapshot.targets)
-            if index not in set(indexes)
-            or (self.is_busy and item.status == "running")
-        ]
+        kept = [item for item in self.snapshot.targets if item.target_id not in set(indexes)]
         removed = len(self.snapshot.targets) - len(kept)
-        self.snapshot = replace(self.snapshot, targets=tuple(kept))
-        self._persist_targets()
-        self.snapshotChanged.emit(self.snapshot)
-        return removed
+        return removed if self._commit_structure(targets=kept) else 0
 
     def clear_targets(self):
         """清空未开始的目标，保留正在跑的；返回清掉条数，主线程调用。"""
 
         return self.remove_targets([
-            index for index, item in enumerate(self.snapshot.targets)
+            item.target_id for item in self.snapshot.targets
             if item.status != "running"
         ])
 
@@ -189,14 +298,20 @@ class CrackService(QObject):
         """登记互斥和取消句柄后启动，结果只在服务所属线程合并。"""
         if self._shutting_down or self.is_busy:
             return False
-        job = CrackBackgroundJob(kind, arguments)
+        job = FolderIntakeJob(kind, arguments) if kind == "intake" else CrackBackgroundJob(kind, arguments)
         job.completed.connect(self._on_background_done, Qt.QueuedConnection)
         self._background_job = job
+        self._task_generation += 1
         self.snapshot = replace(self.snapshot, task_state="starting",
-                                progress=CrackProgress(title={"import": "正在导入", "probe": "正在检测设备", "benchmark": "正在测试性能", "power": "正在执行电源动作"}[kind]))
+                                progress=CrackProgress(title={"intake": "正在准备导入", "import": "正在导入", "probe": "正在检测设备", "benchmark": "正在测试性能", "power": "正在执行电源动作"}[kind]))
         self.snapshotChanged.emit(self.snapshot)
         self.activityChanged.emit()
         try:
+            if kind == "power":
+                latest = self._current_preferences().get("after_action", "none")
+                if (latest != arguments[0] or self.wordlist_tools.is_busy
+                        or self.handshake_conversion.is_busy or self._shutting_down):
+                    job.cancel.set()
             job.start()
         except Exception as exc:
             job.error = str(exc)
@@ -209,7 +324,8 @@ class CrackService(QObject):
         """结束辅助任务；失败、取消与退出均不发布迟到的成功结果。"""
         if job is not self._background_job:
             return
-        self._background_job = None
+        if job.kind != "import":
+            self._background_job = None
         cancelled = job.cancel.is_set() or self._shutting_down
         self.snapshot = replace(self.snapshot, task_state="failed" if job.error and not cancelled else "idle",
                                 progress=CrackProgress(), last_error=job.error if not cancelled else "")
@@ -220,12 +336,50 @@ class CrackService(QObject):
         elif not cancelled and job.result is not None:
             if job.kind == "import":
                 targets, notes = job.result
-                self.snapshot = replace(self.snapshot, targets=self.snapshot.targets + targets)
-                self._persist_targets()
+                seen = set()
+                prior = {t.target_id: (t, identity) for t, identity in job.result.existing} if isinstance(job.result, ImportResult) else {}
+                for target in self.snapshot.targets:
+                    old, identity = prior.get(target.target_id, (None, None))
+                    identity = identity if old == target else network_identity(target)
+                    if identity is not None:
+                        seen.add(identity)
+                accepted = []
+                skipped = job.result.skipped if isinstance(job.result, ImportResult) else 0
+                ids = {t.target_id for t in self.snapshot.targets}
+                for target in targets:
+                    identity = network_identity(target)
+                    if target.target_id in ids or (identity is not None and identity in seen):
+                        skipped += 1
+                        continue
+                    accepted.append(target)
+                    ids.add(target.target_id)
+                    if identity is not None:
+                        seen.add(identity)
+                targets = tuple(accepted)
+                groups = list(self.snapshot.groups)
+                group_ids = {g.group_id for g in groups}
+                groups.extend(g for g in self._import_groups if g.group_id not in group_ids)
+                membership = dict(self._import_membership)
+                for source in dict.fromkeys(t.source for t in targets):
+                    if not membership.get(source, "") and sum(t.source == source for t in targets) > 1:
+                        group = TargetGroup(uuid4().hex, unique_group_name(Path(source).stem, groups))
+                        groups.append(group)
+                        membership[source] = group.group_id
+                valid_groups = {g.group_id for g in groups}
+                targets = tuple(replace(t, group_id=membership.get(t.source, "")
+                                        if membership.get(t.source, "") in valid_groups else "") for t in targets)
+                committed = True
+                if targets or tuple(groups) != self.snapshot.groups:
+                    committed = self._commit_structure(self.snapshot.targets + targets, groups, allow_busy=True)
                 for note in notes:
                     self.messageGenerated.emit(note, "info")
-                if targets:
-                    self.targetsChanged.emit()
+                self.messageGenerated.emit(f"导入完成：实际新增 {len(targets) if committed else 0} 个信号，跳过 {skipped} 个重复信号。",
+                                           "success" if committed else "error")
+            elif job.kind == "intake":
+                self._pending_import = (*job.result, self._pending_import)
+                self.snapshot = replace(self.snapshot, task_state="starting", progress=CrackProgress(title="等待导入确认"))
+                self.snapshotChanged.emit(self.snapshot)
+                self.importPrepared.emit(self._pending_import)
             elif job.kind == "probe":
                 version, devices, warnings = job.result
                 self.snapshot = replace(self.snapshot, devices=tuple(devices), hashcat_version=version)
@@ -237,31 +391,47 @@ class CrackService(QObject):
             elif job.kind == "power":
                 self.messageGenerated.emit(str(job.result), "info")
             else:
-                import re
+                from .progress_metrics import benchmark_summary
                 code, text = job.result
-                speeds = re.findall(r"Speed\.#\d+.*?:\s*(.+)", text)
+                speeds = benchmark_summary(text)
                 settings_channel.emit(
-                    "基准（22000）：" + "；".join(speeds[:8]) if code == 0 and speeds else f"基准测试未成功（退出码 {code}），请检查设备运行时。",
+                    "性能测试：" + speeds if code == 0 and speeds else f"基准测试未成功（退出码 {code}），请检查设备运行时。",
                     "success" if code == 0 and speeds else "error")
+                settings_channel.emit("原始诊断：\n" + text, "info")
+        if job.kind == "import":
+            if isinstance(job.result, ImportResult):
+                retained = self.snapshot.targets
+                self.cache_maintenance.start(lambda cancel: job.result.cleanup(retained, cancel))
+            self._import_groups = ()
+            self._import_membership = {}
+            self._background_job = None
+        if job.kind == "intake" and (cancelled or job.error):
+            self._pending_import = None
         self.snapshotChanged.emit(self.snapshot)
         self.activityChanged.emit()
 
     # ---------------- 跑包任务 ----------------
 
-    def start_async(self, settings):
+    def start_async(self, settings, target_ids=None):
         """按配置启动队列跑包；每种拒绝都播报具体缺什么，不说空话。"""
 
         if self._shutting_down:
-            return False
-        if self._state_error:
-            self.messageGenerated.emit(self._state_error, "error")
             return False
         if self.is_busy or self._worker is not None:
             running = sum(1 for item in self.snapshot.targets if item.status == "running")
             self.messageGenerated.emit(
                 f"已有跑包任务在跑（{running} 个目标进行中），先取消再开新的。", "warning")
             return False
-        options = dict(settings or {})
+        if self._state_error:
+            if self._state_store is None:
+                self.messageGenerated.emit(self._state_error, "error")
+                return False
+            if not self._persist_targets(recover=True):
+                return False
+        from copy import deepcopy
+        options = deepcopy(settings or {})
+        options.update(CaptureSettingsManager.normalize_dictionary_presets(options))
+        self.update_preferences(options)
         cpu_only = options.get("compute_mode") == "cpu"
         exe = self.resolve_exe(options.get("hashcat_path", ""))
         if not cpu_only and not exe:
@@ -270,32 +440,28 @@ class CrackService(QObject):
         if not cpu_only and not Path(exe).is_file():
             self.messageGenerated.emit(f"hashcat 不存在：{exe}，请在跑包设置中重选。", "error")
             return False
-        if not any(t.selected for t in self.snapshot.targets):
+        wanted = set(target_ids) if target_ids is not None else {t.target_id for t in self.snapshot.targets if t.selected}
+        if not wanted:
             self.messageGenerated.emit("没有勾选目标，请先勾选需要跑包的目标。", "warning")
             return False
-        pending = [i for i, t in enumerate(self.snapshot.targets) if t.selected and t.status in {"pending", "failed"}]
+        pending = [i for i, t in enumerate(self.snapshot.targets) if t.target_id in wanted and t.status in {"pending", "failed", "interrupted", "exhausted"}]
         if not pending:
             states = {item.status for item in self.snapshot.targets}
             hint = "目标都已跑完，用右键“重新跑选中”可再跑。" if states else "请先点“导入握手包”。"
             self.messageGenerated.emit(f"没有待跑目标。{hint}", "warning")
             return False
-        dictionaries = [
-            str(CaptureSettingsManager.resolve_path(entry.get("path", "")))
-            for entry in (options.get("dictionaries") or [])
-            if isinstance(entry, dict) and entry.get("enabled") and str(entry.get("path", "")).strip()
-        ]
+        selected_presets = set(options["selected_dictionary_presets"])
+        if not selected_presets and not str(options.get("mask", "") or "").strip():
+            self.messageGenerated.emit("没有勾选字典预设，请在跑包侧栏至少勾选一个预设。", "warning")
+            return False
+        dictionaries = [entry for preset in options["dictionary_presets"] if preset["id"] in selected_presets
+                        for entry in preset["dictionaries"] if entry["enabled"]]
         mask = str(options.get("mask", "") or "").strip()
         if cpu_only and mask:
             self.messageGenerated.emit("本机 CPU 后端暂不支持掩码，请清空掩码使用字典，或选择 GPU。", "warning")
             return False
         if not dictionaries and not mask:
             self.messageGenerated.emit("没有启用字典且掩码为空，请先在跑包设置中添加字典。", "warning")
-            return False
-        missing = [path for path in dictionaries if not Path(path).exists()]
-        if missing:
-            names = "、".join(Path(path).name for path in missing[:3])
-            more = f"等共 {len(missing)} 个" if len(missing) > 3 else ""
-            self.messageGenerated.emit(f"字典文件缺失：{names}{more}，请检查路径或重新添加。", "error")
             return False
         self._write_failures = 0
         self.snapshot = replace(
@@ -315,6 +481,8 @@ class CrackService(QObject):
         worker.targetDone.connect(self._on_target_done)
         worker.queueDone.connect(self._on_queue_done)
         self._worker = worker
+        self.dictionary_availability.clear()
+        self._task_generation += 1
         # 先登记取消句柄，再发布 STARTING，订阅者可立即停止。
         self.snapshotChanged.emit(self.snapshot)
         self.activityChanged.emit()
@@ -327,33 +495,22 @@ class CrackService(QObject):
         return True
 
     def set_paused(self, paused):
-        """暂停/继续当前目标；暂停只落检查点，恢复从断点继续。"""
-
-        if self._worker is not None and self._worker._options.get("compute_mode") == "cpu":
-            self.messageGenerated.emit("CPU 后端请使用停止与重新开始，已提交字典检查点会自动恢复。", "warning")
-            return False
-        if not HashcatRunner.SUPPORTS_PAUSE:
-            self.messageGenerated.emit("当前 Windows 后台启动方式不支持 Hashcat 控制台暂停；可取消任务，已有有效检查点才可续跑。", "warning")
-            return False
+        """发送请求；只有后端批次边界或引擎状态确认才切换暂停状态。"""
         worker = self._worker
         if worker is None or self.snapshot.task_state not in {"running", "paused"}:
             return False
-        worker.runner_request_pause(bool(paused))
-        now = time.monotonic()
-        if paused and self._paused_at is None:
-            self._paused_at = now
-        elif not paused and self._paused_at is not None:
-            self._paused_seconds += now - self._paused_at
-            self._paused_at = None
-        state = CrackTaskState.PAUSED.value if paused else CrackTaskState.RUNNING.value
-        self.snapshot = replace(self.snapshot, task_state=state)
-        self.snapshotChanged.emit(self.snapshot)
+        if not worker.runner_request_pause(bool(paused)):
+            self.messageGenerated.emit("当前引擎尚不能接收暂停/继续请求，请等待状态更新。", "warning")
+            return False
         self.messageGenerated.emit("已发送暂停请求。" if paused else "已发送继续请求。", "info")
         return True
 
     def stop_async(self):
         """请求停止；先发 q 优雅退出，超时强杀，现场保留可续跑。"""
 
+        countdown_cancelled = self.completion_action.cancel()
+        if self._pending_import is not None and self._background_job is None:
+            return self.finish_import_preparation(self._pending_import, accepted=False)
         if self._background_job is not None:
             self._background_job.cancel.set()
             self.snapshot = replace(self.snapshot, task_state="stopping")
@@ -361,7 +518,7 @@ class CrackService(QObject):
             return True
         worker = self._worker
         if worker is None or not self.is_busy:
-            return False
+            return countdown_cancelled
         self.snapshot = replace(
             self.snapshot,
             task_state=CrackTaskState.STOPPING.value,
@@ -373,27 +530,28 @@ class CrackService(QObject):
         return True
 
     def take_found_password(self, source):
-        """页面一次性取走某目标的密码明文用于显示；取后即删，不落盘以外留存。"""
+        """一次性领取弹窗通知，不删除名单独立保存的最终密码。"""
 
-        return self._found_passwords.pop(str(source or ""), "")
+        password = self._found_passwords.pop(str(source or ""), "")
+        worker = self._worker
+        if password and worker is not None and any(target.hash_file == source for target in worker._targets):
+            # 页面领取后立即进入结果弹窗；须在嵌套事件循环处理 queueDone 前登记。
+            worker._password_result_taken = True
+        return password
 
     def password_for_display(self, target):
-        """取目标密码供表格展示：内存优先，否则读结果文件，都没有返回空串。"""
+        """取独立名单密码；旧结果仅在尚未迁移时读取一次。"""
 
         if target is None:
             return ""
-        remembered = self._found_passwords.get(str(target.hash_file or ""))
-        if remembered:
-            return remembered
-        if not target.result_file:
-            return ""
-        try:
-            text = Path(str(target.result_file or "")).read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            return ""
-        _head, _, password = text.rstrip("\r\n").split("\n")[-1].partition("\t")
-        _head, _, password = password.partition("\t")
-        return password
+        if target.target_id not in self._final_passwords:
+            if not any(item.target_id == target.target_id for item in self.snapshot.targets):
+                return ""
+            from .state_store import legacy_final_password
+            self._final_passwords[target.target_id] = legacy_final_password(target.result_file)
+            if self._final_passwords[target.target_id]:
+                self._persist_targets()
+        return self._final_passwords[target.target_id]
 
     def saved_targets_snapshot(self):
         """返回可落盘的目标列表（含状态与结果文件，不含密码）。"""
@@ -404,6 +562,7 @@ class CrackService(QObject):
                 "source": CaptureSettingsManager._portable_optional_path(item.source),
                 "mode": str(item.mode or "22000"),
                 "ssid": str(item.ssid or ""),
+                "ssid_hex": item.ssid_hex,
                 "bssid": str(item.bssid or ""),
                 "status": str(item.status or "pending"),
                 "note": str(item.note or ""),
@@ -412,12 +571,16 @@ class CrackService(QObject):
                 "progress": asdict(replace(item.progress, guess="")),
                 "elapsed_seconds": item.elapsed_seconds,
                 "attempt": item.attempt,
+                "found_dictionary": item.found_dictionary,
+                "processed": item.processed,
+                "target_id": item.target_id,
+                "group_id": item.group_id,
             }
             for item in self.snapshot.targets
         ]
 
     def set_saved_targets(self, saved):
-        """从配置恢复目标列表；running 一律打回 pending，不发多余信号。"""
+        """恢复名单；确实处理过的中断目标保留未跑完及原尝试身份。"""
 
         if self.is_busy or self.snapshot.targets:
             return
@@ -432,22 +595,36 @@ class CrackService(QObject):
                 hash_file = str(CaptureSettingsManager.resolve_path(hash_file))
                 from .state_store import progress_from_record
                 status = str(entry.get("status", "pending") or "pending")
+                processed = CaptureSettingsManager._bool(entry.get("processed"), False)
+                if status in {"running", "paused"}:
+                    status = "interrupted" if processed else "pending"
                 items.append(CrackTarget(
                     hash_file=hash_file,
                     source=str(CaptureSettingsManager.resolve_path(entry["source"])) if entry.get("source") else "",
                     mode=str(entry.get("mode", "22000") or "22000"),
                     ssid=str(entry.get("ssid", "") or ""),
+                    ssid_hex=str(entry.get("ssid_hex", "") or ""),
                     bssid=str(entry.get("bssid", "") or ""),
-                    status=status if status in {"pending", "failed", "exhausted", "cracked"} else "pending",
+                    status=status if status in {"pending", "failed", "exhausted", "cracked", "interrupted"} else "pending",
                     note=str(entry.get("note", "") or ""),
                     result_file=str(CaptureSettingsManager.resolve_path(entry["result_file"])) if entry.get("result_file") else "",
                     selected=CaptureSettingsManager._bool(entry.get("selected"), False),
                     progress=progress_from_record(entry.get("progress")),
                     elapsed_seconds=CaptureSettingsManager._clamp_float(entry.get("elapsed_seconds", 0), 0, 315360000, 0),
                     attempt=CaptureSettingsManager._clamp_int(entry.get("attempt", 0), 0, 2147483647, 0),
+                    found_dictionary=str(entry.get("found_dictionary", "") or "")[:2048],
+                    processed=processed,
+                    target_id=str(entry.get("target_id") or uuid4().hex),
+                    group_id=str(entry.get("group_id") or ""),
                 ))
+                from .state_store import legacy_final_password
+                self._final_passwords[items[-1].target_id] = (
+                    entry["final_password"] if "final_password" in entry
+                    else legacy_final_password(items[-1].result_file))
         if items:
-            self.snapshot = replace(self.snapshot, targets=tuple(items))
+            roots = target_root_order(items, self.snapshot.groups, self.snapshot.root_order)
+            self.snapshot = replace(self.snapshot, root_order=roots,
+                                    targets=ordered_targets(items, self.snapshot.groups, roots))
             self.snapshotChanged.emit(self.snapshot)
 
     def reset_targets(self, indexes):
@@ -457,25 +634,23 @@ class CrackService(QObject):
             return
         wanted = set(indexes or ())
         targets = [
-            replace(item, status="pending", note="待跑。", selected=True,
+            replace(item, status="interrupted" if item.status == "interrupted" else "pending", note="待跑。", selected=True,
+                    processed=item.processed if item.status not in {"cracked", "exhausted"} else False,
+                    found_dictionary="" if item.status in {"cracked", "exhausted"} else item.found_dictionary,
                     attempt=item.attempt + (item.status in {"cracked", "exhausted"}))
-            if index in wanted and item.status != "running" else item
+            if item.target_id in wanted and item.status != "running" else item
             for index, item in enumerate(self.snapshot.targets)
         ]
-        self.snapshot = replace(self.snapshot, targets=tuple(targets))
-        self._persist_targets()
-        self.snapshotChanged.emit(self.snapshot)
+        return self._commit_structure(targets=targets)
 
-    def set_target_selected(self, hash_file, selected):
-        """按归一化输入文件的稳定身份修改勾选，运行中冻结目标选择。"""
+    def set_target_selected(self, target_id, selected):
+        """按目标 ID 修改勾选，运行中冻结目标选择。"""
 
         if self.is_busy:
             return
-        self.snapshot = replace(self.snapshot, targets=tuple(
-            replace(item, selected=bool(selected)) if item.hash_file == hash_file else item
+        return self._commit_structure(targets=tuple(
+            replace(item, selected=bool(selected)) if item.target_id == target_id else item
             for item in self.snapshot.targets))
-        self._persist_targets()
-        self.snapshotChanged.emit(self.snapshot)
 
     def clear_finished(self):
         """清空已跑出/已跑完的目标，返回条数。"""
@@ -484,15 +659,39 @@ class CrackService(QObject):
             return 0
         kept = [item for item in self.snapshot.targets if item.status not in {"cracked", "exhausted"}]
         removed = len(self.snapshot.targets) - len(kept)
-        self.snapshot = replace(self.snapshot, targets=tuple(kept))
-        self._persist_targets()
-        self.snapshotChanged.emit(self.snapshot)
-        return removed
+        return removed if self._commit_structure(targets=kept) else 0
 
     # ---------------- worker 回调（主线程） ----------------
 
     def _on_progress(self, payload):
+        if payload.get("event") == "eta":
+            payload = {key: payload[key] for key in ("target_eta", "detail") if key in payload}
         snapshot = self.snapshot
+        if payload.get("cache_directory"):
+            self.messageGenerated.emit(f"字典实际缓存目录：{payload['cache_directory']}", "info")
+            return
+        if snapshot.task_state in {"running", "paused"} and "paused" in payload:
+            paused = bool(payload["paused"])
+            now = float(payload.get("active_at", time.monotonic()))
+            if paused and self._paused_at is None:
+                self._compute_seconds = self.target_elapsed(now)
+                self._compute_started_at = None
+                self._paused_at = now
+            elif not paused and self._paused_at is not None:
+                self._paused_seconds += max(0, now - self._paused_at)
+                self._paused_at = None
+                if snapshot.progress.phase_id == "compute" or snapshot.progress.phase_id.endswith(":compute"):
+                    self._compute_started_at = now
+            targets = tuple(replace(target, status="interrupted" if paused and target.processed else "running",
+                                    elapsed_seconds=self.target_elapsed(now))
+                            if index == snapshot.current_index else target for index, target in enumerate(snapshot.targets))
+            self.snapshot = replace(snapshot, task_state="paused" if paused else "running", targets=targets)
+            self._persist_targets()
+            self.snapshotChanged.emit(self.snapshot)
+            return
+        if payload.get("pause_error") and snapshot.task_state in {"running", "paused"}:
+            self.messageGenerated.emit(str(payload["pause_error"]), "warning")
+            return
         if snapshot.task_state in {CrackTaskState.IDLE.value, CrackTaskState.FAILED.value,
                                    CrackTaskState.STOPPING.value, CrackTaskState.PAUSED.value}:
             return
@@ -500,15 +699,33 @@ class CrackService(QObject):
             snapshot = replace(snapshot, task_state=CrackTaskState.RUNNING.value)
         now = time.monotonic()
         previous = snapshot.progress
+        if payload.get("event") == "retry":
+            self._recovering_progress = True
         phase = str(payload.get("phase_id") or previous.phase_id)
+        if phase == "compute" or phase.endswith(":compute"):
+            if self._compute_started_at is None:
+                self._compute_started_at = now
+        elif self._compute_started_at is not None:
+            self._compute_seconds = self.target_elapsed(now)
+            self._compute_started_at = None
         job_index = int(payload.get("job_index", previous.job_index) or 0)
         changed = phase != previous.phase_id or job_index != previous.job_index
-        progress = CrackProgress() if changed else previous
+        progress = CrackProgress() if changed and not self._recovering_progress else previous
         if changed:
             self._average_base = None
             self._speed_updated_at = None
         updates = {key: value for key, value in payload.items()
                    if key in CrackProgress.__dataclass_fields__ and value not in (None, "")}
+        if self._recovering_progress:
+            if phase.endswith(":compute") and int(payload.get("total", 0) or 0) > 0 and "current" in payload:
+                self._recovering_progress = False
+            else:
+                # 恢复准备沿用最后计算进度，直到新进程报告实际检查点计数。
+                for key in ("current", "total", "indeterminate", "counter_unit", "average_speed"):
+                    updates.pop(key, None)
+                updates["title"] = str(payload.get("title", "")) if payload.get("event") == "retry" else "正在恢复当前目标"
+        if "target_eta" in payload:
+            updates["eta"] = payload["target_eta"]
         # 未带计数的状态片段不是零进度；只在阶段切换时丢弃旧阶段计数。
         if int(payload.get("total", 0) or 0) <= 0:
             for key in ("total", "indeterminate"):
@@ -537,31 +754,45 @@ class CrackService(QObject):
         if parsed and not progress.average_speed and progress.counter_unit == "hashes":
             progress = replace(progress, average_speed=parsed[0])
         targets = list(snapshot.targets)
+        first_work = False
         if 0 <= snapshot.current_index < len(targets):
+            target = targets[snapshot.current_index]
+            worked = bool(payload.get("worked")) or (phase.endswith(":compute") and has_counter and progress.current > 0)
+            first_work = worked and not target.processed
             targets[snapshot.current_index] = replace(targets[snapshot.current_index], progress=progress,
-                elapsed_seconds=active_time)
+                elapsed_seconds=active_time, processed=target.processed or worked)
         self.snapshot = replace(snapshot, progress=progress, targets=tuple(targets))
-        self._persist_targets()
+        if first_work:
+            self._persist_targets()
+        # 实时进度只回放内存，目标终局统一落盘；恢复检查点由计算后端拥有。
         self.snapshotChanged.emit(self.snapshot)
 
     def target_elapsed(self, now=None):
-        """当前目标的活动时长；暂停契约成立时扣除暂停区间。"""
-        end = self._paused_at if self._paused_at is not None else (time.monotonic() if now is None else now)
-        return max(0, end - self._target_started_at - self._paused_seconds)
+        """当前目标累计计算时长，准备、解压与已确认暂停均不计入。"""
+        end = time.monotonic() if now is None else now
+        return self._compute_seconds + (max(0, end - self._compute_started_at)
+                                       if self._compute_started_at is not None else 0)
 
     def _on_target_started(self, hash_file):
         targets = list(self.snapshot.targets)
-        index = next((i for i, target in enumerate(targets) if target.hash_file == hash_file), -1)
+        index = next((i for i, target in enumerate(targets) if target.target_id == hash_file), -1)
+        if index < 0:
+            index = next((i for i, target in enumerate(targets) if target.hash_file == hash_file), -1)
         if index < 0:
             return
+        hash_file = targets[index].hash_file
         self._target_started_at = time.monotonic()
+        self._compute_started_at = None
+        self._compute_seconds = 0.0
         self._average_base = None
         self._speed_updated_at = None
         self._paused_at = None
         self._paused_seconds = 0.0
+        self._recovering_progress = False
         progress = CrackProgress(title="准备跑包", detail="正在准备当前目标。")
+        self._found_passwords.pop(hash_file, None)
         targets[index] = replace(targets[index], status="running", progress=progress, elapsed_seconds=0,
-                                 result_file="", note="")
+                                 result_file="", note="", found_dictionary="")
         self.snapshot = replace(self.snapshot, current_index=int(index), targets=tuple(targets),
                                 progress=progress, started_at=self._target_started_at)
         self._persist_targets()
@@ -570,7 +801,9 @@ class CrackService(QObject):
     def _on_target_done(self, payload):
         index = int(payload.get("index", -1))
         targets = list(self.snapshot.targets)
-        if payload.get("hash_file"):
+        if payload.get("target_id"):
+            index = next((i for i, target in enumerate(targets) if target.target_id == payload["target_id"]), -1)
+        elif payload.get("hash_file"):
             index = next((i for i, target in enumerate(targets) if target.hash_file == payload["hash_file"]), -1)
         if not (0 <= index < len(targets)):
             return
@@ -579,7 +812,8 @@ class CrackService(QObject):
                      or self._shutting_down)
         if current.status == "running" and self._target_started_at:
             current = replace(current, elapsed_seconds=self.target_elapsed())
-        current = replace(current, progress=replace(current.progress, indeterminate=False))
+        current = replace(current, progress=replace(current.progress, indeterminate=False, guess=""),
+                          processed=current.processed or bool(payload.get("worked")))
         if payload.get("cracked"):
             auto_open = bool(self._last_options.get("auto_open_dir", True))
             try:
@@ -593,8 +827,10 @@ class CrackService(QObject):
             targets[index] = replace(
                 current, status="cracked", note="已跑出，见结果文件。",
                 result_file=output_file,
+                found_dictionary=str(payload.get("found_dictionary", "") or ""),
             )
             self._found_passwords[current.hash_file] = str(payload.get("password", ""))
+            self._final_passwords[current.target_id] = str(payload.get("password", ""))
             display = current.ssid or Path(current.source).name
             self.snapshot = replace(
                 self.snapshot, targets=tuple(targets),
@@ -611,7 +847,7 @@ class CrackService(QObject):
             if not cancelled and self.snapshot.task_state != "stopping" and not self._shutting_down:
                 self.messageGenerated.emit(f"{display} 已跑出，密码已写入结果文件。", "success")
         elif cancelled and not payload.get("error"):
-            targets[index] = replace(current, status="pending", note="已取消；存在有效检查点时可续跑。")
+            targets[index] = replace(current, status="interrupted" if current.processed else "pending", note="已取消；存在有效检查点时可续跑。")
             self.snapshot = replace(self.snapshot, targets=tuple(targets))
             self._persist_targets()
             self.snapshotChanged.emit(self.snapshot)
@@ -623,6 +859,11 @@ class CrackService(QObject):
             self._persist_targets()
             self.snapshotChanged.emit(self.snapshot)
             self.messageGenerated.emit(f"{current.ssid or Path(current.source).name} 失败：{payload['error']}", "error")
+        elif payload.get("incomplete"):
+            targets[index] = replace(current, status="interrupted", note="部分字典不可读取，未完整跑完；修复来源后可继续。")
+            self.snapshot = replace(self.snapshot, targets=tuple(targets))
+            self._persist_targets()
+            self.snapshotChanged.emit(self.snapshot)
         else:
             targets[index] = replace(current, status="exhausted", note="字典与掩码已跑完，未出结果。")
             self.snapshot = replace(self.snapshot, targets=tuple(targets))
@@ -635,40 +876,66 @@ class CrackService(QObject):
     def _write_password_file(self, target, password):
         """把密码写入最终结果文件；失败抛出，由终局阻止后置动作。"""
 
+        import os
+        import tempfile
+        from .target_groups import group_result_directory
+
         try:
             from modules.capture_services.openwrt.result_converter import (
                 final_results_dir,
                 safe_result_stem,
                 unique_result_path,
             )
-            root = CaptureSettingsManager.normalized_output_dir(
+            root = CaptureSettingsManager.normalized_crack_output_dir(
                 (self._last_options or {}).get("output_dir", ""))
-            directory = final_results_dir(root)
+            directory = group_result_directory(final_results_dir(root), target.group_id, self.snapshot.groups)
             stem = safe_result_stem(target.ssid or Path(target.source).stem, "")
             path = unique_result_path(directory, f"{stem}-crack", ".txt")
             clean = str(password or "")
-            if "\r" in clean or "\n" in clean:
-                raise ValueError("密码含换行，无法保存为单行结果。")
+            if any(character in clean for character in "\r\n\t") or clean.startswith("$HEX["):
+                clean = "$HEX[" + clean.encode("utf-8").hex() + "]"
             fields = [str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
-                      for value in (target.ssid, target.source)]
-            path.write_text(f"{fields[0]}\t{fields[1]}\t{clean}\n", encoding="utf-8")
+                      for value in (target.ssid, Path(target.source).name)]
+            fd, filename = tempfile.mkstemp(dir=directory, prefix=".crack-", suffix=".tmp")
+            temporary = Path(filename)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    stream.write(f"信号名称：{fields[0]}\n文件名称：{fields[1]}\n密码：{clean}\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                temporary.rename(path)
+            finally:
+                temporary.unlink(missing_ok=True)
             return str(path)
         except OSError as exc:
             raise OSError("无法写入跑包结果目录，请检查路径与权限") from exc
 
     def _on_queue_done(self, payload):
-        options = self._last_options
+        generation = self._task_generation
         cancelled = bool(payload.get("cancelled", False)) or self.snapshot.task_state == "stopping" or self._shutting_down
         failed = int(payload.get("failed", 0)) + self._write_failures + bool(self._state_error)
         cracked = max(0, int(payload.get("cracked", 0)) - self._write_failures)
         worker = self._worker
+        skipped = payload.get("skipped_sources", {})
+        if skipped:
+            self.dictionary_availability.update_health(skipped)
+        self.dictionary_availability.pending = None
+        if worker is not None:
+            cancelled = cancelled or worker._cancel.is_set()
+        finished_files = {target.hash_file for target in self.snapshot.targets
+                          if target.status in {"cracked", "exhausted"}}
+        unfinished = worker is not None and any(
+            target.hash_file not in finished_files for target in worker._targets)
+        redundant_summary = (worker is not None and len(worker._targets) == 1
+                             and worker._password_result_taken and cracked == 1
+                             and not failed and not payload.get("error") and not skipped)
         self._worker = None
         if worker is not None:
             worker.deleteLater()
         final = CrackTaskState.FAILED if failed else CrackTaskState.IDLE
         self.snapshot = replace(
             self.snapshot, task_state=final.value,
-            progress=replace(self.snapshot.progress, indeterminate=False), started_at=0.0,
+            progress=replace(self.snapshot.progress, indeterminate=False, guess=""), started_at=0.0,
             last_error=str(self._state_error or payload.get("error") or self.snapshot.last_error),
         )
         self.snapshotChanged.emit(self.snapshot)
@@ -678,31 +945,47 @@ class CrackService(QObject):
         cancelled = cancelled or self._shutting_down
         if not cancelled:
             summary = f"跑包结束：跑出 {cracked} 个，失败 {failed} 个。"
+            if skipped:
+                summary += f"\n跳过 {len(skipped)} 个不可读取的字典来源；受影响且未命中的目标尚未完整跑完，已取消完成后动作。\n" + "\n".join(skipped.values())
             self.messageGenerated.emit(summary, "success" if cracked else "warning")
-            self.taskFinishedNotice.emit("跑包结果", summary + "\n密码见各目标结果文件。")
-            # 终局订阅者可能打开嵌套事件循环；退出或新任务已接管时不再执行旧动作。
-            if (not failed and not self._shutting_down and not self.is_busy and self._worker is None
-                    and self._last_options is options):
+            # 先完成服务终局并启动倒计时，结果订阅者的嵌套事件循环不能阻塞它。
+            if (not failed and not unfinished and not skipped and not payload.get("error") and not self._state_error
+                    and not self._shutting_down and not self.is_busy and self._worker is None
+                    and self._task_generation == generation):
                 self._run_after_action()
+            if not redundant_summary:
+                self.taskFinishedNotice.emit("跑包结果", summary + "\n密码见各目标结果文件。")
         else:
             self.messageGenerated.emit("跑包已停止；已有检查点保留。" if not failed else "停止期间发生错误，请检查错误信息。", "error" if failed else "info")
 
     def _run_after_action(self):
-        """队列自然跑完后执行预设电源动作；取消不执行，结果文件已先落盘。
+        """结果已落盘后启动服务拥有的 30 秒可取消倒计时。"""
 
-        关机给 60 秒倒计时（可 shutdown /a 取消）；睡眠/休眠立即执行。
-        失败只播报，不推翻跑包结论。
-        """
-
-        action = str((self._last_options or {}).get("after_action", "none") or "none")
+        if (self._shutting_down or self.is_busy or self._state_error or self._write_failures
+                or self.snapshot.last_error):
+            return
+        try:
+            action = str(self._current_preferences().get("after_action", "none") or "none")
+        except Exception as exc:
+            self.messageGenerated.emit(f"无法读取最新完成后设置，已跳过电源动作：{exc}", "error")
+            return
         if action not in {"sleep", "hibernate", "shutdown"}:
             return
-        self._start_background("power", (action,))
+        if self.wordlist_tools.is_busy:
+            self.messageGenerated.emit("字典工具仍在处理文件，本次跑包结束后的电源动作已跳过。", "warning")
+            return
+        if self.handshake_conversion.is_busy:
+            self.messageGenerated.emit("格式转换仍在处理文件，本次跑包结束后的电源动作已跳过。", "warning")
+            return
+        self.completion_action.start(action)
 
     def shutdown(self):
         """应用退出时请求取消；运行时等 activityChanged 确认清理完成。"""
 
         self._shutting_down = True
+        self.completion_action.shutdown()
+        self.wordlist_tools.shutdown()
+        self.handshake_conversion.shutdown()
         self.stop_async()
 
 
@@ -714,6 +997,7 @@ class _CrackQueueWorker(QObject):
     targetStarted = Signal(str)
     targetDone = Signal(dict)
     queueDone = Signal(dict)
+    preflightReady = Signal(object)
 
     def __init__(self, service, exe, indexes, dictionaries, mask, options, parent=None):
         super().__init__(parent)
@@ -725,11 +1009,16 @@ class _CrackQueueWorker(QObject):
         self._mask = mask
         self._options = dict(options)
         service._last_options = dict(options)
-        self._cancel = Event()
+        from .wordlist_process import ProcessCancellation
+        self._cancel = ProcessCancellation()
+        self._preflight_decision = Event()
+        self._skipped_sources = {}
+        self.preflightReady.connect(self._publish_preflight)
         self._runner = None
         self._thread = None
         self._cracked = 0
         self._failed = 0
+        self._password_result_taken = False
 
     def start(self):
         """在守护线程中串行执行队列；QObject 本体留在主线程收信号。"""
@@ -740,44 +1029,58 @@ class _CrackQueueWorker(QObject):
     def runner_request_pause(self, paused):
         runner = self._runner
         if runner is not None:
-            runner.request_pause(paused)
+            return runner.request_pause(paused)
+        return False
 
     def runner_request_stop(self):
         self._cancel.set()
+        self._preflight_decision.set()
         runner = self._runner
         if runner is not None:
             runner.request_stop()
 
+    def _publish_preflight(self, report):
+        """在主线程回放报告，后台等待用户决定时仍可立即取消。"""
+        if self._service is not None:
+            self._service.dictionary_availability.publish(self, report)
+
     def _run_queue(self):
         index = -1
         error = ""
+        from .timeout_recovery import TimeoutRecovery
+        recovery = TimeoutRecovery()
         try:
-            if self._dictionaries:
-                from .dictionary_sources import resolve_dictionary_sources
-                self._dictionaries = resolve_dictionary_sources(self._dictionaries, self._cancel)
+            from .dictionary_availability import preflight_sources
+            report = preflight_sources(self._dictionaries, self._cancel)
+            self._dictionaries = report["paths"]
+            self._skipped_sources.update(report["failures"])
+            self.preflightReady.emit(report)
+            self._preflight_decision.wait()
+            if self._cancel.is_set():
+                raise InterruptedError()
+            if not self._dictionaries and not self._mask:
+                raise ValueError("没有可读取的字典，无法启动。请修复路径或权限，或启用可用字典后重试。")
             for position, index in enumerate(self._indexes):
                 if self._cancel.is_set():
                     break
                 target = self._targets[position]
-                self.targetStarted.emit(target.hash_file)
+                if recovery.checking_next:
+                    self.message.emit("正在检查下一目标是否可用；本目标仅执行一次，再次状态超时将停止整个队列。", "warning")
+                self.targetStarted.emit(target.target_id)
                 self.message.emit(f"开始第 {position + 1}/{len(self._indexes)} 个：{target.ssid or Path(target.source).name}。", "info")
                 plan = self._build_plan(target, index)
                 runner_type = NativeCpuRunner if plan.cpu_only else HashcatRunner
-                runner = runner_type(plan, self.progress.emit, self.message.emit)
-                self._runner = runner
-                # 队列已经在后台线程，直接执行并取返回值，不再依赖无事件循环的 Qt 完成回调。
-                if self._cancel.is_set():
-                    runner.request_stop()
-                box = runner.run()
-                self._runner = None
+                box = recovery.run(self, plan, runner_type)
+                if self._skipped_sources and not box.get("cracked") and not box.get("error"):
+                    box = dict(box, incomplete=True, exhausted=False)
                 if box.get("cracked"):
                     self._cracked += 1
                 if box.get("error"):
                     self._failed += 1
                 if box.get("cancelled"):
                     self._cancel.set()
-                self.targetDone.emit(dict(box, index=index, hash_file=target.hash_file, cancelled=self._cancel.is_set()))
-                if self._cancel.is_set() or box.get("error"):
+                self.targetDone.emit(dict(box, index=index, target_id=target.target_id, hash_file=target.hash_file, cancelled=self._cancel.is_set()))
+                if self._cancel.is_set() or not recovery.continue_queue(box):
                     remaining = len(self._indexes) - position - 1
                     if box.get("error") and remaining and not self._cancel.is_set():
                         self.message.emit(f"队列遇错已停止，剩余 {remaining} 个目标尚未开始。请先解决上述错误。", "warning")
@@ -785,13 +1088,13 @@ class _CrackQueueWorker(QObject):
         except InterruptedError:
             self._cancel.set()
             if index >= 0:
-                self.targetDone.emit({"index": index, "hash_file": target.hash_file, "cancelled": True})
+                self.targetDone.emit({"index": index, "target_id": target.target_id, "hash_file": target.hash_file, "cancelled": True})
         except Exception as exc:
             logging.getLogger(__name__).exception("Crack queue execution failed")
             error = f"跑包队列失败：{type(exc).__name__}: {exc}。请检查任务配置后重试。"
             self._failed += 1
             if index >= 0:
-                self.targetDone.emit({"index": index, "hash_file": target.hash_file, "error": error})
+                self.targetDone.emit({"index": index, "target_id": target.target_id, "hash_file": target.hash_file, "error": error})
         finally:
             self._runner = None
             self._service = None
@@ -800,6 +1103,7 @@ class _CrackQueueWorker(QObject):
                 "failed": self._failed,
                 "cracked": self._cracked,
                 "error": error,
+                "skipped_sources": dict(self._skipped_sources),
             })
 
     def _build_plan(self, target, index):
@@ -830,8 +1134,11 @@ class _CrackQueueWorker(QObject):
             mode=target.mode,
             dictionaries=tuple(self._dictionaries),
             dictionary_cache=self._service.work_dir() / "dictionary-cache",
+            eta_stats=self._service._eta_stats,
+            skipped_sources=self._skipped_sources,
             mask=str(self._mask or ""),
             device_ids=device_ids,
+            devices=tuple(self._service.snapshot.devices),
             workload=workload,
             cpu_threads=cpu_threads,
             cpu_only=cpu_only,

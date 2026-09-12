@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -78,7 +79,7 @@ class CrackResumeTests(CrackQueueFixture):
         self.service.snapshotChanged.connect(cancel)
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
-        self.assertEqual([t.status for t in self.service.snapshot.targets], ["pending", "pending"])
+        self.assertEqual([t.status for t in self.service.snapshot.targets], ["interrupted", "pending"])
         self.assertEqual(self.processes[-1].keys, [b"q"])
         self.assertFalse(self.processes[-1].killed)
         self.assertEqual(len(self.args), 2)
@@ -93,7 +94,7 @@ class CrackResumeTests(CrackQueueFixture):
         self.service.configure_state(manager)
         old.deleteLater()
         self.assertEqual(self.service._state_store.path, manager.path.with_suffix(".crack-state.json"))
-        self.assertEqual(self.service.snapshot.targets[0].status, "pending")
+        self.assertEqual(self.service.snapshot.targets[0].status, "interrupted")
         self.assertEqual(self.service.snapshot.targets[0].progress.current, 9)
         manager.save({"crack": dict(self.options, targets=[])})
         self.assertEqual(len(self.service._state_store.load()), 2)
@@ -121,7 +122,7 @@ class CrackResumeTests(CrackQueueFixture):
         self.popen.assert_not_called()
         self.service._run_after_action.assert_not_called()
 
-    def test_late_exhaustion_after_cancel_stays_pending_and_no_actions(self):
+    def test_late_exhaustion_after_cancel_stays_interrupted_and_no_actions(self):
         original = self.service._on_target_done
         def late(payload):
             self.service.stop_async()
@@ -131,7 +132,7 @@ class CrackResumeTests(CrackQueueFixture):
         self.service.taskFinishedNotice.connect(notice)
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
-        self.assertEqual(self.service.snapshot.targets[0].status, "pending")
+        self.assertEqual(self.service.snapshot.targets[0].status, "interrupted")
         notice.assert_not_called()
         self.service._run_after_action.assert_not_called()
         self.service._on_target_done = original
@@ -169,24 +170,195 @@ class CrackResumeTests(CrackQueueFixture):
         self.assertFalse(list(self.root.rglob("*.restore")))
         self.service._run_after_action.assert_not_called()
 
-    def test_changed_source_invalidates_completed_dictionary(self):
+    def test_changed_source_and_policy_keep_completed_dictionary(self):
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
         old_marker = next(self.root.rglob("*.exhausted"))
         self.service.snapshot = replace(self.service.snapshot, targets=(replace(
             self.service.snapshot.targets[0], status="pending"),))
         (self.root / "dict.txt").write_bytes(b"new dictionary version\n")
+        self.options.update(workload=1, gpu_device="3")
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
-        self.assertEqual(len(self.args), 2)
+        self.assertEqual(len(self.args), 1)
         self.assertNotIn("--restore", self.args[-1])
         self.assertTrue(old_marker.exists())
+
+    def test_gpu_cancel_edit_resume_uses_stable_target_dictionary_records(self):
+        self.cancel_edit_resume("gpu")
+
+    def test_cpu_cancel_edit_resume_uses_stable_target_dictionary_records(self):
+        self.cancel_edit_resume("cpu")
+
+    def cancel_edit_resume(self, mode):
+        """真实队列取消第二本两次，期间禁用、移除、重排、添加及重新启用第一本。"""
+        from .test_native_cpu import fixture
+        from .native_cpu_runner import NativeCpuRunner, verify_candidate
+        from .hashcat_runner import HashcatRunner
+        self.two_targets()
+        for target in self.service.snapshot.targets:
+            Path(target.hash_file).write_text(fixture(), encoding="ascii")
+        paths = [self.root / name for name in ("dict.txt", "b.txt", "c.txt", "d.txt")]
+        for index, path in enumerate(paths):
+            path.write_bytes((f"wrong-{index:03d}\n" * (12 if index == 1 else 1)).encode())
+        self.options.update(compute_mode=mode, cpu_threads=1)
+        first_id, second_id = [t.target_id for t in self.service.snapshot.targets]
+        self.service.set_target_selected(second_id, False)
+        self.options["dictionaries"] = [{"path": str(p), "enabled": True} for p in paths[:2]]
+        stop = [True]
+        stop_offset = [40]
+        started, verified = [], []
+        runner_type = NativeCpuRunner if mode == "cpu" else HashcatRunner
+        original_init = runner_type.__init__
+
+        def initialize(runner, plan, progress, message):
+            def report(payload):
+                progress(payload)
+                if (stop[0] and payload.get("current", 0) >= (stop_offset[0] if mode == "cpu" else 1)
+                        and Path(plan.dictionaries[payload["job_index"] - 1]) == paths[1]):
+                    runner.request_stop()
+            original_init(runner, plan, report, message)
+
+        def spawn(args, **kwargs):
+            restore = Path(args[args.index("--restore-file-path") + 1])
+            dictionary = json.loads(restore.read_text())["dictionary"] if "--restore" in args else args[-1]
+            started.append(Path(dictionary).name)
+            process = CheckpointProcess(restore, dictionary) if stop[0] and Path(dictionary) == paths[1] else FakeProcess()
+            self.args.append(args)
+            self.processes.append(process)
+            return process
+
+        def verify(password, records):
+            verified.append(password)
+            return verify_candidate(password, records)
+
+        self.popen.side_effect = spawn
+        with patch.object(runner_type, "__init__", initialize), patch(
+                "modules.crack_services.native_cpu_runner.verify_candidate", side_effect=verify):
+            self.assertTrue(self.service.start_async(self.options))
+            self.finish()
+            self.assertEqual(self.service.snapshot.targets[0].status, "interrupted")
+            markers = set(self.root.rglob("dictionary-*.exhausted"))
+            self.assertEqual(len(markers), 1)
+            group = self.service.add_group("resume")
+            self.assertTrue(self.service.move_targets((first_id,), group))
+            self.options["dictionaries"] = [
+                {"path": str(paths[2]), "enabled": True},
+                {"path": str(paths[1]), "enabled": True},
+                {"path": str(paths[0]), "enabled": False}]
+            self.options.update(workload=1, cpu_threads=1)
+            stop_offset[0] = 80
+            self.assertTrue(self.service.start_async(self.options))
+            self.finish()
+            self.assertTrue(all(p.exists() for p in markers))
+            # 移除再加回同路径，并改变元数据；完成事实不失效。
+            self.options["dictionaries"].pop()
+            stamp = paths[0].stat()
+            os.utime(paths[0], ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1000000000))
+            self.options["dictionaries"] = [{"path": str(p), "enabled": True}
+                                           for p in (paths[0], paths[3], paths[1], paths[2])]
+            stop[0] = False
+            self.assertTrue(self.service.start_async(self.options))
+            self.finish()
+            if mode == "gpu":
+                self.assertEqual(started, ["dict.txt", "b.txt", "c.txt", "b.txt", "d.txt", "b.txt"])
+            else:
+                self.assertEqual(verified, [b"wrong-000"] + [b"wrong-001"] * 4 + [b"wrong-002"]
+                                 + [b"wrong-001"] * 4 + [b"wrong-003"] + [b"wrong-001"] * 4)
+            started.clear()
+            verified.clear()
+            self.assertTrue(self.service.start_async(self.options, target_ids=(second_id,)))
+            self.finish()
+            if mode == "gpu":
+                self.assertEqual(started, ["dict.txt", "d.txt", "b.txt", "c.txt"])
+            else:
+                self.assertEqual(verified, [b"wrong-000", b"wrong-003"] + [b"wrong-001"] * 12 + [b"wrong-002"])
+            self.assertEqual({t.status for t in self.service.snapshot.targets}, {"exhausted"})
+            self.service.reset_targets((first_id,))
+            self.assertEqual(next(t.attempt for t in self.service.snapshot.targets if t.target_id == first_id), 1)
+            started.clear()
+            verified.clear()
+            self.assertTrue(self.service.start_async(self.options, target_ids=(first_id,)))
+            self.finish()
+            self.assertEqual(len(started) if mode == "gpu" else len(verified), 4 if mode == "gpu" else 15)
+
+    def test_archive_cache_version_keeps_completed_member_cpu_and_gpu(self):
+        """缓存版本变化仍按来源包及成员跳过；同名普通字典保持独立。"""
+        import zipfile
+        from .test_native_cpu import fixture
+        from .native_cpu_runner import NativeCpuRunner, verify_candidate
+        from .hashcat_runner import HashcatRunner
+        (self.root / "input.22000").write_text(fixture(), encoding="ascii")
+        archive = self.root / "words.zip"
+        with zipfile.ZipFile(archive, "w") as stream:
+            stream.writestr("nested/a.txt", b"archive-first\n")
+            stream.writestr("nested/b.txt", b"archive-second\n" * 8)
+        plain = self.root / "a.txt"
+        plain.write_bytes(b"plain-independent\n")
+        for mode in ("cpu", "gpu"):
+            with self.subTest(mode=mode):
+                target = self.service.snapshot.targets[0]
+                self.service.snapshot = replace(self.service.snapshot, targets=(replace(
+                    target, status="pending", attempt=target.attempt + 1),))
+                self.options.update(compute_mode=mode, cpu_threads=1,
+                    dictionaries=[{"path": str(archive), "enabled": True}])
+                runner_type = NativeCpuRunner if mode == "cpu" else HashcatRunner
+                original = runner_type.__init__
+                def initialize(runner, plan, progress, message):
+                    def report(payload):
+                        progress(payload)
+                        if "b.txt" in payload.get("title", "") and payload.get("current", 0) > 0:
+                            runner.request_stop()
+                    original(runner, plan, report, message)
+                with patch.object(runner_type, "__init__", initialize):
+                    self.assertTrue(self.service.start_async(self.options))
+                    self.finish()
+                self.assertEqual(self.service.snapshot.targets[0].status, "interrupted")
+                stamp = archive.stat()
+                os.utime(archive, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1000000000))
+                self.options["dictionaries"].append({"path": str(plain), "enabled": True})
+                before = len(self.args)
+                with patch("modules.crack_services.native_cpu_runner.verify_candidate", wraps=verify_candidate) as verified:
+                    self.assertTrue(self.service.start_async(self.options))
+                    self.finish()
+                self.assertEqual(self.service.snapshot.targets[0].status, "exhausted")
+                if mode == "gpu":
+                    self.assertEqual([Path(args[-1]).name for args in self.args[before:]], ["b.txt", "a.txt"])
+                    self.assertTrue(all("--restore" not in args for args in self.args[before:]))
+                else:
+                    self.assertEqual([c.args[0] for c in verified.call_args_list],
+                                     [b"archive-second"] * 8 + [b"plain-independent"])
+
+    def test_changed_partial_dictionary_does_not_restore_old_gpu_offset(self):
+        self.popen.side_effect = lambda args, **kwargs: self._partial_spawn(args)
+        def cancel(snapshot):
+            if snapshot.task_state == "running" and snapshot.progress.current == 9:
+                self.service.stop_async()
+        self.service.snapshotChanged.connect(cancel)
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        restore = next(self.root.rglob("*.restore"))
+        self.assertFalse(list(self.root.rglob("*.exhausted")))
+        self.service.snapshotChanged.disconnect(cancel)
+        (self.root / "dict.txt").write_bytes(b"changed partial dictionary\n")
+        self.popen.side_effect = self.spawn
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        self.assertNotIn("--restore", self.args[-1])
+        self.assertTrue(restore.exists())
+
+    def _partial_spawn(self, args):
+        restore = Path(args[args.index("--restore-file-path") + 1])
+        process = CheckpointProcess(restore, args[-1])
+        self.args.append(args)
+        self.processes.append(process)
+        return process
 
     def test_explicit_retry_of_finished_target_has_persistent_new_attempt(self):
         self.service.configure_state(CaptureSettingsManager(self.root / "settings.json"))
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
-        self.service.reset_targets((0,))
+        self.service.reset_targets((self.service.snapshot.targets[0].target_id,))
         self.assertEqual(self.service.snapshot.targets[0].attempt, 1)
         self.assertEqual(self.service._state_store.load()[0]["attempt"], 1)
         self.assertTrue(self.service.start_async(self.options))

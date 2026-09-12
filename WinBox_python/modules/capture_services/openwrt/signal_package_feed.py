@@ -10,6 +10,61 @@ import urllib.request
 import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
+from functools import wraps
+from threading import RLock, local
+import logging
+import inspect
+
+from modules.platform_services.owned_cache import checked_path, delete_inventory
+
+_cache_lock = RLock()
+_cache_transaction = local()
+
+
+def offline_cache_transaction(verified):
+    """安装全程持有进程内缓存锁，仅复测成功时清理该事务实际取得的文件。"""
+    def decorate(function):
+        signature = inspect.signature(function)
+        @wraps(function)
+        def run(*args, **kwargs):
+            arguments = signature.bind(*args, **kwargs).arguments
+            tell = arguments.get("message")
+            if not _cache_lock.acquire(blocking=False):
+                raise RuntimeError("离线安装缓存正在使用，请等待另一安装任务结束后重试。")
+            previous = getattr(_cache_transaction, "receipts", None)
+            receipts = []
+            _cache_transaction.receipts = receipts
+            try:
+                result = function(*args, **kwargs)
+                if verified(result):
+                    empty_candidates = set()
+                    for root, path, info in receipts:
+                        try:
+                            delete_inventory(root, [(path, info)])
+                            empty_candidates.update(((root, path.parent), (root, path.parent.parent)))
+                        except (OSError, ValueError) as exc:
+                            text = f"安装成功，缓存保留：{path}；{exc}。请核对文件占用与权限。"
+                            logging.getLogger(__name__).warning(text)
+                            if tell is not None:
+                                tell(text, "warning")
+                    # 全部包清理后再移除空层级，避免后续回执访问已删除的父目录。
+                    for root, directory in sorted(empty_candidates, key=lambda item: len(item[1].parts), reverse=True):
+                        try:
+                            if directory != root and directory.exists():
+                                checked_path(root, directory)
+                                if not any(directory.iterdir()):
+                                    directory.rmdir()
+                        except (OSError, ValueError) as exc:
+                            text = f"安装成功，空缓存目录保留：{directory}；{exc}。"
+                            logging.getLogger(__name__).warning(text)
+                            if tell is not None:
+                                tell(text, "warning")
+                return result
+            finally:
+                _cache_transaction.receipts = previous
+                _cache_lock.release()
+        return run
+    return decorate
 
 
 _FEEDS = ("base", "packages", "luci")
@@ -240,12 +295,19 @@ def download_profile_packages(profile, installed, cache_dir, fetch=fetch_bytes,
     else:
         tell("安装包均已缓存，无需下载。", "info")
     root = Path(cache_dir) / profile.release / profile.package_arch
+    existing = root
+    while not existing.exists():
+        existing = existing.parent
+    checked_path(existing, existing)
     root.mkdir(parents=True, exist_ok=True)
+    checked_path(Path(cache_dir), root)
     paths = []
     total_count = len(missing)
     for position, package in enumerate(missing, start=1):
         _check_cancel(cancel_event)
         target = root / package.filename
+        if target.exists() or target.is_symlink():
+            checked_path(Path(cache_dir), target)
         if _valid_cached(target, package):
             tell(f"{package.name} 已缓存，跳过下载。", "info")
         else:
@@ -259,6 +321,9 @@ def download_profile_packages(profile, installed, cache_dir, fetch=fetch_bytes,
                 raise RuntimeError(f"安装包校验失败：{package.filename}。")
             tell(f"{package.name} 下载完成。", "success")
         paths.append(target)
+        receipts = getattr(_cache_transaction, "receipts", None)
+        if receipts is not None:
+            receipts.append((Path(cache_dir), target, checked_path(Path(cache_dir), target)))
     return paths
 
 

@@ -1,19 +1,22 @@
-"""跑包设置页：hashcat 路径、设备、字典、档位与保存目录。"""
+"""跑包设置页：hashcat 路径、设备、档位与保存目录。"""
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QCheckBox,
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QListWidget,
-    QListWidgetItem,
+    QListView,
+    QStyle,
+    QStyleOptionViewItem,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QHeaderView,
     QVBoxLayout,
     QWidget,
 )
@@ -25,16 +28,259 @@ from modules.main_pages.packet_capture.ui_helpers import (
     create_path_row,
 )
 from modules.main_pages.packet_capture.openwrt.resource_picker import OpenWrtResourcePicker
+from modules.common_widgets.resizable_list_panel import ResizableListPanel
+from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 
 
 _WORKLOAD_LABELS = ("节能", "标准", "高性能", "极限（可能卡顿）")
+
+
+class AdaptiveGpuCombo(QComboBox):
+    """仅扩展显卡弹出列表；每次打开按当前字体和模型重算，收起尺寸不变。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setView(QListView(self))
+        self.view().setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.currentTextChanged.connect(self.setToolTip)
+
+    def showPopup(self):
+        """测量代理的完整行宽并限制在当前屏幕内，避免快照更新后沿用旧宽度。"""
+        view = self.view()
+        view.ensurePolished()
+        option = QStyleOptionViewItem()
+        view.initViewItemOption(option)
+        width = 0
+        for row in range(self.count()):
+            index = self.model().index(row, self.modelColumn(), self.rootModelIndex())
+            width = max(width, view.itemDelegate().sizeHint(option, index).width())
+        margins = view.contentsMargins()
+        width += margins.left() + margins.right()
+        width += view.style().pixelMetric(QStyle.PM_ScrollBarExtent, None, view)
+        popup = view.window()
+        margins = popup.contentsMargins()
+        width += margins.left() + margins.right()
+        screen = self.screen().availableGeometry()
+        width = min(max(self.width(), width), screen.width())
+        view.setMinimumWidth(0)
+        view.setMaximumWidth(screen.width())
+        popup.setMinimumWidth(0)
+        popup.setMaximumWidth(screen.width())
+        super().showPopup()
+        # Qt 原生弹出定位完成后，同步约束窗口，包含右边缘和窄屏场景。
+        frame = popup.windowHandle().frameMargins()
+        width = min(width, screen.width() - frame.left() - frame.right())
+        popup.setFixedWidth(width)
+        popup.resize(width, min(popup.height(), screen.height() - frame.top() - frame.bottom()))
+        outer = popup.frameGeometry()
+        popup.move(max(screen.left(), min(outer.x(), screen.right() - outer.width() + 1)),
+                   max(screen.top(), min(outer.y(), screen.bottom() - outer.height() + 1)))
+
+
+class _LocalDictionaryDrop:
+    """两种来源视图共用本地 URL 校验，内部移动交给各自视图。"""
+
+    def can_edit(self):
+        """默认跟随视图状态；只读表格另行核对页面编辑许可。"""
+        return self.isEnabled()
+
+    def dragEnterEvent(self, event):
+        if not self.can_edit():
+            event.ignore()
+        elif event.source() is not self and event.mimeData().hasUrls():
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if not self.can_edit():
+            event.ignore()
+        elif event.source() is not self and event.mimeData().hasUrls():
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        if not self.can_edit():
+            event.ignore()
+        elif event.source() is self:
+            super().dropEvent(event)
+        elif event.mimeData().hasUrls():
+            urls = event.mimeData().urls()
+            if any(not url.isLocalFile() or url.host() for url in urls):
+                from modules.common_widgets.common_dialogs import MessageDialog
+                event.ignore()
+                MessageDialog("无法添加字典", "拖入内容包含远程 URL，请先下载到本机，再拖入本地文件或文件夹。", self.window()).exec()
+            elif self._add_paths([url.toLocalFile() for url in urls]):
+                event.setDropAction(Qt.CopyAction)
+                event.accept()
+            else:
+                event.ignore()
+        else:
+            event.ignore()
+
+
+class DictionaryListWidget(_LocalDictionaryDrop, QListWidget):
+    """字典工具使用的单列来源列表，保留其多文件选择和原有布局。"""
+
+    deleteRequested = Signal()
+
+    def __init__(self, parent, add_paths):
+        super().__init__(parent)
+        self._add_paths = add_paths
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Delete and self.isEnabled():
+            self.deleteRequested.emit()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+
+def add_source_file_list(parent, layout, add_paths, choose_files, remove_selected, tooltip, clear_all):
+    """装配工具页共用的来源列表和横排按钮；回调负责各页面的校验与保存。"""
+    widget = DictionaryListWidget(parent, add_paths)
+    widget.setObjectName("crackDictionaryList")
+    widget.setDragDropMode(QAbstractItemView.DropOnly)
+    widget.setSelectionMode(QAbstractItemView.ExtendedSelection)
+    widget.setToolTip(tooltip)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(6)
+    layout.addWidget(ResizableListPanel(widget, parent))
+    row = QHBoxLayout()
+    add = create_page_text_button(parent, "添加文件", tooltip)
+    remove = create_page_text_button(parent, "移除选中", "只移除列表中选中的引用，不删除文件。")
+    add.clicked.connect(choose_files)
+    remove.clicked.connect(remove_selected)
+    widget.deleteRequested.connect(remove_selected)
+    clear = create_page_text_button(parent, "全部移除", "清空列表引用，不删除任何磁盘文件。")
+    clear.setProperty("clearSourceFiles", True)
+    clear.clicked.connect(clear_all)
+    row.addWidget(add)
+    row.addWidget(remove)
+    row.addWidget(clear)
+    row.addStretch(1)
+    layout.addLayout(row)
+    return widget, add, remove
+
+
+class DictionaryTableWidget(_LocalDictionaryDrop, QTreeWidget):
+    """跑包来源的三列平面视图，内部移动整行并保持来源顺序。"""
+
+    orderChanged = Signal()
+    deleteRequested = Signal()
+
+    def __init__(self, parent, add_paths, *, can_edit=None):
+        super().__init__(parent)
+        self._add_paths = add_paths
+        self._edit_allowed = can_edit
+        self.setColumnCount(3)
+        self.setHeaderLabels(["字典名称", "大小", "所在位置"])
+        self.setRootIsDecorated(False)
+        self.setItemsExpandable(False)
+        self.setUniformRowHeights(True)
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.header().setSectionResizeMode(0, QHeaderView.Interactive)
+        self.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.header().setStretchLastSection(True)
+        self.setColumnWidth(0, 240)
+
+    def can_edit(self):
+        """视图保持可浏览时，修改仍须获得所属页面的即时许可。"""
+        return self.isEnabled() and (self._edit_allowed is None or self._edit_allowed())
+
+    def add_source(self, path, enabled=True, *, metadata=None, excluded_paths=()):
+        """显示来源元数据，不递归枚举文件夹或读取压缩正文。"""
+        from modules.crack_services.dictionary_sources import ARCHIVE_SUFFIXES
+        from modules.config_manager import BASE_DIR
+        path = Path(path)
+        try:
+            folder = metadata["folder"] if metadata is not None else path.is_dir()
+            number = metadata["size"] if metadata is not None else (None if folder else path.stat().st_size)
+            size = "文件夹" if folder else f"{number:,} 字节"
+            if not folder:
+                for unit in ("KiB", "MiB", "GiB", "TiB"):
+                    if number < 1024:
+                        break
+                    number /= 1024
+                    size = f"{number:,.1f} {unit}"
+        except OSError:
+            folder, size = False, "不可用"
+        icon = (str(BASE_DIR / "images" / "user_icons" / "icons_software" / "7z.png")
+                if path.suffix.lower() in ARCHIVE_SUFFIXES and not folder else
+                f":/icons/images/icons/cil-{'folder-open' if folder else 'file'}.png")
+        item = QTreeWidgetItem([path.name, size, str(path.parent)])
+        item.setFlags((item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsDropEnabled)
+        item.setCheckState(0, Qt.Checked if enabled else Qt.Unchecked)
+        item.setData(0, Qt.UserRole, str(path))
+        item.setData(0, Qt.UserRole + 1, icon)
+        item.setData(0, Qt.UserRole + 2, list(excluded_paths))
+        for column in range(3):
+            item.setToolTip(column, str(path))
+        self.addTopLevelItem(item)
+        from modules.dialog_theme import detect_light_theme
+        from modules.icon_utils import get_theme_icon
+        item.setIcon(0, get_theme_icon(icon, detect_light_theme(self)))
+
+    def refresh_icons(self):
+        """主题变化时复用应用图标着色，不访问磁盘来源。"""
+        from modules.dialog_theme import detect_light_theme
+        from modules.icon_utils import get_theme_icon
+        light = detect_light_theme(self)
+        previous = self.blockSignals(True)
+        try:
+            for row in range(self.topLevelItemCount()):
+                item = self.topLevelItem(row)
+                item.setIcon(0, get_theme_icon(item.data(0, Qt.UserRole + 1), light))
+        finally:
+            self.blockSignals(previous)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.StyleChange, QEvent.PaletteChange):
+            self.refresh_icons()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Delete:
+            if self.can_edit():
+                self.deleteRequested.emit()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def dropEvent(self, event):
+        if not self.can_edit():
+            event.ignore()
+        elif event.source() is self:
+            items = [self.topLevelItem(row) for row in range(self.topLevelItemCount())]
+            selected = [item for item in items if item.isSelected()]
+            target = self.itemAt(event.position().toPoint())
+            destination = self.indexOfTopLevelItem(target) if target else len(items)
+            if target and event.position().y() > self.visualItemRect(target).center().y():
+                destination += 1
+            before = [item for item in items[:destination] if item not in selected]
+            after = [item for item in items[destination:] if item not in selected]
+            ordered = before + selected + after
+            if selected and ordered != items:
+                while self.topLevelItemCount():
+                    self.takeTopLevelItem(0)
+                self.addTopLevelItems(ordered)
+                for item in selected:
+                    item.setSelected(True)
+                self.orderChanged.emit()
+            event.setDropAction(Qt.MoveAction)
+            event.accept()
+        else:
+            super().dropEvent(event)
 
 
 class CrackSettingsPage(QWidget):
     """跑包纯设置页，无信息窗口。
 
     参数 service 是跑包常驻服务（探测与基准走后台线程）；settings 是标准化
-    crack 配置。字典顺序即跑包顺序，拖拽排序；页面只收集配置，不启动 hashcat。
+    crack 配置；页面只收集执行设置，不启动 hashcat。
     """
 
     settingsChanged = Signal()
@@ -83,9 +329,7 @@ class CrackSettingsPage(QWidget):
 
         self._build_hashcat_card(content, root)
         self._build_device_card(content, root)
-        self._build_dictionary_card(content, root)
         self._build_run_card(content, root)
-        self._build_mask_card(content, root)
         root.addStretch(1)
 
         self.load_settings(settings)
@@ -137,7 +381,7 @@ class CrackSettingsPage(QWidget):
         self.gpu_radio = QCheckBox("GPU 跑包", card)
         self.gpu_radio.setObjectName("captureCheckBox")
         self.gpu_radio.setToolTip("用检测到的兼容显卡跑；右侧选显卡。虚拟显卡不等于可用 CUDA/OpenCL 设备。")
-        self.gpu_combo = QComboBox(card)
+        self.gpu_combo = AdaptiveGpuCombo(card)
         self.gpu_combo.setObjectName("captureComboBox")
         self.gpu_combo.setToolTip("一台电脑有多块显卡时选其中一块；自动用第一块。")
         self.compute_group = QButtonGroup(card)
@@ -177,38 +421,6 @@ class CrackSettingsPage(QWidget):
         self.gpu_combo.setEnabled(not cpu)
         self.workload_combo.setEnabled(not cpu)
 
-    def _build_dictionary_card(self, parent, root):
-        card, layout = create_capture_card(
-            parent, "密码字典",
-            "按从上到下逐个跑；拖拽排序，不勾选的跳过。字典越大越慢，建议先小后大。",
-        )
-        self.dict_list = QListWidget(card)
-        self.dict_list.setObjectName("crackDictionaryList")
-        self.dict_list.setMinimumHeight(240)
-        self.dict_list.setDragDropMode(QAbstractItemView.InternalMove)
-        self.dict_list.setDefaultDropAction(Qt.MoveAction)
-        self.dict_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.dict_list.setToolTip("拖拽调整顺序；勾选启用。顺序即跑包顺序。")
-        self.dict_list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.dict_list.customContextMenuRequested.connect(self._open_dict_menu)
-        layout.addWidget(self.dict_list)
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
-        self.dict_add_button = create_page_text_button(self, "添加字典", "选择字典文件或 ZIP/7Z/GZ 压缩包，可多选。")
-        self.dict_folder_button = create_page_text_button(self, "添加文件夹", "按相对路径排序使用文件夹中的字典；不复制原始文本。")
-        self.dict_remove_button = create_page_text_button(self, "移除选中", "移除选中的字典条目，不删文件。")
-        row.addWidget(self.dict_add_button)
-        row.addWidget(self.dict_folder_button)
-        row.addWidget(self.dict_remove_button)
-        layout.addLayout(row)
-        root.addWidget(card)
-        self.dict_list.itemChanged.connect(lambda _item: self.settingsChanged.emit())
-        self.dict_list.model().rowsMoved.connect(lambda *_args: self.settingsChanged.emit())
-        self.dict_add_button.clicked.connect(self._add_dictionaries)
-        self.dict_folder_button.clicked.connect(self._add_dictionary_folder)
-        self.dict_remove_button.clicked.connect(self._remove_dictionaries)
-
     def _build_run_card(self, parent, root):
         card, layout = create_capture_card(parent, "跑包策略", "档位越高越快，机器越卡；掩码为空则只跑字典。")
         self.workload_combo = QComboBox(card)
@@ -227,7 +439,7 @@ class CrackSettingsPage(QWidget):
         root.addWidget(card)
         self.workload_combo.currentIndexChanged.connect(lambda _index: self.settingsChanged.emit())
         self.output_dir.editingFinished.connect(self._normalize_output_dir)
-        self.output_dir_button.clicked.connect(lambda: self.resource_picker.choose_output_dir(self.output_dir))
+        self.output_dir_button.clicked.connect(self._choose_output_dir)
         self.auto_open_dir.toggled.connect(lambda _checked: self.settingsChanged.emit())
 
     # ---------------- 数据 ----------------
@@ -263,6 +475,9 @@ class CrackSettingsPage(QWidget):
                     break
         finally:
             self.gpu_combo.blockSignals(False)
+        for row in range(self.gpu_combo.count()):
+            self.gpu_combo.setItemData(row, self.gpu_combo.itemText(row), Qt.ToolTipRole)
+        self.gpu_combo.setToolTip(self.gpu_combo.currentText())
 
     def _apply_busy_state(self, snapshot):
         """按后台状态锁定检测/基准按钮并改字，结束自动恢复；只读快照。"""
@@ -282,104 +497,6 @@ class CrackSettingsPage(QWidget):
         if button.isEnabled() == bool(busy):
             button.setEnabled(not busy)
 
-    def _add_dictionaries(self):
-        try:
-            selected, _ = QFileDialog.getOpenFileNames(
-                self.window(), "添加密码字典", self._dictionary_start_dir(),
-                "字典与压缩包 (*.txt *.lst *.dic *.wordlist *.zip *.7z *.gz);;所有文件 (*.*)")
-        except (RuntimeError, OSError) as exc:
-            from modules.common_widgets.common_dialogs import MessageDialog
-            MessageDialog("添加字典失败", f"文件选择框无法打开：{exc}", self.window()).exec()
-            return
-        if not selected:
-            return
-        self._dictionary_dir = str(Path(selected[0]).parent)
-        self._append_dictionaries(selected)
-
-    def _dictionary_start_dir(self):
-        """回显上次选择目录，目录失效回退系统下载目录。"""
-        manager = self.resource_picker.settings_manager
-        path = manager.resolve_path(self._dictionary_dir) if self._dictionary_dir else None
-        return str(path if path and path.is_dir() else manager.resolve_path("{USER_DOWNLOADS}"))
-
-    def _add_dictionary_folder(self):
-        """添加文件夹引用，实际枚举和准备由后台完成。"""
-        selected = QFileDialog.getExistingDirectory(self.window(), "添加字典文件夹", self._dictionary_start_dir())
-        if selected:
-            self._dictionary_dir = selected
-            self._append_dictionaries([selected])
-
-    def _append_dictionaries(self, selected):
-        """按用户选择顺序添加引用并保存最近目录，不读取文件正文。"""
-        existing = {self.dict_list.item(row).data(Qt.UserRole) for row in range(self.dict_list.count())}
-        self.dict_list.blockSignals(True)
-        try:
-            added = 0
-            for path in selected:
-                if path in existing:
-                    continue
-                item = QListWidgetItem(Path(path).name, self.dict_list)
-                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                item.setCheckState(Qt.Checked)
-                item.setData(Qt.UserRole, path)
-                item.setToolTip(path)
-                existing.add(path)
-                added += 1
-        finally:
-            self.dict_list.blockSignals(False)
-        if added:
-            self.settingsChanged.emit()
-
-    def _remove_dictionaries(self):
-        for item in reversed(self.dict_list.selectedItems()):
-            self.dict_list.takeItem(self.dict_list.row(item))
-        self.settingsChanged.emit()
-
-    def _open_dict_menu(self, position):
-        from modules.dialog_theme import create_themed_menu, detect_light_theme
-
-        selected = self.dict_list.selectedItems()
-        menu = create_themed_menu(self, detect_light_theme(self))
-        top_action = menu.addAction("移动到最上面") if len(selected) == 1 else None
-        bottom_action = menu.addAction("移动到最下面") if len(selected) == 1 else None
-        menu.addSeparator()
-        delete_action = menu.addAction(f"删除（{len(selected)}）") if selected else None
-        locate_action = menu.addAction("打开文件所在位置") if len(selected) == 1 else None
-        chosen = menu.exec(self.dict_list.viewport().mapToGlobal(position))
-        if chosen is None:
-            return
-        if chosen == delete_action:
-            self._remove_dictionaries()
-        elif chosen == top_action:
-            self._move_dictionary(selected[0], 0)
-        elif chosen == bottom_action:
-            self._move_dictionary(selected[0], self.dict_list.count() - 1)
-        elif chosen == locate_action:
-            self._locate_dictionary(selected[0])
-
-    def _move_dictionary(self, item, row):
-        """把字典条目搬到指定行；勾选与路径原样保留。"""
-
-        current = self.dict_list.row(item)
-        if current == row:
-            return
-        taken = self.dict_list.takeItem(current)
-        self.dict_list.insertItem(row, taken)
-        self.dict_list.setCurrentItem(taken)
-        self.settingsChanged.emit()
-
-    def _locate_dictionary(self, item):
-        """用资源管理器定位字典文件（选中状态）；路径失效只提示不崩。"""
-
-        from modules.platform_services.windows_shortcuts import select_file_in_explorer
-        from modules.common_widgets.common_dialogs import MessageDialog
-
-        try:
-            path = self.resource_picker.settings_manager.resolve_path(str(item.data(Qt.UserRole) or ""))
-            select_file_in_explorer(path)
-        except (OSError, ValueError) as exc:
-            MessageDialog("定位字典失败", str(exc), self.window()).exec()
-
     def load_settings(self, settings):
         """从标准化配置回显全部控件；路径显示解析后的真实位置。"""
 
@@ -390,7 +507,6 @@ class CrackSettingsPage(QWidget):
             self.gpu_combo, self.workload_combo, self.auto_open_dir,
         )]
         data = settings if isinstance(settings, dict) else {}
-        self._dictionary_dir = str(data.get("dictionary_dir", "") or "")
         if self.settings_splitter is not None:
             self.settings_splitter.setSizes(data.get("settings_splitter_sizes", [825, 375]))
         try:
@@ -416,26 +532,8 @@ class CrackSettingsPage(QWidget):
             self.workload_combo.setCurrentIndex(max(0, min(int(workload) - 1, 3)))
         except (TypeError, ValueError):
             self.workload_combo.setCurrentIndex(2)
-        self.mask_edit.setText(str(data.get("mask", "") or ""))
-        self.dict_list.blockSignals(True)
-        try:
-            self.dict_list.clear()
-            for entry in (data.get("dictionaries") or []):
-                if not isinstance(entry, dict):
-                    continue
-                path = str(entry.get("path", "") or "")
-                if not path:
-                    continue
-                path = str(self.resource_picker.settings_manager.resolve_path(path))
-                item = QListWidgetItem(Path(path).name, self.dict_list)
-                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                item.setCheckState(Qt.Checked if entry.get("enabled", True) else Qt.Unchecked)
-                item.setData(Qt.UserRole, path)
-                item.setToolTip(path)
-        finally:
-            self.dict_list.blockSignals(False)
         self.output_dir.setText(
-            str(self.resource_picker.settings_manager.normalized_output_dir(data.get("output_dir", "")))
+            str(self.resource_picker.settings_manager.normalized_crack_output_dir(data.get("output_dir", "")))
         )
         self.auto_open_dir.setChecked(bool(data.get("auto_open_dir", True)))
         self.gpu_combo.setCurrentIndex(-1)
@@ -447,14 +545,6 @@ class CrackSettingsPage(QWidget):
 
         from modules.config_manager import make_portable_path
 
-        dictionaries = []
-        for row in range(self.dict_list.count()):
-            item = self.dict_list.item(row)
-            path = str(item.data(Qt.UserRole) or "")
-            if path:
-                dictionaries.append({"path": make_portable_path(path), "enabled": item.checkState() == Qt.Checked})
-        from modules.config_manager import make_portable_path
-
         raw_path = self.hashcat_path.text().strip()
         portable_path = raw_path if (not raw_path or raw_path.startswith("{")) else make_portable_path(raw_path)
         return {
@@ -463,48 +553,24 @@ class CrackSettingsPage(QWidget):
             "gpu_device": str(self.gpu_combo.currentData() or ""),
             "workload": self.workload_combo.currentIndex() + 1,
             "cpu_threads": int(self.cpu_core_combo.currentData() or 0),
-            "dictionaries": dictionaries,
-            "dictionary_dir": make_portable_path(self._dictionary_dir) if self._dictionary_dir else "",
             "settings_splitter_sizes": self.settings_splitter.sizes() if self.settings_splitter else [825, 375],
-            "mask": self.mask_edit.text().strip(),
-            "output_dir": self.output_dir.text().strip(),
+            "output_dir": self.resource_picker.settings_manager.portable_crack_output_dir(self.output_dir.text()),
             "auto_open_dir": self.auto_open_dir.isChecked(),
         }
 
-    def _build_mask_card(self, parent, root):
-        card, layout = create_capture_card(
-            parent, "自定义掩码",
-            "字典都跑完还没出结果时，按你写的格式再拼一轮。比如你知道密码是 8 位数字，"
-            "掩码就是 8 个 ?d；完全不知道就留空，只跑字典。",
-        )
-        self.mask_edit = QLineEdit(card)
-        self.mask_edit.setObjectName("captureLineEdit")
-        self.mask_edit.setPlaceholderText("如 ?d?d?d?d?d?d?d?d（8 位数字），留空只跑字典")
-        self.mask_edit.setToolTip("仅 GPU 支持；CPU 必须留空，否则启动时明确拒绝。")
-        layout.addLayout(create_form_row(card, "掩码格式", self.mask_edit, "字典之后追加跑的掩码；留空只跑字典。"))
-        cheat = QLabel(
-            "?l＝小写字母（a-z，一格一位）\n"
-            "?u＝大写字母（A-Z）\n"
-            "?d＝数字（0-9，比如生日、电话尾数）\n"
-            "?s＝符号（!@# 等）\n"
-            "?a＝上面全部混在一起\n"
-            "例子：?d?d?d?d?d?d?d?d＝试遍 8 位数字；"
-            "?l?l?l?l?d?d＝4 个小写字母加 2 个数字；"
-            "位数越长越慢，实际耗时取决于设备和记录；CPU 后端不支持掩码。",
-            card,
-        )
-        cheat.setObjectName("captureDescription")
-        cheat.setWordWrap(True)
-        layout.addWidget(cheat)
-        root.addWidget(card)
-        self.mask_edit.editingFinished.connect(lambda: self.settingsChanged.emit())
-
     def _normalize_output_dir(self):
         try:
-            normalized = self.resource_picker.settings_manager.normalized_output_dir(self.output_dir.text())
+            normalized = self.resource_picker.settings_manager.normalized_crack_output_dir(self.output_dir.text())
         except (OSError, ValueError) as exc:
             from modules.common_widgets.common_dialogs import MessageDialog
             MessageDialog("保存目录无效", f"无法使用该目录：{exc}。请选择有效的本地目录。", self).exec()
             return
         self.output_dir.setText(str(normalized))
         self.settingsChanged.emit()
+
+    def _choose_output_dir(self):
+        """跑包目录选择与手动输入走同一规则，取消不保存。"""
+        selected = QFileDialog.getExistingDirectory(self.window(), "选择跑包结果目录", self.output_dir.text())
+        if selected:
+            self.output_dir.setText(selected)
+            self._normalize_output_dir()

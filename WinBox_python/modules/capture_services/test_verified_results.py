@@ -173,6 +173,18 @@ class ResultTests(unittest.TestCase):
         self.service.set_verified_history({AP: {"artifact_paths": [RAW, CONVERTED]}})
         self.assertEqual(self.service.verified_results.apply(self.report()), {AP})
 
+    def test_new_result_replaces_missing_status_and_rejects_old_report(self):
+        from modules.capture_services.test_result_policy import saved
+
+        report = self.report()
+        self.service.verified_results.apply(report)
+        self.service._on_openwrt_handshake_succeeded(saved(path=CONVERTED).result)
+        self.assertFalse(self.service.verified_results.apply(report))
+        current = self.service.openwrt_snapshot.access_points[0]
+        self.assertEqual(current.capture_state, State.CAPTURED)
+        self.assertEqual(current.result_availability, "present")
+        self.assertIn(AP, self.service.verified_history_snapshot())
+
     def test_remaining_present_or_unknown_preserves_completion(self):
         for state in ("present", "unknown"):
             self.service.set_verified_history({AP: {"artifact_paths": [RAW], "hc22000_path": CONVERTED}})
@@ -183,6 +195,18 @@ class ResultTests(unittest.TestCase):
     def test_old_unresolved_history_is_not_cleared(self):
         self.service.set_verified_history({AP: {"cap_path": "saved.cap"}})
         self.assertFalse(self.service.verified_results.apply(self.report()))
+        self.assertIn(AP, self.service.verified_history_snapshot())
+
+    def test_oversized_named_path_remains_unknown_after_normalization(self):
+        oversized = "C:\\" + "a\\" * 260 + "saved.cap"
+        self.service.set_verified_history({AP: {"cap_path": oversized, "hc22000_path": CONVERTED}})
+        history = self.service.verified_history_snapshot()
+        self.assertEqual(CaptureSettingsManager._verified_history(history), history)
+        with patch(POLICY + ".check_local_files", side_effect=lambda paths, event:
+                   {path: FilePresence("missing") for path in paths}):
+            report = check_verified_results(*self.service.verified_results.freeze(), Event())
+        self.assertEqual(report.targets[AP], "unknown")
+        self.assertFalse(self.service.verified_results.apply(report))
         self.assertIn(AP, self.service.verified_history_snapshot())
 
     def test_unrelated_history_and_unverified_artifacts_are_untouched(self):
@@ -303,6 +327,7 @@ class ResultTests(unittest.TestCase):
                 self.assertEqual(capture.call_count, int(state == "missing"))
                 if state == "missing":
                     self.assertEqual(capture.call_args.args[2][0].bssid, AP)
+                    self.assertEqual(self.service.openwrt_snapshot.access_points[0].result_availability, "missing")
 
 
 if __name__ == "__main__":

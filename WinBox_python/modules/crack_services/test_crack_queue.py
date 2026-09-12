@@ -138,7 +138,8 @@ class CrackQueueFixture(unittest.TestCase):
         second = self.root / "second.22000"
         second.write_text("synthetic fixture", encoding="ascii")
         first = self.service.snapshot.targets[0]
-        self.service.snapshot = replace(self.service.snapshot, targets=(first, replace(first, hash_file=str(second))))
+        self.service.snapshot = replace(self.service.snapshot, targets=(first, replace(first, target_id="second", hash_file=str(second),
+            processed=False, status="pending")))
 
 
 class CrackQueueTests(CrackQueueFixture):
@@ -175,23 +176,24 @@ class CrackQueueTests(CrackQueueFixture):
         for mode in ("cpu", "gpu"):
             with self.subTest(mode=mode):
                 archive = self.lazy_sources(mode, hit=True)
-                self.service.reset_targets((0,))
+                self.service.reset_targets((self.service.snapshot.targets[0].target_id,))
                 self.query.return_value = subprocess.CompletedProcess([], 0, b"password".hex().encode())
                 with patch("modules.crack_services.dictionary_sources._extract", side_effect=AssertionError("unreached archive")):
                     self.assertTrue(self.service.start_async(self.options))
                     self.finish()
                 self.assertEqual(self.service.snapshot.targets[0].status, "cracked")
+                self.assertEqual(self.service.snapshot.targets[0].found_dictionary, "dict.txt")
                 self.assertTrue(archive.is_file())
                 self.assertFalse((self.root / "dictionary-cache").exists())
 
     def test_exhaustion_reaches_archive_and_multiple_targets_reuse_cache(self):
         from .dictionary_sources import _extract
+        self.two_targets()
         for mode in ("cpu", "gpu"):
             with self.subTest(mode=mode):
                 archive = self.lazy_sources(mode)
-                self.two_targets()
                 (self.root / "second.22000").write_bytes((self.root / "input.22000").read_bytes())
-                self.service.reset_targets((0, 1))
+                self.service.reset_targets(tuple(t.target_id for t in self.service.snapshot.targets))
                 observed = []
                 def extract(source, cache, cancel, progress):
                     # 前置字典已经执行，才允许到达该来源。
@@ -221,7 +223,7 @@ class CrackQueueTests(CrackQueueFixture):
             with self.subTest(mode=mode):
                 self.lazy_sources(mode)
                 self.two_targets()
-                self.service.reset_targets((0, 1))
+                self.service.reset_targets(tuple(t.target_id for t in self.service.snapshot.targets))
                 self.service._run_after_action.reset_mock()
                 def extract(source, cache, cancel, progress):
                     def stop(payload):
@@ -231,7 +233,7 @@ class CrackQueueTests(CrackQueueFixture):
                 with patch("modules.crack_services.dictionary_sources._extract", side_effect=extract):
                     self.assertTrue(self.service.start_async(self.options))
                     self.finish()
-                self.assertEqual([t.status for t in self.service.snapshot.targets], ["pending", "pending"])
+                self.assertEqual([t.status for t in self.service.snapshot.targets], ["interrupted", "pending"])
                 self.assertFalse(list((self.root / "dictionary-cache").glob("*")))
                 self.service._run_after_action.assert_not_called()
 
@@ -241,7 +243,7 @@ class CrackQueueTests(CrackQueueFixture):
                 archive = self.lazy_sources(mode)
                 archive.write_bytes(b"invalid archive")
                 self.two_targets()
-                self.service.reset_targets((0, 1))
+                self.service.reset_targets(tuple(t.target_id for t in self.service.snapshot.targets))
                 self.service._run_after_action.reset_mock()
                 self.assertTrue(self.service.start_async(self.options))
                 self.finish()
@@ -256,7 +258,8 @@ class CrackQueueTests(CrackQueueFixture):
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
         self.assertEqual(self.service.snapshot.targets[0].status, "exhausted")
-        self.assertEqual(self.service.snapshot.progress.hw, "CPU / OpenSSL")
+        from modules.platform_services.windows_compute_host import cpu_model_name
+        self.assertEqual(self.service.snapshot.progress.hw, cpu_model_name() or "CPU（型号不可用）")
         self.assertEqual(self.service.snapshot.progress.workers, "1")
         self.popen.assert_not_called()
         self.query.assert_not_called()
@@ -320,10 +323,12 @@ class CrackQueueTests(CrackQueueFixture):
         self.service._run_after_action.assert_not_called()
 
     def test_shutdown_in_terminal_notice_blocks_after_action(self):
+        self.service._run_after_action = CrackService._run_after_action.__get__(self.service)
         self.service.taskFinishedNotice.connect(lambda *_: self.service.shutdown())
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
-        self.service._run_after_action.assert_not_called()
+        self.assertIsNone(self.service.completion_action.deadline)
+        self.assertIsNone(self.service._background_job)
 
     def test_stopping_ignores_inflight_progress(self):
         self.service.snapshot = replace(self.service.snapshot, task_state="stopping")
@@ -358,6 +363,7 @@ class CrackQueueTests(CrackQueueFixture):
         self.finish()
         self.assertEqual(self.service.snapshot.task_state, "failed")
         self.assertIn("9", self.service.snapshot.last_error)
+        self.assertFalse(list(self.root.rglob("*.exhausted")))
         self.service._run_after_action.assert_not_called()
 
     def test_cracked_exit_without_result_is_failure(self):
@@ -366,6 +372,7 @@ class CrackQueueTests(CrackQueueFixture):
         self.finish()
         self.assertEqual(self.service.snapshot.task_state, "failed")
         self.assertEqual(self.service.snapshot.found_count, 0)
+        self.assertFalse(list(self.root.rglob("*.exhausted")))
         self.service._run_after_action.assert_not_called()
 
     def test_malformed_result_is_failure(self):
@@ -374,6 +381,7 @@ class CrackQueueTests(CrackQueueFixture):
         self.finish()
         self.assertEqual(self.service.snapshot.task_state, "failed")
         self.assertEqual(self.service.snapshot.found_count, 0)
+        self.assertFalse(list(self.root.rglob("*.exhausted")))
         self.service._run_after_action.assert_not_called()
 
     def test_parser_exception_cleans_live_process(self):
@@ -427,6 +435,8 @@ class CrackQueueTests(CrackQueueFixture):
         self.service._run_after_action.assert_not_called()
 
     def test_probe_missing_runtime_preserves_exit_and_output(self):
+        from modules.platform_services.windows_compute_host import WindowsComputeHost
+        patch("modules.crack_services.device_probe.probe_windows_compute_host", return_value=WindowsComputeHost()).start()
         output = "ATTENTION! No OpenCL, HIP or CUDA compatible platform found.\nRuntime diagnostic tail"
         with patch("modules.crack_services.device_probe._run_capture", side_effect=[
                 (0, "v7.1.2"), (4294967295, output)]):
@@ -466,7 +476,7 @@ class CrackQueueTests(CrackQueueFixture):
         restore.write_bytes(b"synthetic restore fixture")
         self.service.snapshot = replace(self.service.snapshot, targets=(replace(
             self.service.snapshot.targets[0], status="pending"),))
-        restore.with_suffix(".exhausted").unlink()
+        next(restore.parent.glob("dictionary-*.exhausted")).unlink()
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
         self.assertIn("--restore", self.args[-1])
@@ -475,18 +485,18 @@ class CrackQueueTests(CrackQueueFixture):
 
     def test_only_checked_and_second_run_without_restore(self):
         self.two_targets()
-        self.service.set_target_selected(self.service.snapshot.targets[0].hash_file, False)
+        self.service.set_target_selected(self.service.snapshot.targets[0].target_id, False)
         for _ in range(2):
             self.assertTrue(self.service.start_async(self.options))
             self.finish()
             self.assertEqual(self.service.snapshot.targets[0].status, "pending")
-            self.service.reset_targets((1,))
+            self.service.reset_targets((self.service.snapshot.targets[1].target_id,))
         self.assertEqual(len(self.args), 2)
         self.assertTrue(all("--restore" not in args for args in self.args))
         self.assertFalse(list(self.root.rglob("*.log")))
 
     def test_no_checked_target_rejected(self):
-        self.service.set_target_selected(self.service.snapshot.targets[0].hash_file, False)
+        self.service.set_target_selected(self.service.snapshot.targets[0].target_id, False)
         messages = []
         self.service.messageGenerated.connect(lambda text, _level: messages.append(text))
         self.assertFalse(self.service.start_async(self.options))
@@ -511,7 +521,7 @@ class CrackQueueTests(CrackQueueFixture):
         for version in (0, 2):
             (self.root / "input.22000").write_text(fixture(version=version), encoding="ascii")
             (self.root / "dict.txt").write_bytes(b"incorrect\npassword\n")
-            self.service.reset_targets((0,))
+            self.service.reset_targets((self.service.snapshot.targets[0].target_id,))
             self.assertTrue(self.service.start_async(self.options))
             self.finish()
             self.assertEqual(self.service.snapshot.targets[0].status, "cracked")
@@ -578,7 +588,7 @@ class CrackQueueTests(CrackQueueFixture):
         restore = Path(self.args[-1][self.args[-1].index("--restore-file-path") + 1])
         restore.write_bytes(b"synthetic checkpoint")
         (self.root / "dict.txt").write_text("changed dictionary content", encoding="ascii")
-        self.service.reset_targets((0,))
+        self.service.reset_targets((self.service.snapshot.targets[0].target_id,))
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
         self.assertNotIn("--restore", self.args[-1])
@@ -671,10 +681,12 @@ class CrackQueueTests(CrackQueueFixture):
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
         self.assertEqual(seen, [("cracked", True)])
+        Path(self.service.snapshot.targets[0].result_file).unlink()
         restarted = CrackService()
         restarted.configure_state(manager)
         self.assertEqual(restarted.password_for_display(restarted.snapshot.targets[0]), " fixture:password ")
-        self.assertNotIn("fixture:password", restarted._state_store.path.read_text(encoding="utf-8"))
+        self.assertIn("fixture:password", restarted._state_store.path.read_text(encoding="utf-8"))
+        self.assertNotIn("fixture:password", repr(restarted.saved_targets_snapshot()))
         restarted.deleteLater()
         self.service._run_after_action.assert_not_called()
 
@@ -699,7 +711,7 @@ class CrackQueueTests(CrackQueueFixture):
         self.assertTrue(all(t.elapsed_seconds > 0 for t in restarted.snapshot.targets))
         self.assertTrue(all(t.progress.job_text for t in restarted.snapshot.targets))
         before = restarted.snapshot.targets[0].progress
-        restarted.reset_targets((0,))
+        restarted.reset_targets((restarted.snapshot.targets[0].target_id,))
         self.assertEqual(restarted.snapshot.targets[0].progress, before)
         restarted._on_target_started(restarted.snapshot.targets[0].hash_file)
         self.assertEqual(restarted.snapshot.targets[0].progress.current, 0)
@@ -711,13 +723,95 @@ class CrackQueueTests(CrackQueueFixture):
         self.service.configure_state(CaptureSettingsManager(self.root / "settings.json"))
         store = self.service._state_store
         previous = store.path.read_bytes()
-        with patch.object(store, "save", side_effect=OSError("synthetic state disk full")):
+        with patch.object(store, "save", side_effect=OSError("synthetic state disk full")) as save:
             self.assertTrue(self.service.start_async(self.options))
             self.finish()
+            self.assertEqual(save.call_count, 1)
         self.assertEqual(store.path.read_bytes(), previous)
         self.assertEqual(self.service.snapshot.task_state, "failed")
         self.assertIn("synthetic state disk full", self.service.snapshot.last_error)
         self.service._run_after_action.assert_not_called()
+
+    def test_state_failure_start_rechecks_once_and_recovers_after_repair(self):
+        import ctypes
+        from modules.config_services.capture_settings_manager import CaptureSettingsManager
+        self.service.configure_state(CaptureSettingsManager(self.root / "settings.json"))
+        store = self.service._state_store
+        previous = store.path.read_bytes()
+        error = ctypes.WinError(5) if os.name == "nt" else PermissionError("access denied")
+        messages = []
+        self.service.messageGenerated.connect(lambda text, level: messages.append((text, level)))
+        original_replace = Path.replace
+        def replace_state(path, destination):
+            if destination == store.path:
+                raise error
+            return original_replace(path, destination)
+        with patch.object(Path, "replace", autospec=True, side_effect=replace_state) as replace_file:
+            self.assertTrue(self.service.start_async(self.options))
+            self.finish()
+            self.assertIn("stopping", self.states)
+            self.assertEqual(sum(call.args[1] == store.path for call in replace_file.call_args_list), 1)
+            self.assertEqual(self.service.snapshot.task_state, "failed")
+            self.assertEqual(store.path.read_bytes(), previous)
+            self.assertFalse(self.service.start_async(self.options))
+            self.assertEqual(sum(call.args[1] == store.path for call in replace_file.call_args_list), 2)
+            self.assertTrue(self.service._state_error)
+        self.service._run_after_action.assert_not_called()
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        self.assertEqual(self.service._state_error, "")
+        self.assertEqual(self.service.snapshot.last_error, "")
+        self.assertEqual(self.service.snapshot.task_state, "idle")
+        self.assertEqual(store.load()[0]["status"], "exhausted")
+        self.assertEqual(sum("保存目标状态失败" in text for text, _ in messages), 2)
+
+    def test_progress_updates_memory_without_fsync_until_target_finishes(self):
+        from modules.config_services.capture_settings_manager import CaptureSettingsManager
+        self.service.configure_state(CaptureSettingsManager(self.root / "settings.json"))
+        store = self.service._state_store
+        self.service._on_target_started(self.service.snapshot.targets[0].hash_file)
+        self.service.snapshot = replace(self.service.snapshot, task_state="running")
+        with patch.object(store, "save", wraps=store.save) as save:
+            for current in range(1, 20):
+                self.service._on_progress({"current": current, "total": 20, "guess": "fixture-secret"})
+            save.assert_not_called()
+            self.service._on_target_done({"index": 0})
+            save.assert_called_once()
+        self.assertEqual(store.load()[0]["progress"]["current"], 19)
+        self.assertNotIn("fixture-secret", store.path.read_text(encoding="utf-8"))
+        self.service.snapshot = replace(self.service.snapshot, task_state="idle")
+
+    def test_result_survives_terminal_state_failure_and_recovery(self):
+        from modules.config_services.capture_settings_manager import CaptureSettingsManager
+        self.service.configure_state(CaptureSettingsManager(self.root / "settings.json"))
+        self.options["output_dir"] = str(self.root / "results")
+        self.query.return_value = subprocess.CompletedProcess([], 0, b" fixture-password ".hex().encode())
+        store = self.service._state_store
+        real_save = store.save
+        notices, messages = [], []
+        self.service.passwordFound.connect(lambda *args: notices.append(args))
+        self.service.messageGenerated.connect(lambda text, level: messages.append(text))
+
+        def save(targets, groups=None, root_order=None):
+            if targets[0]["status"] == "cracked":
+                raise PermissionError("synthetic terminal replace failure")
+            real_save(targets, groups, root_order)
+
+        with patch.object(store, "save", side_effect=save):
+            self.assertTrue(self.service.start_async(self.options))
+            self.finish()
+        target = self.service.snapshot.targets[0]
+        self.assertEqual(self.service.password_for_display(target), " fixture-password ")
+        self.assertTrue(Path(target.result_file).is_file())
+        self.assertEqual(self.service.snapshot.task_state, "failed")
+        self.assertEqual(notices, [])
+        self.service._run_after_action.assert_not_called()
+        # 已完成目标不重算，但显式开始仍先补存内存中的结果引用。
+        self.assertFalse(self.service.start_async(self.options))
+        self.assertEqual(self.service._state_error, "")
+        self.assertEqual(store.load()[0]["status"], "cracked")
+        self.assertEqual(store.load()[0]["final_password"], " fixture-password ")
+        self.assertNotIn("fixture-password", "\n".join(messages))
 
     def test_live_cache_progress_without_newline_exceeds_startup_duration(self):
         import time
@@ -765,7 +859,7 @@ class CrackQueueTests(CrackQueueFixture):
             self.finish()
         self.assertIn("字典缓存准备", self.service.snapshot.last_error)
         self.assertIn("无法仅凭无输出判断驱动故障", self.service.snapshot.last_error)
-        self.service.reset_targets((0,))
+        self.service.reset_targets((self.service.snapshot.targets[0].target_id,))
         def stop(snapshot):
             if "字典缓存准备" in snapshot.progress.title and snapshot.task_state != "stopping":
                 self.service.stop_async()
@@ -774,6 +868,121 @@ class CrackQueueTests(CrackQueueFixture):
         self.finish()
         self.assertEqual(self.service.snapshot.targets[0].status, "pending")
         self.assertTrue(all(p.killed for p in self.processes))
+
+
+class CrackQueueDialogTests(CrackQueueFixture):
+    """真实队列接非模态结果入口，核验通知次数与保存边界。"""
+
+    def setUp(self):
+        super().setUp()
+        from PySide6.QtWidgets import QWidget
+        from modules.main_pages.packet_capture_page import PacketCapturePage
+        from modules.main_pages.packet_capture.crack.result_dialog import CrackResultDialog
+        from modules.common_widgets.common_dialogs import MessageDialog
+
+        self.page = QWidget()
+        self.page.crack_service = self.service
+        self.addCleanup(self.page.deleteLater)
+        self.modals = []
+        self.slot_errors = []
+        patch("sys.excepthook", side_effect=lambda *error: self.slot_errors.append(error)).start()
+        self.options.update(output_dir=str(self.root / "results"), auto_open_dir=False)
+        self.query.return_value = subprocess.CompletedProcess([], 0, b" fixture-password ".hex().encode())
+        self.service.passwordFound.connect(
+            lambda *args: PacketCapturePage._show_crack_password(self.page, *args))
+        self.service.taskFinishedNotice.connect(
+            lambda *args: PacketCapturePage._show_crack_result_notice(self.page, *args))
+
+        def show_summary(dialog):
+            self.modals.append("summary")
+            QWidget.show(dialog)
+
+        patch.object(MessageDialog, "show", new=show_summary).start()
+
+        def show(dialog):
+            self.modals.append("password")
+            self.assertEqual(dialog.password_edit.text(), " fixture-password ")
+            dialog._copy_password()
+            self.assertEqual(self.app.clipboard().text(), " fixture-password ")
+            self.assertTrue(Path(self.service.snapshot.targets[self.service.snapshot.current_index].result_file).is_file())
+            QWidget.show(dialog)
+            self.assertFalse(dialog.isModal())
+            # 即使用户尚未关闭结果窗，服务也必须正常收尾。
+            self.app.processEvents()
+
+        patch.object(CrackResultDialog, "show", new=show).start()
+        patch.object(CrackResultDialog, "exec", side_effect=AssertionError("modal result")).start()
+        self.addCleanup(self.app.clipboard().clear)
+
+    def tearDown(self):
+        super().tearDown()
+        self.assertEqual(self.slot_errors, [])
+
+    def test_single_success_only_password_modal_and_next_run_failure_summary(self):
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        self.assertEqual(self.modals, ["password"])
+        self.assertFalse(self.service._found_passwords)
+        self.service._run_after_action.assert_called_once()
+        self.service.reset_targets((self.service.snapshot.targets[0].target_id,))
+        self.query.return_value = subprocess.CompletedProcess([], 0, b"")
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        self.assertEqual(self.modals, ["password", "summary"])
+
+    def test_single_selected_among_history_and_unselected_targets(self):
+        self.two_targets()
+        first, second = self.service.snapshot.targets
+        self.service.snapshot = replace(self.service.snapshot, found_count=8, targets=(
+            first, replace(second, selected=False), replace(second, target_id="history", hash_file="history", status="cracked")))
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        self.assertEqual(self.modals, ["password"])
+
+    def test_multiple_success_keeps_summary(self):
+        self.two_targets()
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        self.assertEqual(self.modals, ["password", "password", "summary"])
+
+    def test_single_exhausted_keeps_summary(self):
+        self.query.return_value = subprocess.CompletedProcess([], 0, b"")
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        self.assertEqual(self.modals, ["summary"])
+
+    def test_single_failure_keeps_summary(self):
+        self.popen.side_effect = OSError("synthetic launch failure")
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        self.assertEqual(self.modals, ["summary"])
+
+    def test_result_write_failure_keeps_summary(self):
+        with patch.object(self.service, "_write_password_file", side_effect=OSError("synthetic disk full")):
+            self.assertTrue(self.service.start_async(self.options))
+            self.finish()
+        self.assertEqual(self.modals, ["summary"])
+        self.service._run_after_action.assert_not_called()
+
+    def test_cancelled_late_success_has_no_modals(self):
+        self.service.snapshotChanged.connect(
+            lambda snapshot: self.service.stop_async()
+            if snapshot.task_state != "stopping" and snapshot.targets[0].status == "cracked" else None)
+        self.assertTrue(self.service.start_async(self.options))
+        self.finish()
+        self.assertEqual(self.modals, [])
+        self.assertTrue(Path(self.service.snapshot.targets[0].result_file).is_file())
+        self.service._run_after_action.assert_not_called()
+
+    def test_error_after_password_keeps_summary(self):
+        done = self.service._on_queue_done
+        def late_error(payload):
+            done(dict(payload, failed=1, error="synthetic late failure"))
+        with patch.object(self.service, "_on_queue_done", side_effect=late_error):
+            self.assertTrue(self.service.start_async(self.options))
+            self.finish()
+        self.assertEqual(self.modals, ["password", "summary"])
+        self.service._run_after_action.assert_not_called()
 
 
 if __name__ == "__main__":

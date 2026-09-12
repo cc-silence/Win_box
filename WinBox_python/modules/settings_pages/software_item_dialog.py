@@ -4,7 +4,6 @@ from uuid import uuid4
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -13,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from modules.update_services.update_settings_manager import UpdateSettingsManager
+from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 from ..common_widgets.path_list_editor import PathListEditor
 from modules.common_widgets.frameless_dialog import FramelessDialog
 from .dialog_form_helpers import (

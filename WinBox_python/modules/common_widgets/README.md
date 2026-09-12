@@ -13,6 +13,36 @@
 - 如果某种 UI 结构或交互逻辑会出现两次以上，优先考虑提取公共控件。
 - 不为了复用过度抽象；职责清楚、未来还会用的东西才抽出来。
 
+## ResizableListPanel
+
+源码：`modules/common_widgets/resizable_list_panel.py`。用于列表/表格下方紧贴拖动手柄的紧凑面板；字典设置、字典工具待处理列表和格式转换输入列表共用。
+
+- `ResizableListPanel(view, parent=None, height=240)` 接管视图父对象；视图原有选择、拖放和按钮回调保持由调用方负责，按钮放在容器外原来的位置。
+- `set_panel_height(value)` 静默回显，`panel_height` 读取显式列表高度；范围 240..2000 逻辑像素，默认 240，不含 7px 手柄。列表和手柄之间零间距。
+- `heightChanged(int)` 只在一次有效拖动结束时通知；中途隐藏、禁用或失去鼠标抓取会取消并回到起始高度。页面使用独立配置字段，在加载、保存和标准化三处接线，不采集隐藏页面几何。
+- 样式键为 `QWidget#resizableListHandle` / `:hover`，明暗定义见 `themes/page_partials/packet_capture_{light,dark}.qss`。新增调用方复用此结构与样式，不在各页复制手柄实现。
+- `panel_height` 独立保存逻辑高度，不读取 `height()` 或 `minimumHeight()`；框架缩放或隐藏页面不应覆盖偏好。运行时只读是视图的业务许可，与容器高度调整独立；不要通过禁用整个视图阻止编辑，否则滚动条也会失效。
+- 容器纵向按内容固定，横向可伸展；卡片返回的内容布局使用 6px 间距、零内边距，保留卡片外层边距。不要把外层布局当成列表内容布局。
+
+## Checkbox Styles
+
+公共来源：`themes/checkbox_light.qss` / `checkbox_dark.qss`，通过 `modules.dialog_theme.checkbox_theme_stylesheet(light)` 读取并追加到最终 QSS。同一规则覆盖 `QCheckBox::indicator` 与 `QAbstractItemView::indicator`，使用已有勾选图片、尺寸和三态颜色，不包含 `QMenu` 指示器。
+
+多选下拉复用下方 `CommonComboBox` 与 `ComboPopupDelegate`，主题切换时刷新。模型 `Qt.CheckStateRole` 存储整数 0/1/2，事件由单一入口切换一次；不要复制页面专用 indicator QSS 或自绘勾选图标。
+
+验收应比较弹出视图实际 indicator 的尺寸和选中/未选中图像，不能只检查模型值或 QSS 字符串。拖动涂选复用 `checkbox_paint.py` 的 `CheckboxPaintController(view, column=0, can_edit=..., on_finished=...)`；只读视图保持启用，由 `can_edit(index)` 和 item flags 拦截修改，页面另外保护 Delete、排序及右键操作。
+
+## CommonComboBox
+
+源码：`modules/common_widgets/combo_box.py`。普通下拉直接替换 `QComboBox`；多选控件继承它，只实现选择数据和事件，不再复制弹出列表绘制。
+
+- 弹出列表尺寸和行间距唯一来源为 `themes/combo_popup.qss`，配色来自 `combo_popup_light.qss` / `combo_popup_dark.qss`。`combo_popup_stylesheet(light)` 同时组合公共复选框片段；下拉框勾选外框约 13px，表格勾选框仍为 16px。
+- 主窗口、设置弹窗和抓包页主题入口统一追加该片段，普通 Qt 下拉框也使用相同弹出样式。`CommonComboBox` 为独立 popup 显式加载片段，通过 `set_light_theme(light)` 更新。
+- `ComboPopupDelegate` 保留原生行内容，只解决 Qt 6.3 对 item-view 勾选样式的绕过，并补齐普通组合框代理的焦点留白。单选仍选中后关闭，多选由业务控件保持展开；通用类不读写配置。
+- 页面可保留收起控件的宽度、对齐和功能，但不要在页面 QSS 中重写 popup 配色或 indicator 尺寸。修改公共片段后重启应用，再验证单选、多选及实际鼠标/空格勾选。
+- 全局设置、软件项编辑、常用设置/命令、下载/更新居中选择、跑包设备/预设/完成动作及路由器工具均通过公共类创建（部分调用方使用 `CommonComboBox as QComboBox` 保留原局部名称）。替换 popup view 时使用公共 `setView()`，自动重接代理和主题，GPU 长名称列表的测量逻辑独立保留。
+- 带勾选的行不再调用原生勾选绘制后遮盖；先关闭原生勾选特征，再只绘制一次公共 indicator。像素回归需确认勾选变化只发生在单个 indicator 区域，防止内边距导致方框与圆框叠画。
+
 ## AutoHideScrollBar
 
 `AutoHideScrollBar` 是自动隐藏的垂直或水平滚动条。

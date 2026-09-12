@@ -33,6 +33,11 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+if __package__:
+    from .release_resources import is_hashcat_runtime_cache
+else:
+    from release_resources import is_hashcat_runtime_cache
+
 
 APP_NAME = "WinBox"
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -298,7 +303,8 @@ def clean_package_runtime_state() -> None:
     first_launch_marker.unlink(missing_ok=True)
     crack_state_path = PACKAGE_DIR / "config" / "capture_settings.crack-state.json"
     crack_state_path.write_text(
-        json.dumps({"version": 1, "targets": []}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps({"version": 2, "grouping_version": 2, "targets": [], "groups": [],
+                    "root_order": []}, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 
@@ -318,6 +324,19 @@ def clean_package_runtime_state() -> None:
         crack = capture_settings.get("crack")
         if isinstance(crack, dict):
             crack["targets"] = []
+            crack.pop("groups", None)
+            crack.pop("root_order", None)
+            crack.pop("grouping_version", None)
+            crack["dictionaries"] = []
+            crack["dictionary_presets"] = [{"id": "default", "name": "默认", "dictionaries": []}]
+            crack["selected_dictionary_presets"] = ["default"]
+            crack["editing_dictionary_preset"] = "default"
+            crack["compute_mode"] = "gpu"
+            crack["gpu_device"] = ""
+            # 开发机残留的分割尺寸合计可能只有几十像素；发布包删掉该键，
+            # 首次启动走代码默认比例，避免信息面板吞掉设置区。
+            crack.pop("settings_splitter_sizes", None)
+            crack.pop("info_splitter_sizes", None)
         capture_settings_path.write_text(
             json.dumps(capture_settings, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
@@ -391,16 +410,18 @@ def verify_capture_history(config_dir: Path | zipfile.Path) -> None:
     """只读校验发布目录或 ZIP 的配置，历史非空或格式无效时抛出 BuildError。"""
 
     for filename, fields in (
-        ("capture_settings.json", (("crack", "targets"), ("openwrt", "verified_bssids"))),
-        ("capture_settings.crack-state.json", (("targets",),)),
+        ("capture_settings.json", (("crack", "targets"), ("crack", "groups"),
+                                   ("crack", "root_order"), ("openwrt", "verified_bssids"))),
+        ("capture_settings.crack-state.json", (("targets",), ("groups",), ("root_order",))),
     ):
         path = config_dir / filename
-        if filename == "capture_settings.crack-state.json" and not path.is_file():
-            continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise BuildError(f"Cannot read release history config: {path}: {exc}") from exc
+        if filename == "capture_settings.crack-state.json" and data != {
+                "version": 2, "grouping_version": 2, "targets": [], "groups": [], "root_order": []}:
+            raise BuildError(f"Invalid or nonempty release target state: {path}")
         for field in fields:
             value = data
             for key in field:
@@ -626,9 +647,10 @@ def verify_packaged_hashcat() -> None:
 
     source = ROOT_DIR / "bin" / "hashcat"
     packaged = PACKAGE_DIR / "bin" / "hashcat"
+    verify_no_hashcat_cache(path.relative_to(PACKAGE_DIR) for path in PACKAGE_DIR.rglob("*"))
     checked = 0
     for path in source.rglob("*"):
-        if not path.is_file():
+        if not path.is_file() or is_hashcat_runtime_cache(path.relative_to(ROOT_DIR)):
             continue
         target = packaged / path.relative_to(source)
         if not target.is_file() or hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(target.read_bytes()).digest():
@@ -650,6 +672,22 @@ def verify_packaged_hashcat() -> None:
         elif result.stdout.strip() != version:
             raise BuildError("Packaged hashcat version differs from source.")
     log(f"hashcat {version}: {checked} resource files verified (SHA256)")
+
+
+def verify_no_hashcat_cache(paths) -> None:
+    """拒绝发布目录或 ZIP 内的运行缓存，路径由调用方提供。"""
+    for path in paths:
+        if is_hashcat_runtime_cache(path):
+            raise BuildError(f"Forbidden Hashcat runtime cache: {path}")
+
+
+def remove_packaged_hashcat_cache() -> None:
+    """仅移除发布副本中的已知缓存；源 bin 目录保持不变。"""
+    for prefix in (PACKAGE_DIR, RESOURCES_DIR, PACKAGE_DIR / "_internal"):
+        for relative in ("bin/hashcat/hashcat.dictstat2", "bin/hashcat/kernels"):
+            path = prefix / relative
+            if path.exists():
+                remove_path(path)
 
 
 def verify_packaged_ssh_dependencies() -> None:
@@ -1051,6 +1089,7 @@ def verify_zip(zip_path: Path) -> None:
             if bad is not None:
                 raise BuildError(f"交付 ZIP 校验失败：{bad}")
             names = archive.namelist()
+            verify_no_hashcat_cache(names)
             missing = []
             for required in (PACKAGE_DIR / "WinBox.exe", PACKAGE_DIR / "config" / "capture_settings.json"):
                 if f"{APP_NAME}/{required.relative_to(PACKAGE_DIR).as_posix()}" not in names:
@@ -1074,6 +1113,7 @@ def main() -> int:
         clean_old_outputs()
         run_pyinstaller()
         postprocess_package()
+        remove_packaged_hashcat_cache()
         make_package_paths_portable()
         clean_package_runtime_state()
         remove_unused_qt_dlls()

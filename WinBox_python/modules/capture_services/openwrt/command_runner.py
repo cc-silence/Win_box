@@ -95,3 +95,5 @@ class OpenWrtCommandRunner:
         except _transport_errors() as exc:
             channel.close()
             return RemoteCommandResult(command_name, -1, "".join(out_chunks), f"{type(exc).__name__}: {exc}")
+        finally:
+            channel.close()

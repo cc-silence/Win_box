@@ -51,6 +51,7 @@ class PacketCapturePage(QFrame):
         self.scale_manager = scale_manager
         self.settings_manager = settings_manager or CaptureSettingsManager()
         self.settings = self.settings_manager.load()
+        self._navigation_dirty = False
         self.light_theme = bool(light_theme)
         self.style_mgr = CapturePageStyleManager(self)
 
@@ -94,6 +95,12 @@ class PacketCapturePage(QFrame):
             "设备探测与基准测试信息会显示在这里。",
             "CPU 使用内置 OpenSSL 字典后端，无需 OpenCL；GPU 使用 Hashcat。检测设备和性能测试按当前 CPU/GPU 选择执行，CPU 适合小字典。",
         )
+        self.wordlist_info_panel = self._create_info_panel(
+            saved_font_delta, "字典任务进度、备份位置和错误信息会显示在这里。", "",
+        )
+        self.conversion_info_panel = self._create_info_panel(
+            saved_font_delta, "格式能力、来源转换结果及错误会显示在这里。", "",
+        )
         self.crack_service.configure_state(self.settings_manager)
         self.crack_tab = CrackPage(
             self.crack_service,
@@ -101,7 +108,10 @@ class PacketCapturePage(QFrame):
             self.crack_info_panel,
             self.tabs,
             settings_info_panel=self.crack_settings_info_panel,
+            tools_info_panel=self.wordlist_info_panel,
+            conversion_info_panel=self.conversion_info_panel,
         )
+        self.crack_service.update_preferences(self.crack_tab.collect_settings())
         self.openwrt_tab = OpenWrtPage(
             self.capture_service,
             self.settings["openwrt"],
@@ -118,14 +128,15 @@ class PacketCapturePage(QFrame):
 
         self.tabs.currentChanged.connect(self._save_current_tab)
         self.crack_tab.settingsChanged.connect(self._save_crack_settings)
+        self.crack_tab.navigationChanged.connect(self._save_crack_settings)
         self.crack_tab.actionRequested.connect(self._handle_crack_action)
         self.crack_tab.deleteTargets.connect(self._delete_crack_targets)
         self.crack_tab.retryTargets.connect(self._retry_crack_targets)
         self.crack_tab.clearFinished.connect(self._clear_finished_crack_targets)
         self.crack_tab.exportTargets.connect(self._export_crack_targets)
         self.crack_service.messageGenerated.connect(self.crack_info_panel.append_info)
-        self.crack_service.settingsMessageGenerated.connect(self.crack_settings_info_panel.append_info)
-        self.crack_service.taskFinishedNotice.connect(self._show_task_result_notice)
+        self.crack_service.settingsMessageGenerated.connect(self._append_crack_settings_info)
+        self.crack_service.taskFinishedNotice.connect(self._show_crack_result_notice)
         self.crack_service.passwordFound.connect(self._show_crack_password)
         self.crack_service.targetsChanged.connect(self._save_crack_settings)
         self.crack_service.resultDirectoryRequested.connect(self._open_crack_result_directory)
@@ -154,6 +165,11 @@ class PacketCapturePage(QFrame):
         )
         self.style_mgr.set_light_theme(self.light_theme)
 
+    def _append_crack_settings_info(self, text, level):
+        """检测与基准共用显示过滤，服务原始消息保持不变。"""
+        from modules.main_pages.packet_capture.crack.diagnostic_display import format_settings_diagnostic
+        self.crack_settings_info_panel.append_info(format_settings_diagnostic(text), level)
+
     def _create_info_panel(self, font_delta, placeholder, default_text):
         """创建抓包页统一样式的信息窗口，不连接服务信号。"""
 
@@ -181,10 +197,16 @@ class PacketCapturePage(QFrame):
 
         MessageDialog(str(title), str(text), self).exec()
 
-    def _save_crack_settings(self):
+    def _save_crack_settings(self, navigation=None):
         """保存跑包普通设置；字典顺序、设备、档位与目标列表一起落盘，不含密码。"""
 
+        if navigation is not None:
+            # 导航先留在页面状态，随下一次设置保存或页面释放一次落盘。
+            self.settings["crack"]["last_tab"] = navigation
+            self._navigation_dirty = True
+            return
         self.settings["crack"].update(self.crack_tab.collect_settings())
+        self.crack_service.update_preferences(self.settings["crack"])
         self.settings["crack"]["targets"] = self.crack_service.saved_targets_snapshot()
         self._save_settings_with_feedback()
 
@@ -212,6 +234,11 @@ class PacketCapturePage(QFrame):
     def _handle_crack_action(self, action):
         """在主线程处理跑包页动作；确认与配置保存都在 worker 启动前完成。"""
 
+        if action == "import_folder":
+            directory = QFileDialog.getExistingDirectory(self.window(), "导入文件夹", self._crack_import_start_dir())
+            if directory:
+                self.crack_service.prepare_import_async((directory,), self._crack_settings())
+            return
         if action == "import":
             self._import_crack_files()
             return
@@ -272,16 +299,13 @@ class PacketCapturePage(QFrame):
 
         from pathlib import Path
 
-        from modules.config_services.capture_settings_manager import (
-            CAPTURE_OUTPUT_DIR_NAME,
-        )
-
         try:
             base = Path(str(CaptureSettingsManager.resolve_path(output_dir)))
+            if base.name.casefold() == "导出包":
+                return str(base)
+            base = CaptureSettingsManager.normalized_crack_output_dir(output_dir)
         except (OSError, ValueError):
             return str(Path.home())
-        if base.name.casefold() == CAPTURE_OUTPUT_DIR_NAME.casefold():
-            base = base.parent
         if base.name.casefold() != "导出包":
             base = base / "导出包"
         return str(base)
@@ -289,29 +313,41 @@ class PacketCapturePage(QFrame):
     def _export_crack_targets(self, indexes):
         """右键导出选中的跑包目标；格式由用户在弹窗选择。"""
 
-        from modules.crack_services.export_package import export_targets
-        from modules.main_pages.packet_capture.crack.export_dialog import ExportPackageDialog
+        from modules.crack_services.export_package import ExportBackgroundJob
+        from modules.main_pages.packet_capture.crack.export_dialog import ExportPackageDialog, ExportProgressDialog
 
-        targets = [self.crack_service.snapshot.targets[index]
-                   for index in tuple(indexes or ())
-                   if 0 <= index < len(self.crack_service.snapshot.targets)]
+        if self.crack_service.is_busy or self.crack_service._shutting_down:
+            self.crack_info_panel.append_info("跑包服务忙，稍后再导出。", "warning")
+            return
+        selected = set(indexes or ())
+        targets = tuple(target for target in self.crack_service.snapshot.targets if target.target_id in selected)
         if not targets:
             return
         settings = self.crack_tab.collect_settings()
         default_dir = self._export_default_dir(settings.get("output_dir"))
-        dialog = ExportPackageDialog(targets, default_dir, self.window())
+        preflight = ExportBackgroundJob("preflight", (targets,))
+        progress = ExportProgressDialog(preflight, self.crack_service, self.window())
+        try:
+            if progress.exec() != progress.Accepted:
+                return
+        finally:
+            progress.deleteLater()
+        dialog = ExportPackageDialog(targets, default_dir, self.window(), preflight.result)
         if dialog.exec() != ExportPackageDialog.Accepted:
+            dialog.deleteLater()
             return
         picked = dialog.result()
+        allow_partial = dialog.allow_partial
+        dialog.deleteLater()
         if picked is None:
             return
         fmt, out_dir = picked
-        exported, notes = export_targets(targets, fmt, out_dir)
-        for note in notes:
-            self.crack_info_panel.append_info(note, "info")
-        if exported:
-            self.crack_info_panel.append_info(
-                f"已导出 {len(exported)} 个文件到：{out_dir}", "success")
+        job = ExportBackgroundJob("export", (targets, fmt, out_dir, allow_partial))
+        progress = ExportProgressDialog(job, self.crack_service, self.window())
+        try:
+            progress.exec()
+        finally:
+            progress.deleteLater()
 
     def _import_crack_files(self):
         """选择握手文件并导入；cap 信号名先按包内信标自动识别，缺失才弹窗。
@@ -322,10 +358,9 @@ class PacketCapturePage(QFrame):
 
         from pathlib import Path
 
-        from modules.crack_services.hash_import import suggest_cap_ssids, supported_suffixes
-        from modules.main_pages.packet_capture.crack.ssid_dialog import SsidConfirmDialog
+        from modules.crack_services.hash_import import supported_file_patterns
 
-        suffixes = " ".join(f"*{suffix}" for suffix in supported_suffixes())
+        suffixes = " ".join(supported_file_patterns())
         selected, _ = QFileDialog.getOpenFileNames(
             self.window(), "导入握手包", self._crack_import_start_dir(),
             f"握手包 ({suffixes});;所有文件 (*.*)")
@@ -335,25 +370,8 @@ class PacketCapturePage(QFrame):
 
         self.settings["crack"]["import_dir"] = make_portable_path(Path(selected[0]).parent)
         self._save_settings_with_feedback()
-        caps = [path for path in selected if Path(path).suffix.lower() in {".cap", ".pcap", ".pcapng"}]
-        others = [path for path in selected if path not in caps]
-        ssid_map = {}
-        if caps:
-            ssid_map = {key: value for key, value in suggest_cap_ssids(caps).items() if value}
-            missing = [path for path in caps if str(Path(path)) not in ssid_map]
-            if missing:
-                dialog = SsidConfirmDialog(missing, self)
-                if dialog.exec() != SsidConfirmDialog.Accepted:
-                    return
-                ssid_map.update({key: value for key, value in dialog.ssid_map().items() if value})
-            else:
-                names = ", ".join(sorted({ssid for ssid in ssid_map.values()}))
-                self.crack_info_panel.append_info(f"信号名已从包内信标自动识别：{names}。", "info")
-        ready = list(caps) + others
-        if not ready:
-            return
         settings = self._crack_settings()
-        if not self.crack_service.import_files_async(ready, settings, ssid_map):
+        if not self.crack_service.prepare_import_async(selected, settings):
             self.crack_info_panel.append_info("跑包服务忙，稍后再试。", "warning")
 
     def _crack_import_start_dir(self):
@@ -382,12 +400,12 @@ class PacketCapturePage(QFrame):
         from modules.main_pages.packet_capture.crack.result_dialog import CrackResultDialog
 
         password = self.crack_service.take_found_password(key)
-        dialog = CrackResultDialog(display, password, result_file, self)
-        try:
-            dialog.exec()
-        finally:
-            dialog.password_edit.clear()
-            dialog.deleteLater()
+        dialog = CrackResultDialog(display, password, result_file)
+        self.crack_service.completion_action.show_result(dialog)
+
+    def _show_crack_result_notice(self, title, text):
+        """完成摘要非模态显示，不阻塞服务终局和电源倒计时。"""
+        self.crack_service.completion_action.show_result(MessageDialog(str(title), str(text)))
 
     def _open_crack_result_directory(self, directory):
         """响应已保存结果的目录请求，打开失败只在信息窗报告。"""
@@ -402,7 +420,7 @@ class PacketCapturePage(QFrame):
         settings = self.crack_tab.collect_settings()
         try:
             directory = Path(
-                str(CaptureSettingsManager.normalized_output_dir(settings.get("output_dir")))
+                str(CaptureSettingsManager.normalized_crack_output_dir(settings.get("output_dir")))
             )
             directory.mkdir(parents=True, exist_ok=True)
         except Exception as exc:
@@ -1230,7 +1248,10 @@ class PacketCapturePage(QFrame):
         """保存抓包配置，失败时说明文件、原因和建议处理方式。"""
 
         try:
+            self.settings["crack"]["wordlist_tools"] = self.crack_service.wordlist_tools.preferences
+            self.settings["crack"]["handshake_conversion"] = self.crack_service.handshake_conversion.preferences
             self.settings = self.settings_manager.save(self.settings)
+            self._navigation_dirty = False
             # 保存会返回全新标准化字典，页面持有的 OpenWrt 配置引用必须同步更新，
             # 否则后续高级 Pin 和内部标签仍读取保存前旧对象。
             self.openwrt_tab.settings = self.settings["openwrt"]
@@ -1268,18 +1289,24 @@ class PacketCapturePage(QFrame):
         """应用主窗口最新缩放管理器并刷新页面尺寸和字体。"""
 
         for panel in (self.info_panel, self.settings_info_panel, self.signal_info_panel,
-                        self.crack_info_panel, self.crack_settings_info_panel):
+                        self.crack_info_panel, self.crack_settings_info_panel, self.wordlist_info_panel, self.conversion_info_panel):
             panel._scale_manager = self.scale_manager
         self.style_mgr.apply_scale()
 
     def has_background_activity(self):
         """返回常驻抓包或跑包服务是否忙，用于页面空闲回收判断。"""
 
-        return self.capture_service.is_busy or self.crack_service.is_busy
+        return self.capture_service.is_busy or self.crack_service.has_activity
 
     def dispose(self):
         """页面级空闲释放前断开长期服务信号，不停止后台抓包与跑包会话。"""
 
+        if self._navigation_dirty:
+            try:
+                self.settings_manager.save_crack_navigation(self.settings["crack"]["last_tab"])
+                self._navigation_dirty = False
+            except (OSError, ValueError) as exc:
+                self.crack_info_panel.append_info(f"保存标签位置失败：{exc}；请检查配置文件及目录权限。", "error")
         self.openwrt_tab.settings_page.cancel_preview()
         self.openwrt_tab.dispose()
         self.crack_tab.dispose()
@@ -1294,8 +1321,8 @@ class PacketCapturePage(QFrame):
                 self._confirm_openwrt_fingerprint
             )
             self.crack_service.messageGenerated.disconnect(self.crack_info_panel.append_info)
-            self.crack_service.settingsMessageGenerated.disconnect(self.crack_settings_info_panel.append_info)
-            self.crack_service.taskFinishedNotice.disconnect(self._show_task_result_notice)
+            self.crack_service.settingsMessageGenerated.disconnect(self._append_crack_settings_info)
+            self.crack_service.taskFinishedNotice.disconnect(self._show_crack_result_notice)
             self.crack_service.passwordFound.disconnect(self._show_crack_password)
             self.crack_service.targetsChanged.disconnect(self._save_crack_settings)
             self.crack_service.resultDirectoryRequested.disconnect(self._open_crack_result_directory)

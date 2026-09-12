@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from modules.config_manager import BASE_DIR, THEMES_DIR
-from modules.dialog_theme import checkbox_theme_stylesheet, replace_light_theme_qss_icons
+from modules.dialog_theme import combo_popup_stylesheet, extract_selector_property, replace_light_theme_qss_icons
 from modules.icon_utils import generate_dark_icon_file
 from modules.main_pages.base_page_styles import (
     dark_base_page_stylesheet,
@@ -43,7 +43,7 @@ class CapturePageStyleManager:
         page.light_theme = bool(enabled)
         self._apply_styles()
         for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel,
-                        page.crack_info_panel, page.crack_settings_info_panel):
+                        page.crack_info_panel, page.crack_settings_info_panel, page.wordlist_info_panel, page.conversion_info_panel):
             panel.set_light_theme(enabled)
         from modules.common_widgets.sweep_button import SweepButton
         for button in page.findChildren(SweepButton):
@@ -90,9 +90,12 @@ class CapturePageStyleManager:
             body_pt,
             self.page.scale_manager,
         ).replace("__FONT_FAMILY__", font_family(self.page.scale_manager))
-        # 公共复选框唯一来源，追加到末尾覆盖页面残留规则；否则设置页的勾选框
-        # 回退到原生样式，与设置窗口不一致。
-        return f"{stylesheet}\n\n{checkbox_theme_stylesheet(light)}"
+        base = (light_base_page_stylesheet("", self.page.scale_manager) if light else
+                dark_base_page_stylesheet(self.page.scale_manager))
+        header_background = extract_selector_property(base, "QHeaderView::section", "background-color", "palette(button)")
+        stylesheet = stylesheet.replace("__TABLE_HEADER_BG__", header_background)
+        # 公共控件片段追加到末尾，复选框与下拉列表均与主窗口、设置窗口同源。
+        return f"{stylesheet}\n\n{combo_popup_stylesheet(light)}"
 
     def _apply_styles(self):
         page = self.page
@@ -113,6 +116,9 @@ class CapturePageStyleManager:
         # 初始化、主窗口主题和缩放入口可能给出同一份 QSS，避免重复 polish 整棵控件树。
         if page.styleSheet() != stylesheet:
             page.setStyleSheet(stylesheet)
+        from modules.common_widgets.combo_box import CommonComboBox
+        for combo in page.findChildren(CommonComboBox):
+            combo.set_light_theme(page.light_theme)
         for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel,
-                        page.crack_info_panel, page.crack_settings_info_panel):
+                        page.crack_info_panel, page.crack_settings_info_panel, page.wordlist_info_panel, page.conversion_info_panel):
             panel.refresh_font()

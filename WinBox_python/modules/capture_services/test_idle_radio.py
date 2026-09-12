@@ -319,6 +319,7 @@ class SettingsAndPageTests(unittest.TestCase):
                     service._shutting_down = False
                     service.task_controller.busy = False
                     service.task_controller.begin.return_value = Event()
+                    service.verified_results.freeze.return_value = ({}, (), 0, "")
                     service.openwrt_backend.snapshot = snapshot
                     self.assertTrue(CaptureService.scan_openwrt_wifi_async(service, settings))
                     operation = service._start_openwrt_worker.call_args.args[1]

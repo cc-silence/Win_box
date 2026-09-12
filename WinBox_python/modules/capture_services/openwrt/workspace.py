@@ -48,7 +48,7 @@ class CaptureWorkspaceFactory:
         """返回本地/远端同名会话目录，拒绝空或含路径分隔符的 ID。"""
 
         safe_id = str(session_id or "").strip()
-        if not safe_id or any(char in safe_id for char in "/\\"):
+        if not safe_id or safe_id in {".", ".."} or any(char in safe_id for char in "/\\"):
             raise ValueError("抓包会话 ID 不合法。")
         return CaptureWorkspace(
             safe_id,
@@ -68,6 +68,8 @@ class CaptureWorkspaceManager:
         """创建本地和远端唯一目录；不删除已有目录。"""
 
         workspace.local_dir.mkdir(parents=True, exist_ok=True)
+        from modules.capture_services.local_cache_cleanup import register_session
+        register_session(workspace)
         result = self.command_runner.run(
             "create_capture_workspace",
             f"mkdir -p {quote_argument(str(workspace.remote_dir))} && "
@@ -83,6 +85,11 @@ class CaptureWorkspaceManager:
         return workspace
 
     def download_atomic(self, remote_path, local_path, cancel_event=None):
+        """保护共享 SFTP 的整个下载事务，避免并发读取同一协议流。"""
+        with self.ssh_client.transfer(cancel_event):
+            return self._download_atomic(remote_path, local_path, cancel_event)
+
+    def _download_atomic(self, remote_path, local_path, cancel_event=None):
         """下载到 `.part` 后原子替换，失败保留旧正式文件。
 
         单次传输上限 120 秒、通道无响应上限 10 秒；下载回调和重试边界检查取消。
@@ -128,6 +135,11 @@ class CaptureWorkspaceManager:
         raise RuntimeError(f"下载远端文件失败（已重试）：{last_error}") from last_error
 
     def upload_atomic(self, local_path, remote_path, cancel_event=None):
+        """保护共享 SFTP 的完整上传、改名和失败清理事务。"""
+        with self.ssh_client.transfer(cancel_event):
+            return self._upload_atomic(local_path, remote_path, cancel_event)
+
+    def _upload_atomic(self, local_path, remote_path, cancel_event=None):
         """先上传为 `.part` 再远端改名，避免抓包工具读取到半写入的过滤文件。"""
 
         local_path = Path(local_path)

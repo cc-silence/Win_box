@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -59,6 +60,7 @@ class TransferDeadlineTests(unittest.TestCase):
         self.path = Path(self.tmp.name) / "result.cap"
         self.path.write_bytes(b"previous verified bytes")
         self.ssh = Mock()
+        self.ssh.transfer.side_effect = lambda event: nullcontext()
         self.sftp = self.ssh.open_sftp.return_value
         self.manager = CaptureWorkspaceManager(self.ssh, Mock())
         self.event = Event()

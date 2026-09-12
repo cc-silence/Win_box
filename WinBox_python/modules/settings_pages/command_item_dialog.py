@@ -3,7 +3,6 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -14,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from modules.command_services.command_resource_service import COMMAND_SCRIPT_DIR, CommandResourceService
+from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 from modules.config_manager import BASE_DIR, ConfigManager, IMAGES_DIR, resolve_portable_path
 from modules.config_services.command_items_manager import CommandItem
 from modules.common_widgets.common_dialogs import MessageDialog

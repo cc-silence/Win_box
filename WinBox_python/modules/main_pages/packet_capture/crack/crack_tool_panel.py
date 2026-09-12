@@ -1,14 +1,16 @@
 """跑包工作页右侧操作栏：导入、开始、暂停、取消、清空、跑完动作与结果入口。"""
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QComboBox, QGroupBox, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGroupBox, QLabel, QVBoxLayout, QWidget
+from modules.common_widgets.combo_box import CommonComboBox
 
 from modules.main_pages.page_action_buttons import create_page_text_button
 from modules.crack_services.hashcat_runner import HashcatRunner
+from .dictionary_preset_widgets import DictionaryPresetCombo
 
 
 _AFTER_ACTIONS = ("none", "sleep", "hibernate", "shutdown")
-_AFTER_LABELS = ("无操作", "睡眠", "休眠", "关机（60 秒倒计时）")
+_AFTER_LABELS = ("无操作", "睡眠", "休眠", "关机")
 
 
 class CrackToolPanel(QWidget):
@@ -32,30 +34,37 @@ class CrackToolPanel(QWidget):
 
         task_group, task_layout = self._group("跑包任务")
         self.import_button = self._button(task_group, "导入握手包", "import")
+        self.import_folder_button = self._button(task_group, "导入文件夹", "import_folder")
+        self.import_folder_button.setToolTip("递归导入文件夹中的支持文件，整个文件夹归入一个分组。")
         self.import_button.setToolTip("导入 cap/pcap/pcapng/22000/hccapx；cap 类先校验再转 22000。")
         self.start_button = self._button(task_group, "开始跑包", "start")
-        self.start_button.setToolTip("按设置页的字典顺序逐个跑；跑完一个自动跑下一个。")
+        self.start_button.setToolTip("按勾选预设的标签顺序及各自字典顺序运行；重叠路径和本目标已跑完的字典自动跳过。可换预设继续未出结果的目标。")
         self.pause_button = self._button(task_group, "暂停", "pause")
         self.pause_button.setToolTip("请求暂停/继续。" if HashcatRunner.SUPPORTS_PAUSE else "当前 Windows 后台启动方式不支持控制台暂停；可取消，是否可续跑以已有有效检查点为准。")
         self.stop_button = self._button(task_group, "取消", "stop")
         self.stop_button.setToolTip("停止当前任务；仅已有有效检查点可续跑，强制停止可能丢失最近进度。")
-        for button in (self.import_button, self.start_button, self.pause_button, self.stop_button):
+        for button in (self.import_button, self.import_folder_button, self.start_button, self.pause_button, self.stop_button):
             task_layout.addWidget(button)
         root.addWidget(task_group)
 
-        manage_group, manage_layout = self._group("目标管理")
-        self.clear_button = self._button(manage_group, "清空未开始", "clear")
-        self.clear_button.setToolTip("移除待跑/失败/已跑完的目标；正在跑的不动。")
-        manage_layout.addWidget(self.clear_button)
-        root.addWidget(manage_group)
+        preset_group, preset_layout = self._group("字典预设")
+        self.preset_combo = DictionaryPresetCombo(preset_group)
+        self.preset_combo.setToolTip("勾选本次使用的预设，可多选；默认全选。编辑标签不控制运行选择。运行中修改只影响下次启动。")
+        self._preset_ids = []
+        self._selected_presets = set()
+        self._preset_names = {}
+        self.preset_combo.selectionChanged.connect(self._presets_changed)
+        preset_layout.addWidget(self._field_label("运行预设", preset_group))
+        preset_layout.addWidget(self.preset_combo)
+        root.addWidget(preset_group)
 
         after_group, after_layout = self._group("跑包完成后")
-        self.after_combo = QComboBox(after_group)
+        self.after_combo = CommonComboBox(after_group)
         self.after_combo.setObjectName("captureComboBox")
         self.after_combo.addItems(_AFTER_LABELS)
         self.after_combo.setToolTip(
-            "队列彻底跑完（非取消）后执行：睡眠/休眠立即执行；关机给 60 秒倒计时，"
-            "管理员终端执行 shutdown /a 可取消。结果文件先落盘再执行动作。")
+            "队列正常完成、结果保存后显示 30 秒倒计时，可点击取消或关闭窗口。"
+            "运行和倒计时期间可修改选择；改为无操作会取消，切换动作不重新计时。")
         after_layout.addWidget(self._field_label("完成后动作", after_group))
         after_layout.addWidget(self.after_combo)
         root.addWidget(after_group)
@@ -73,6 +82,11 @@ class CrackToolPanel(QWidget):
         """回显跑完动作。"""
 
         data = settings if isinstance(settings, dict) else {}
+        from modules.config_services.capture_settings_manager import CaptureSettingsManager
+        presets = CaptureSettingsManager.normalize_dictionary_presets(data)
+        self._selected_presets = set(presets["selected_dictionary_presets"])
+        self._preset_ids = [p["id"] for p in presets["dictionary_presets"]]
+        self.sync_presets(presets["dictionary_presets"])
         action = str(data.get("after_action", "none") or "none")
         self.after_combo.setCurrentIndex(
             _AFTER_ACTIONS.index(action) if action in _AFTER_ACTIONS else 0)
@@ -81,7 +95,22 @@ class CrackToolPanel(QWidget):
         """返回跑完动作选择。"""
 
         index = max(0, self.after_combo.currentIndex())
-        return {"after_action": _AFTER_ACTIONS[min(index, len(_AFTER_ACTIONS) - 1)]}
+        return {"after_action": _AFTER_ACTIONS[min(index, len(_AFTER_ACTIONS) - 1)],
+                "selected_dictionary_presets": [identity for identity in self._preset_ids if identity in self._selected_presets]}
+
+    def sync_presets(self, presets):
+        """同步名称与顺序，新建预设默认加入运行选择，保留已有空选择。"""
+        ids = [p["id"] for p in presets]
+        self._selected_presets.update(set(ids) - set(self._preset_ids))
+        self._selected_presets.intersection_update(ids)
+        self._preset_ids = ids
+        self._preset_names = {p["id"]: p["name"] for p in presets}
+        self.preset_combo.set_presets(presets, self._selected_presets)
+
+    def _presets_changed(self, identities):
+        """多选变更保存一次；完成后动作仍使用独立下拉。"""
+        self._selected_presets = set(identities)
+        self.settingsChanged.emit()
 
     def _button(self, parent, text, action):
         # 高度统一由跑包页 QSS 专属规则控制（路由器页的 20px 紧凑规则不适用这里），
@@ -118,8 +147,9 @@ class CrackToolPanel(QWidget):
 
         busy = task_state in {"starting", "running", "paused", "stopping"}
         self._set_enabled(self.import_button, not busy)
-        self._set_enabled(self.clear_button, not busy and has_targets)
+        self._set_enabled(self.import_folder_button, not busy)
         self._set_enabled(self.start_button, not busy and has_targets)
+        self.start_button.setText("跑包中……" if busy else "开始跑包")
         self.pause_button.setText("继续" if paused else "暂停")
         self.pause_button.setProperty("captureAction", "resume" if paused else "pause")
         self._set_enabled(self.pause_button, HashcatRunner.SUPPORTS_PAUSE and busy and task_state not in {"stopping", "starting"})

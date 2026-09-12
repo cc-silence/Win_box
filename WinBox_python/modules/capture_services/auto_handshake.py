@@ -27,6 +27,7 @@ class AutoHandshakeRequest:
     generate_22000: bool
     mask_ssid: bool
     mask_bssid: bool
+    parallel_radios: bool = False
 
     @classmethod
     def from_selection(cls, access_points, settings, completed_bssids=()):
@@ -70,6 +71,7 @@ class AutoHandshakeRequest:
             bool(settings.get("generate_22000", True)),
             bool(settings.get("mask_ssid_column", False)),
             bool(settings.get("mask_bssid_column", False)),
+            settings.get("auto_parallel_radios") is True,
         )
 
     def backend_settings(self):
@@ -91,6 +93,7 @@ class AutoHandshakeRequest:
             "allow_radio_takeover": False,
             "handshake_rounds": 1,
             "handshake_rounds_infinite": False,
+            "auto_parallel_radios": self.parallel_radios,
         }
 
 

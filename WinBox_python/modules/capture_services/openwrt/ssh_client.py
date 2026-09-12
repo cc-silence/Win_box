@@ -1,9 +1,11 @@
 """OpenWrt SSH/SFTP 会话所有者。"""
 
 from dataclasses import dataclass
+from contextlib import contextmanager
 import base64
 import hashlib
 import threading
+import time
 
 
 class HostKeyConfirmationRequired(RuntimeError):
@@ -81,6 +83,25 @@ class OpenWrtSshClient:
         self._port = 22
         self._user = ""
         self._lock = threading.RLock()
+        self._transfer_lock = threading.Lock()
+
+    @contextmanager
+    def transfer(self, cancel_event=None, timeout=120):
+        """串行保护共享 SFTP 的完整事务，等待有界且响应任务取消。"""
+        deadline = time.monotonic() + timeout
+        acquired = False
+        try:
+            while not acquired:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("等待文件传输已取消。")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("等待共享文件传输超时，请缩短采集时间后重试。")
+                acquired = self._transfer_lock.acquire(timeout=min(0.1, remaining))
+            yield
+        finally:
+            if acquired:
+                self._transfer_lock.release()
 
     @property
     def connected(self):

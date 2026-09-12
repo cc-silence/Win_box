@@ -186,8 +186,9 @@ class InputRegressions(unittest.TestCase):
             self.assertFalse(rejected, notes)
             with self.assertRaises(ValueError):
                 converter.normalize_hccapx_record(damaged)
-            rejected, notes = export_targets(targets, "hccapx", self.root / "bad-export")
-            self.assertFalse(rejected, notes)
+            exported, notes = export_targets(targets, "hccapx", self.root / "independent-export")
+            self.assertEqual(len(exported), 1, notes)
+            self.assertEqual(Path(exported[0]).read_bytes(), raw)
             self.assertEqual(source.read_bytes(), damaged)
 
     def _synthetic_hccapx_record(self, **overrides):

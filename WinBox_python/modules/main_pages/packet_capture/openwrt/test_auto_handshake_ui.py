@@ -10,6 +10,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
 from modules.capture_services import test_auto_handshake_service as fixtures
 from modules.capture_services.test_auto_handshake import point
+from modules.capture_services.parallel_handshake import ParallelProgress
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
 from modules.main_pages.packet_capture_page import PacketCapturePage
 
@@ -144,6 +145,58 @@ class AutoUiTests(unittest.TestCase):
         self.assertIn(before.auto_summary, self.page.info_panel.info_box.toPlainText())
         self.assertTrue(tools.open_dir_button.property("hasCaptureResult"))
         self.assertEqual(tools.auto_handshake_button.text(), "开始自动抓包")
+
+    def test_parallel_setting_save_rebuild_cancel_and_frozen_execution_both_themes(self):
+        from modules.capture_services.backends.openwrt_backend import HandshakeBatchResult
+
+        for light in (False, True):
+            self.service.set_openwrt_access_points((point(), point(2)))
+            self.service.set_verified_history({})
+            self.manager.save({"openwrt": dict(self.settings, auto_parallel_radios=False)})
+            tools = self.build(light, 760)
+            options = self.page.openwrt_tab.settings_page
+            self.assertFalse(options.auto_parallel_radios.isChecked())
+            options.auto_parallel_radios.setChecked(True)
+            self.assertTrue(self.manager.load()["openwrt"]["auto_parallel_radios"])
+            self.dispose_page()
+            tools = self.build(light, 760)
+            self.assertTrue(self.page.openwrt_tab.settings_page.auto_parallel_radios.isChecked())
+            self.page.openwrt_tab.tabs.setCurrentIndex(2)
+            self.page.openwrt_tab.settings_page.scroll_area.ensureWidgetVisible(
+                self.page.openwrt_tab.settings_page.auto_parallel_radios)
+            self.app.processEvents()
+            self.assertFalse(self.page.grab().isNull())
+            self.page.openwrt_tab.tabs.setCurrentIndex(1)
+            self.dialog.return_value.exec.return_value = 0
+            QTest.mouseClick(tools.auto_handshake_button, Qt.LeftButton)
+            self.assertIn("多网卡", self.dialog.call_args.args[1])
+            self.assertFalse(self.service.task_controller.busy)
+
+            self.dialog.return_value.exec.return_value = 1
+            gate = Event()
+
+            def parallel(backend, settings, targets, event, progress, message):
+                self.assertTrue(settings["auto_parallel_radios"])
+                self.assertFalse(settings["active_deauth"])
+                progress(ParallelProgress(2, 2, 0, 2, (("phy0", "capturing"), ("phy1", "capturing"))))
+                self.assertTrue(gate.wait(3))
+                return HandshakeBatchResult(event.is_set(), ())
+
+            with patch(fixtures.AUTO + ".capture_parallel", side_effect=parallel) as parallel_call:
+                QTest.mouseClick(tools.auto_handshake_button, Qt.LeftButton)
+                self.wait_for(lambda: "2/2" in self.service.openwrt_snapshot.progress.title)
+                self.page.openwrt_tab.settings_page.auto_parallel_radios.setChecked(False)
+                self.dispose_page()
+                tools = self.build(light, 760)
+                self.assertIn("2/2", self.service.openwrt_snapshot.progress.title)
+                self.assertEqual(tools.auto_handshake_button.text(), "停止自动抓包")
+                QTest.mouseClick(tools.auto_handshake_button, Qt.LeftButton)
+                gate.set()
+                self.finish()
+                parallel_call.assert_called_once()
+            self.assertFalse(self.manager.load()["openwrt"]["auto_parallel_radios"])
+            self.assertEqual(self.service.openwrt_snapshot.auto_outcome, "cancelled")
+            self.dispose_page()
 
 
 if __name__ == "__main__":

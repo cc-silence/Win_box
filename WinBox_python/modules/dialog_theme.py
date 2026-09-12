@@ -23,8 +23,8 @@ _THEME_TEXT_CACHE = {}
 def build_base_stylesheet(config_manager, light_theme=False, theme_name=None, scale_manager=None):
     """构建指定主题的通用弹窗基础 QSS。
 
-    返回的最终 QSS 会在主题和设置片段之后追加公共复选框规则，确保主窗口、设置窗口和
-    所有继承 FramelessDialog 的弹窗只从同一份明暗复选框片段读取样式。
+    返回的最终 QSS 在主题和设置片段之后追加公共复选框与下拉列表规则，
+    确保主窗口、设置窗口和 FramelessDialog 弹窗使用同一套公共片段。
     """
     theme_stylesheet = theme_stylesheet_text(config_manager, theme_name)
     fallback_stylesheet = fallback_settings_stylesheet(theme_name, light_theme)
@@ -35,7 +35,7 @@ def build_base_stylesheet(config_manager, light_theme=False, theme_name=None, sc
 
     if is_light_theme(theme_name, light_theme):
         base_stylesheet = replace_light_theme_qss_icons(base_stylesheet)
-    base_stylesheet = f"{base_stylesheet}\n\n{checkbox_theme_stylesheet(is_light_theme(theme_name, light_theme))}"
+    base_stylesheet = f"{base_stylesheet}\n\n{combo_popup_stylesheet(is_light_theme(theme_name, light_theme))}"
 
     if scale_manager is None:
         return base_stylesheet
@@ -118,6 +118,14 @@ def theme_stylesheet_text(config_manager, theme_name):
     if theme_path is None:
         return ""
     return _read_stylesheet_text(theme_path)
+
+
+def combo_popup_stylesheet(light_theme):
+    """组合公共勾选图像、下拉列表尺寸和明暗配色；主窗口、弹窗及公共组件共用。"""
+    filename = "combo_popup_light.qss" if light_theme else "combo_popup_dark.qss"
+    return "\n\n".join((checkbox_theme_stylesheet(light_theme),
+                         _read_stylesheet_text(THEMES_DIR / "combo_popup.qss"),
+                         _read_stylesheet_text(THEMES_DIR / filename)))
 
 
 def _read_stylesheet_text(path):

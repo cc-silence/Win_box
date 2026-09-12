@@ -30,7 +30,10 @@ class QuickLauncherFeature(ResidentFeature):
     def start(self, runtime):
         self.runtime = runtime
         if self.hotkey is None: self.hotkey = WindowsGlobalHotkey(self.toggle)
-        self.hotkey.register(runtime.config.get("launcher", "hotkey", fallback="Alt+Shift+F"))
+        if ConfigManager.bool_value(runtime.config.get("launcher", "hotkey_enabled", fallback="true")):
+            self.hotkey.register(runtime.config.get("launcher", "hotkey", fallback="Alt+Shift+F"))
+        else:
+            self.hotkey.unregister()
     def stop(self):
         if self.hotkey: self.hotkey.unregister()
         if self.dialog:
@@ -65,6 +68,11 @@ class ResidentRuntime(QObject):
         self._capture_service = None
         # 跑包同理：页面释放不能中断 hashcat 会话，服务由运行时按需持有。
         self._crack_service = None
+        from modules.cache_maintenance import CacheMaintenance
+        self.cache_maintenance = CacheMaintenance(self)
+        self.cache_maintenance.activityChanged.connect(self._cache_activity_changed)
+        self._cache_startup_started = False
+        self._cache_exit_started = False
         # 防火墙审计属于进程级后台任务，不应由会被待机释放的 MainWindow 持有。
         self._startup_firewall_controller = StartupFirewallController(self)
         self._startup_firewall_controller.activity_changed.connect(self.notify_activity_changed)
@@ -105,13 +113,30 @@ class ResidentRuntime(QObject):
             from modules.crack_services.crack_service import CrackService
             from modules.config_services.capture_settings_manager import CaptureSettingsManager
             self._crack_service = CrackService(self)
+            self._crack_service.startup_maintenance = self.cache_maintenance
+            self.cache_maintenance.activityChanged.connect(self._crack_service.activityChanged)
+            self.cache_maintenance.warning.connect(self._crack_service.messageGenerated)
             self._crack_service.configure_state(CaptureSettingsManager())
             self._crack_service.activityChanged.connect(self.notify_activity_changed)
         return self._crack_service
     def start(self, background=False):
+        if not self._cache_startup_started:
+            from modules.config_services.capture_settings_manager import CAPTURE_SETTINGS_FILE
+            from .startup_cache_cleanup import cleanup_startup_caches, startup_cache_roots
+            self._cache_startup_started = True
+            crack_root, update_root = startup_cache_roots()
+            self.cache_maintenance.start(lambda cancel: cleanup_startup_caches(
+                cancel, self.cache_maintenance.warning.emit, CAPTURE_SETTINGS_FILE, crack_root, update_root))
         self._background_mode = background; self.apply_settings()
-        if background and not self.has_features(): QTimer.singleShot(0, QApplication.instance().quit)
+        if background and not self.has_features(): self.exit_application()
         elif not background: self.show_main_window()
+
+    def _cache_activity_changed(self):
+        """维护结束后继续退出事务，否则重算常驻活动。"""
+        if self._exiting:
+            self._finish_exit()
+        else:
+            self.notify_activity_changed()
 
     def start_startup_firewall_audit(self):
         """启动一次联网组件防火墙审计。
@@ -181,7 +206,21 @@ class ResidentRuntime(QObject):
         if dialog is not None:
             dialog.apply_theme(theme_name)
     def apply_launcher_hotkey(self, text):
-        if self.has_features(): self.quick_feature().hotkey.register(text)
+        """按最新配置应用快捷命令热键；开关关闭时注销热键不再拦截按键。
+
+        参数：text 是设置页保存的一组快捷键。
+        返回值：无。
+        副作用：开关开启时注册 Windows 全局热键，关闭时释放已注册热键。
+        调用限制：设置页保存后经 launcherHotkeyChanged 触发；此处重读磁盘配置，
+        保证开关状态与刚保存的一致，不依赖可能滞后的内存配置。
+        """
+        if not self.has_features():
+            return
+        self.config = self.config_manager.load()
+        if ConfigManager.bool_value(self.config.get("launcher", "hotkey_enabled", fallback="true")):
+            self.quick_feature().hotkey.register(text)
+        else:
+            self.quick_feature().hotkey.unregister()
     def attach_main_window(self, window): self._timer.stop(); self.main_window = window
     def show_main_window(self):
         if self._exiting: return
@@ -194,7 +233,7 @@ class ResidentRuntime(QObject):
         # 用户可能关闭了快捷命令常驻，但抓包会话仍需在托盘后台继续。只有既没有
         # 常驻功能、也没有抓包活动时才直接退出，不能因隐藏主窗口中断抓包。
         capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
-        crack_busy = bool(self._crack_service is not None and self._crack_service.is_busy)
+        crack_busy = bool(self._crack_service is not None and self._crack_service.has_activity)
         if not self.has_features() and not capture_busy and not crack_busy: self.exit_application(); return
         self.notify_activity_finished()
     def notify_activity_finished(self):
@@ -208,7 +247,7 @@ class ResidentRuntime(QObject):
             self._timer.stop()
             return
         capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
-        crack_busy = bool(self._crack_service is not None and self._crack_service.is_busy)
+        crack_busy = bool(self._crack_service is not None and self._crack_service.has_activity)
         if not self.has_features() and not capture_busy and not crack_busy:
             # 抓包是唯一临时后台活动时，任务结束后应恢复“无常驻功能则退出”的约定，
             # 不能留下用户无法从任务状态理解的空托盘进程。
@@ -260,6 +299,8 @@ class ResidentRuntime(QObject):
         不应阻止主页面释放。
         """
         blockers = []
+        if self.cache_maintenance.active:
+            blockers.append("缓存维护仍在运行")
         if self._download_service is not None:
             tasks = self._download_service.main_window_blocking_tasks
             if tasks:
@@ -272,8 +313,8 @@ class ResidentRuntime(QObject):
             blockers.append("启动防火墙审计仍在运行")
         if self._capture_service is not None and self._capture_service.is_busy:
             blockers.append("抓包任务或环境检测仍在运行")
-        if self._crack_service is not None and self._crack_service.is_busy:
-            blockers.append("跑包任务仍在运行")
+        if self._crack_service is not None and self._crack_service.has_activity:
+            blockers.append("跑包、字典工具或格式转换任务仍在运行")
         if self.main_window is not None:
             detailed = getattr(self.main_window, "memory_cleanup_blockers", None)
             if callable(detailed):
@@ -313,6 +354,7 @@ class ResidentRuntime(QObject):
         if self._download_service is not None:
             self._download_service.stop()
         if self._capture_service is not None:
+            self._capture_service.activityChanged.connect(self._finish_exit)
             self._capture_service.shutdown()
         if self._crack_service is not None:
             self._crack_service.activityChanged.connect(self._finish_exit)
@@ -320,8 +362,19 @@ class ResidentRuntime(QObject):
         self._finish_exit()
 
     def _finish_exit(self):
-        """跑包进程完成取消清理后再结束事件循环，主线程不等待 worker。"""
-        if self._crack_service is not None and self._crack_service.is_busy:
+        """抓包及跑包任务完成取消清理后再结束事件循环。"""
+        if self.cache_maintenance.active:
+            return
+        if self._capture_service is not None and self._capture_service.is_busy:
+            return
+        if self._crack_service is not None and self._crack_service.has_activity:
+            return
+        if not self._cache_exit_started:
+            from modules.capture_services.local_cache_cleanup import capture_cache_roots, cleanup_capture_caches
+            self._cache_exit_started = True
+            roots = capture_cache_roots()
+            self.cache_maintenance.start(lambda cancel: cleanup_capture_caches(
+                roots, cancel, self.cache_maintenance.warning.emit))
             return
         self.tray_controller.close()
         if self.main_window: self.main_window.prepare_for_runtime_dispose(); self.main_window.deleteLater(); self.main_window = None

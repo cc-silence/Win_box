@@ -30,6 +30,23 @@ def format_duration(seconds):
     return (f"{days}天 " if days else "") + f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
+def password_speed(value):
+    """仅在展示边界转换单位，后端数值及解析协议保持原样。"""
+    return f"每秒 {max(0, value):,.1f}".removesuffix(".0") + " 个密码"
+
+
+def benchmark_summary(text):
+    """从原始基准提取吞吐，调优参数留在诊断正文。"""
+    speeds = []
+    for line in str(text).splitlines():
+        if not re.match(r"Speed\.#(?:\d+|\*)", line):
+            continue
+        match = re.search(r"(\d+(?:\.\d+)?\s*[kMGT]?(?:H/s|candidates/s))\b", line)
+        if match and (parsed := parse_speed(match[1])):
+            speeds.append(password_speed(parsed[0]))
+    return "；".join(speeds[:8])
+
+
 def normalize_eta(text):
     """提取 Hashcat 括号内相对时长；未知日期不能伪造为剩余秒数。"""
     text = str(text)

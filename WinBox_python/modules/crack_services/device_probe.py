@@ -132,13 +132,17 @@ def _parse_devices(text):
             records.append(current)
             continue
         if current is not None:
-            field = re.match(r"(Type|Name)\.*\s*:\s*(.+)", stripped, re.IGNORECASE)
+            field = re.match(r"(Type|Name|Memory\.Total)\.*\s*:\s*(.+)", stripped, re.IGNORECASE)
             if field:
                 key, value = field.groups()
                 if key.lower() == "name":
                     current["name"] = value.strip()
-                else:
+                elif key.lower() == "type":
                     current["kind"] = "cpu" if "CPU" in value.upper() else "gpu" if "GPU" in value.upper() else "unknown"
+                else:
+                    memory = re.match(r"([\d.]+)\s*(MB|GB|MiB|GiB)\b", value, re.I)
+                    if memory:
+                        current["memory_mb"] = float(memory[1]) * (1024 if memory[2].lower().startswith("g") else 1)
     for item in records:
         if item["kind"] == "unknown" and item["backend"].upper() in {"CUDA", "HIP", "METAL"}:
             item["kind"] = "gpu"

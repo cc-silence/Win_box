@@ -95,12 +95,15 @@ class ProgressMetricsTests(unittest.TestCase):
         self.send(100, phase_id="compute", current=1000, total=10000, speed="100 H/s", eta="00:01:30")
         self.send(110, current=2000, total=10000)
         self.assertTrue(self.service.set_paused(True))
+        self.assertEqual(self.service.snapshot.task_state, "running")
+        self.send(110, paused=True, active_at=110)
         before = self.service.snapshot.progress
         paused = self.send(170, phase_id="late-fragment", current=0, total=10,
                            speed="0 H/s", eta="", hw="different device")
         self.assertEqual(paused, before)
         self.assertEqual((paused.speed, paused.average_speed, paused.eta), ("100.0 H/s", 100, "00:01:30"))
         self.assertTrue(self.service.set_paused(False))
+        self.send(170, paused=False, active_at=170)
         progress = self.send(180, current=3000, total=10000)
         self.assertEqual(progress.average_speed, 100)
         self.assertEqual(self.service.snapshot.targets[0].elapsed_seconds, 20)
@@ -130,7 +133,7 @@ class ProgressMetricsTests(unittest.TestCase):
         self.assertEqual(progress.speed, "357.9 kH/s")
         self.assertEqual(progress.total, 5_000_000_000)
         self.assertEqual(progress.eta, "01:02:00")
-        self.assertEqual(progress.hw, "#1 / #2")
+        self.assertEqual(progress.hw, "")
         self.assertEqual(progress.temperature, "65.0°C / 66.0°C")
         self.assertEqual(progress.core_clock, "1800.0MHz / 1810.0MHz")
         self.clock.return_value = 160
@@ -146,12 +149,74 @@ class ProgressMetricsTests(unittest.TestCase):
         protocol.feed(b"Speed.#1.........: 12.3 MH/s (1ms) @ Thr:256\r\nSpeed.#*.........: N/A\r\n\r\n")
         self.assertEqual(self.service.snapshot.progress.speed, "12.3 MH/s")
 
+    def test_late_fields_publish_without_blank_or_reusing_counter_samples(self):
+        runner = HashcatRunner(None, self.service._on_progress)
+        runner._block, runner._recent_lines = {}, deque(maxlen=200)
+        runner._last_emit = 0
+        protocol = HashcatOutputProtocol(lambda line: runner._parse_status_line(line, "fixture"), lambda *_: None)
+        protocol.feed(b"Speed.#1.........: 100 H/s\r\nProgress.........: 1000/10000\r\n")
+        self.clock.return_value = 110
+        protocol.feed(b"Progress.........: 2000/10000\r\n")
+        self.assertEqual(self.service.snapshot.progress.average_speed, 100)
+        self.clock.return_value = 120
+        protocol.feed(b"Time.Estimated...: Fri Sep 11 2026 (80 secs)\r\n")
+        self.assertEqual(self.service.snapshot.progress.eta, "00:01:20")
+        self.assertEqual(self.service.snapshot.progress.average_speed, 100)
+        protocol.feed(b"Hardware.Mon.#1..: Temp: 65c Util: 99%\r\n")
+        self.assertEqual(self.service.snapshot.progress.temperature, "65.0°C")
+        self.assertEqual(self.service.snapshot.progress.current, 2000)
+        self.clock.return_value = 161
+        protocol.feed(b"Candidates.#1....: synthetic-one -> synthetic-two\r\n")
+        self.assertEqual(self.service._speed_updated_at, 100)
+        protocol.feed(b"Speed.#1.........: 200 H/s\r\nProgress.........: 3000/10000\r\n")
+        self.assertEqual(self.service.snapshot.progress.speed, "200.0 H/s")
+
     def test_eta_and_speed_units(self):
         self.assertEqual(normalize_eta("Fri Sep 11 2026 (2 days, 3 hours, 4 mins, 5 secs)"), "2天 03:04:05")
         self.assertEqual(normalize_eta("Next Big Bang"), "")
         self.assertEqual(parse_speed("2.5 MH/s (1ms) @ Thr:256"), (2500000, "H/s"))
         self.assertIsNone(parse_speed("unknown"))
         self.assertIsNone(parse_speed("... H/s"))
+
+    def test_gpu_pause_keys_need_status_ack_and_failed_write_does_not_pause(self):
+        events = []
+        runner = HashcatRunner(None, events.append)
+        runner._block, runner._recent_lines = {}, deque(maxlen=200)
+        runner._last_emit = 0
+        runner._process = FakeProcess(hold=True)
+        self.assertTrue(runner.request_pause(True))
+        self.assertEqual(runner._process.stdin.getvalue(), b"p")
+        self.assertFalse(runner._pause_event.is_set())
+        self.assertFalse(runner.request_pause(True))
+        runner._parse_status_line("Status...........: Paused", "test")
+        self.assertTrue(runner._pause_event.is_set())
+        self.assertTrue(events[-1]["paused"])
+        self.assertTrue(runner.request_pause(False))
+        self.assertEqual(runner._process.stdin.getvalue(), b"pr")
+        self.assertTrue(runner._pause_event.is_set())
+        runner._parse_status_line("Status...........: Running", "test")
+        self.assertFalse(runner._pause_event.is_set())
+        runner._process.stdin.close()
+        self.assertFalse(runner.request_pause(True))
+        runner._process.kill()
+        runner._process.stdout.close()
+
+    def test_selected_gpu_name_capacity_and_clock_are_distinct(self):
+        from .device_probe import _parse_devices
+        from .hashcat_runner import HashcatPlan
+        devices = _parse_devices("OpenCL Info:\nBackend Device ID #2\nType.....: GPU\nName.....: Synthetic GPU\nMemory.Total.....: 8192 MB\n")
+        runner = HashcatRunner(HashcatPlan(device_ids=("2",), devices=devices), self.service._on_progress)
+        runner._block, runner._recent_lines = {}, deque(maxlen=200)
+        runner._last_emit = 0
+        runner._parse_status_line("Hardware.Mon.#2..: Temp:65c Util:99% Core:1800MHz Mem:7000MHz", "test")
+        progress = self.service.snapshot.progress
+        self.assertEqual((progress.hw, progress.memory_capacity, progress.core_clock), ("Synthetic GPU", "8 GB", "1800.0MHz"))
+        self.assertNotEqual(progress.memory_capacity, progress.memory_clock)
+
+    def test_common_chinese_benchmark_keeps_original_units_parseable(self):
+        from .progress_metrics import benchmark_summary
+        self.assertEqual(benchmark_summary("Speed.#1: Native CPU / OpenSSL (2 workers): 120.5 candidates/s"), "每秒 120.5 个密码")
+        self.assertEqual(benchmark_summary("Speed.#1.........: 12.3 kH/s (1ms) @ Thr:256"), "每秒 12,300 个密码")
 
     def test_archive_known_selected_totals_only(self):
         with tempfile.TemporaryDirectory() as root:

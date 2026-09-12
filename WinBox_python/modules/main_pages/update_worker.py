@@ -13,7 +13,7 @@ from modules.platform_services.windows_uac import run_elevated
 from modules.platform_services.windows_restart import pending_reboot_reasons, pending_reboot_state
 from modules.update_services.strategy_executor import StrategyExecutor
 from modules.update_services.update_logging import create_update_log, write_update_log
-from modules.update_services.update_workspace import cleanup_update_workspace, ensure_update_workspace
+from modules.update_services.update_workspace import cleanup_update_workspace, ensure_update_workspace, release_update_workspace
 from scripts.python_script_host import build_python_script_command
 
 
@@ -121,6 +121,8 @@ class UpdateWorker(QObject):
             if log_path:
                 message += f"；更新日志：{log_path}"
             self.finished.emit(self.row_data.get("id", ""), False, message, str(log_path or ""), [])
+        finally:
+            release_update_workspace(update_config)
 
     @staticmethod
     def _write_preflight_timings(update_config):

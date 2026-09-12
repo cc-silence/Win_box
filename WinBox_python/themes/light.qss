@@ -397,13 +397,6 @@ QComboBox::drop-down:hover {
 	background-color: #dff0ff;
 	border-left-color: #4aa3ff;
 }
-QComboBox QAbstractItemView {
-	color: #333333;
-	background-color: #FFFFFF;
-	padding: 10px;
-	selection-background-color: #B8D4F0;
-	selection-color: #1a1a2e;
-}
 
 /* /////////////////////////////////////////////////////////////////////////////////////////////////
 Sliders */

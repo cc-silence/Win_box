@@ -1583,10 +1583,22 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 cleanup_errors.append("远端工作目录：设备拒绝删除或命令执行失败")
         except Exception as exc:
             cleanup_errors.append(f"远端工作目录：{exc}")
-        if primary_error is None and not cleanup_errors:
+        from modules.capture_services.local_cache_cleanup import acknowledge_session
+        safe_local_cleanup = not cleanup_errors and not self.process_manager.handles()
+        try:
+            acknowledge_session(workspace, safe_local_cleanup)
+        except (OSError, ValueError) as exc:
+            cleanup_errors.append(f"本地安全凭据：{exc}")
+        if primary_error is None and not cleanup_errors and safe_local_cleanup:
             # 成功时清理本机会话临时目录；失败时保留现场，位置已附在错误信息中。
             # 最终产物此前已搬运到输出根目录，不受影响。
-            shutil.rmtree(workspace.local_dir, ignore_errors=True)
+            from modules.platform_services.owned_cache import inventory, delete_inventory
+            if workspace.local_dir.exists():
+                try:
+                    delete_inventory(workspace.local_dir.parent,
+                                     inventory(workspace.local_dir.parent, workspace.local_dir))
+                except (OSError, ValueError) as exc:
+                    cleanup_errors.append(f"本地工作目录：{exc}")
         self._running = False
         if not cleanup_errors:
             return

@@ -16,7 +16,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 
 _MAX_STEM_LENGTH = 80
-CONVERTIBLE_VERDICTS = frozenset({"complete", "m1m2", "pmkid"})
+CONVERTIBLE_VERDICTS = frozenset({"complete", "m1m2", "m2m3", "pmkid"})
 
 
 def safe_result_stem(ssid, bssid):
@@ -117,7 +117,7 @@ _PMKID_KDE_PREFIX = b"\xdd\x14\x00\x0f\xac\x04"
 class HandshakeAnalysis:
     """一次 CAP 的 EAPOL 结构分析结论。
 
-    status 取值：complete（M1-M4 齐全）、m1m2（可跑包的最小集）、pmkid（含可跑包
+    status 取值：complete（M1-M4 齐全）、m1m2/m2m3（可跑包的最小集）、pmkid（含可跑包
     PMKID）、partial（零散 EAPOL）、none（确认没有）、unknown（无法判断）。
     detail 是给用户看的一句话；ap/sta 是匹配到的双方 MAC（无匹配为空）。
     结构匹配不验证 MIC（没有密码验不了），最终以跑包为准。
@@ -275,7 +275,7 @@ def convertible_pairs(pairs):
     """枚举所有可跑包组合，返回 {(ap, sta): verdict}。
 
     参数 pairs 是 _analyze_detailed 返回的 per-(ap, sta) 帧详情。verdict 取值
-    complete/m1m2/pmkid；无组合返回空字典。供 PMKID 等多 AP 文件逐个转换。
+    complete/m1m2/m2m3/pmkid；无组合返回空字典。供 PMKID 等多 AP 文件逐个转换。
     """
 
     found = {}
@@ -318,36 +318,53 @@ def analyze_handshake_cap(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
     return analysis, pairs
 
 
-def extract_beacon_ssids(cap_path, max_bytes=16 * 1024 * 1024, max_frames=20000):
-    """从抓包文件信标帧提取 {大写BSSID: SSID}，供导入时自动填充信号名。
+def extract_beacon_ssids(cap_path, max_bytes=64 * 1024 * 1024, max_frames=1000000, bssid=""):
+    """提取 Beacon、Probe Response、关联及重关联请求中的 UTF-8 SSID。
 
-    只认管理帧中的 Beacon（type 0 / subtype 8），BSSID 取 addr3，SSID 取
-    tag 0 信息元素；空 SSID（隐藏网络）不收录。链路类型仅支持 radiotap 与
-    裸 802.11，其余静默返回空字典。纯标准库解析，异常文件返回空字典，
-    不抛异常；找不到不代表没有握手，只说明无法自动确定信号名。
+    可限定目标 BSSID；保留截断前已识别的名称。目标尚未识别时，损坏、
+    不支持或超限抛出未知原因，不能用其他网络的名称掩盖目标未知。
     """
 
-    try:
-        with open(cap_path, "rb") as handle:
-            blob = handle.read(max_bytes + 1)
-    except OSError:
-        return {}
+    with open(cap_path, "rb") as handle:
+        blob = handle.read(max_bytes + 1)
+    limited = len(blob) > max_bytes
+    blob = blob[:max_bytes]
+    found = {}
+    target = str(bssid or "").upper()
+    conflicts = set()
+    unknown = ""
     try:
         if blob[0:4] == b"\x0a\x0d\x0d\x0a":
             frames = _iter_pcapng_frames(blob)
         else:
             frames = _iter_classic_frames(blob)
-        found = {}
         for _index, (body, has_radiotap) in enumerate(frames):
             if _index >= max_frames:
+                limited = True
                 break
+            if not body:
+                unknown = "链路类型不支持，SSID 内容未知。"
             parsed = _parse_beacon(body, has_radiotap)
             if parsed is not None:
                 bssid, ssid = parsed
-                found.setdefault(bssid, ssid)
-        return found
-    except (_PcapngFormatError, struct.error, ValueError):
-        return {}
+                if target and bssid != target:
+                    continue
+                if bssid in conflicts:
+                    continue
+                if bssid in found and found[bssid] != ssid:
+                    conflicts.add(bssid)
+                    del found[bssid]
+                    unknown = "目标管理帧的 SSID 冲突，请核对真实名称。"
+                else:
+                    found[bssid] = ssid
+    except (struct.error, ValueError):
+        if not found:
+            raise
+    if limited and not found:
+        raise ValueError("只扫描了文件前部，SSID 内容未知。")
+    if unknown and not found:
+        raise ValueError(unknown)
+    return found
 
 
 def _iter_classic_frames(blob):
@@ -355,14 +372,14 @@ def _iter_classic_frames(blob):
 
     endian = _PCAP_MAGICS.get(blob[0:4])
     if endian is None or len(blob) < 24:
-        return
+        raise ValueError("原始包头无效，SSID 内容未知。")
     try:
-        dlt = struct.unpack(endian + "H", blob[20:22])[0]
+        dlt = struct.unpack(endian + "I", blob[20:24])[0] & 0xffff
     except struct.error:
         return
     tap = dlt == _PCAP_DLT_RADIO
     if dlt not in (_PCAP_DLT_RADIO, _PCAP_DLT_80211):
-        return
+        raise ValueError("链路类型不支持，SSID 内容未知。")
     offset = 24
     while offset + 16 <= len(blob):
         try:
@@ -372,32 +389,39 @@ def _iter_classic_frames(blob):
             return
         body_start = offset + 16
         body_end = body_start + incl_len
-        if incl_len <= 0 or incl_len > 100000 or body_end > len(blob):
-            return
+        if incl_len <= 0 or incl_len > 100000 or body_end > len(blob) or _orig_len < incl_len:
+            raise ValueError("包记录截断或损坏，SSID 内容未知。")
         yield bytes(blob[body_start:body_end]), tap
         offset = body_end
+    if offset != len(blob):
+        raise ValueError("包尾截断，SSID 内容未知。")
 
 
 def _parse_beacon(frame, has_radiotap):
-    """解析单个 Beacon 返回 (大写BSSID, SSID)，非信标或损坏返回 None。"""
+    """解析四类携带名称的管理帧，按地址结构核对 BSSID；无效返回 None。"""
 
     offset = 0
     if has_radiotap:
-        if len(frame) < 4:
+        if len(frame) < 8 or frame[0] != 0:
             return None
         tap_len = frame[2] | (frame[3] << 8)
-        if tap_len <= 0 or tap_len > len(frame):
+        if tap_len < 8 or tap_len > len(frame):
             return None
         offset = tap_len
     if len(frame) < offset + 24:
         return None
     frame_control = frame[offset] | (frame[offset + 1] << 8)
-    if (frame_control >> 2) & 0x03 != 0x00 or (frame_control >> 4) & 0x0F != 0x08:
+    subtype = (frame_control >> 4) & 0x0F
+    fixed = {8: 12, 5: 12, 0: 4, 2: 10}.get(subtype)
+    if (frame_control & 0xc70f) or fixed is None or frame[offset + 22] & 0x0f:
         return None
     bssid = bytes(frame[offset + 16:offset + 22])
-    if len(bssid) < 6 or bssid == bytes(6) or bssid == bytes((0xFF,) * 6):
+    if len(bssid) < 6 or bssid == bytes(6) or bssid[0] & 1:
         return None
-    cursor = offset + 24 + 12
+    address = frame[offset + (10 if subtype in (8, 5) else 4):offset + (16 if subtype in (8, 5) else 10)]
+    if address != bssid:
+        return None
+    cursor = offset + 24 + fixed
     while cursor + 2 <= len(frame):
         tag, length = frame[cursor], frame[cursor + 1]
         if cursor + 2 + length > len(frame):
@@ -409,7 +433,7 @@ def _parse_beacon(frame, has_radiotap):
                 ssid = bytes(frame[cursor + 2:cursor + 2 + length]).decode("utf-8")
             except UnicodeDecodeError:
                 return None
-            if not ssid:
+            if not ssid or not any(frame[cursor + 2:cursor + 2 + length]):
                 return None
             return _format_mac(bssid), ssid
         cursor += 2 + length
@@ -557,7 +581,7 @@ def _analyze_pcapng_detailed(blob, target, truncated):
         return HandshakeAnalysis("unknown", "原始包包含不支持的链路类型，无法完整判断。"), pairs
     if eapol_total > 0:
         return HandshakeAnalysis(
-            "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出可跑包组合，未保留文件。"
+            "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出当前支持的可跑包组合。"
         ), pairs
     if records == 0:
         return HandshakeAnalysis("unknown", "原始包损坏，无法判断。"), {}
@@ -583,7 +607,7 @@ def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
     if endian is None:
         return HandshakeAnalysis("unknown", "原始包不是可识别的 pcap 格式。"), {}
     try:
-        dlt = struct.unpack(endian + "H", blob[20:22])[0]
+        dlt = struct.unpack(endian + "I", blob[20:24])[0] & 0xffff
     except struct.error:
         return HandshakeAnalysis("unknown", "原始包文件头损坏。"), {}
     if dlt not in (_PCAP_DLT_RADIO, _PCAP_DLT_80211):
@@ -647,7 +671,7 @@ def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
         return HandshakeAnalysis("unknown", "文件不完整或只分析了前部，无法判断完整结果或无进展。"), pairs
     if eapol_total > 0:
         return HandshakeAnalysis(
-            "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出可跑包组合，未保留文件。"
+            "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出当前支持的可跑包组合。"
         ), pairs
     if records == 0 and incomplete_tail:
         return HandshakeAnalysis("unknown", "原始包损坏，无法判断。"), {}
@@ -663,7 +687,8 @@ def _find_m1m2(frames):
 
     for first in frames.m1:
         for second in frames.m2:
-            if first["replay"] == second["replay"]:
+            if (first["replay"] == second["replay"]
+                    and first["keyver"] == second["keyver"]):
                 return first, second
     return None
 
@@ -688,10 +713,20 @@ def _find_complete(frames):
     return None
 
 
+def _find_m2m3(frames):
+    """寻找同版本且 RC3=RC2+1 的 M2/M3；返回 (M3, M2)，供 ANonce/MIC 写出。"""
+    for second in frames.m2:
+        for third in frames.m3:
+            if (third["replay"] == second["replay"] + 1
+                    and third["keyver"] == second["keyver"]):
+                return third, second
+    return None
+
+
 def _select_best(pairs):
     """选出最优可跑包组合，返回 (verdict, ap, sta, frames)。
 
-    verdict 取 complete/m1m2/pmkid；frames 是组合用到的帧详情：
+    verdict 取 complete/m1m2/m2m3/pmkid；frames 是组合用到的帧详情：
     complete 为 (m1, m2, m3, m4)，m1m2 为 (m1, m2)，pmkid 为 (m1_with_pmkid,)。
     选不出返回 None。
     """
@@ -705,6 +740,9 @@ def _select_best(pairs):
         pair = _find_m1m2(entry)
         if pair is not None:
             return ("m1m2", ap, sta, pair)
+        pair = _find_m2m3(entry)
+        if pair is not None:
+            return ("m2m3", ap, sta, pair)
         if entry.pmkid and best_pmkid is None:
             pmkid_frame = next(
                 (frame for frame in entry.m1 if frame.get("pmkid_hex")), None
@@ -736,6 +774,13 @@ def _rank_pairs(pairs):
             ap,
             sta,
         )
+    if verdict == "m2m3":
+        return HandshakeAnalysis(
+            "m2m3",
+            f"抓到 M2+M3（{short}），可转换为 22000，最终以跑包为准。",
+            ap,
+            sta,
+        )
     return HandshakeAnalysis(
         "pmkid",
         f"发现 PMKID（{short}），可以跑包，最终以跑包为准。",
@@ -751,7 +796,7 @@ def _flat_mac(mac):
 
 
 def _eapol_22000_line(ssid, ap, sta, first, second, pair):
-    """构造 WPA*02 行：MIC 取自 M2，ANonce 取自 M1，EAPOL 取自 M2 完整报文。"""
+    """构造 WPA*02 行：MIC/EAPOL 取自 M2，ANonce 取自 M1 或 M3。"""
 
     return "*".join(
         [
@@ -781,9 +826,30 @@ def _pmkid_22000_line(ssid, ap, sta, pmkid_hex):
             bytes(str(ssid or "").encode("utf-8", errors="replace")).hex(),
             "",
             "",
-            "01",
+            "",
         ]
     )
+
+
+def iter_22000_lines(pairs, ssid, check):
+    """从已解析帧枚举严格消息对和全部 PMKID；调用方负责有界收集与精确去重。
+
+    不重读原始包；每个组合检查取消/期限，同一 AP/STA 的不同握手均保留。
+    """
+    for (ap, sta), entry in pairs.items():
+        for first in entry.m1:
+            check()
+            if first.get("pmkid_hex"):
+                yield _pmkid_22000_line(ssid, ap, sta, first["pmkid_hex"])
+        for second in entry.m2:
+            for first in entry.m1:
+                check()
+                if first["replay"] == second["replay"] and first["keyver"] == second["keyver"]:
+                    yield _eapol_22000_line(ssid, ap, sta, first, second, "00")
+            for third in entry.m3:
+                check()
+                if third["replay"] == second["replay"] + 1 and third["keyver"] == second["keyver"]:
+                    yield _eapol_22000_line(ssid, ap, sta, third, second, "02")
 
 
 def write_22000(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
@@ -795,8 +861,9 @@ def write_22000(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
     RuntimeError，调用方保留原始包。
     """
 
-    ssid_text = str(ssid or "")
-    if not ssid_text or ssid_text == "__hidden__":
+    ssid_names = ssid if isinstance(ssid, dict) else None
+    ssid_text = str(ssid or "") if ssid_names is None else ""
+    if ssid_names is None and (not ssid_text or ssid_text == "__hidden__"):
         raise RuntimeError("SSID 未知，无法生成 22000（跑包需要 SSID）。")
     if len(ssid_text.encode("utf-8")) > 32:
         raise RuntimeError("SSID 超过 32 字节，请核对真实信号名。")
@@ -807,17 +874,26 @@ def write_22000(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
     for (ap, sta), entry in pairs.items():
         if str(ap).upper() != str(bssid or "").strip().upper() and bssid:
             continue
+        if ssid_names is not None:
+            ssid_text = ssid_names.get(str(ap).upper(), "")
+            if not ssid_text or ssid_text == "__hidden__" or len(ssid_text.encode("utf-8")) > 32:
+                continue
         combo = _find_complete(entry)
         if combo is not None:
             first, second, third, fourth = combo
             lines.append(_eapol_22000_line(ssid_text, ap, sta, first, second, "00"))
             if third["replay"] == second["replay"] + 1:
-                lines.append(_eapol_22000_line(ssid_text, ap, sta, first, second, "02"))
+                lines.append(_eapol_22000_line(ssid_text, ap, sta, third, second, "02"))
             continue
         pair = _find_m1m2(entry)
         if pair is not None:
             first, second = pair
             lines.append(_eapol_22000_line(ssid_text, ap, sta, first, second, "00"))
+            continue
+        pair = _find_m2m3(entry)
+        if pair is not None:
+            third, second = pair
+            lines.append(_eapol_22000_line(ssid_text, ap, sta, third, second, "02"))
             continue
         if entry.pmkid and entry.pmkid_hex:
             lines.append(_pmkid_22000_line(ssid_text, ap, sta, entry.pmkid_hex))
@@ -826,7 +902,7 @@ def write_22000(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
         if line not in seen:
             seen.append(line)
     if not seen:
-        raise RuntimeError("包中没有可跑包组合（需要 M1+M2 或 PMKID），不生成 22000。")
+        raise RuntimeError("包中没有可跑包组合（需要 M1+M2、M2+M3 或 PMKID），不生成 22000。")
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(seen) + "\n", encoding="ascii")

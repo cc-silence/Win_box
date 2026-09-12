@@ -45,7 +45,8 @@ class CrackBackgroundJob(QObject):
                     self.result = probe_hashcat(*self.arguments, cancel_event=self.cancel)
             elif self.kind == "power":
                 from modules.platform_services.windows_power import perform_power_action
-                self.result = perform_power_action(*self.arguments)
+                options = {"shutdown_delay": 0} if self.arguments == ("shutdown",) else {}
+                self.result = perform_power_action(*self.arguments, cancel_event=self.cancel, **options)
             else:
                 if len(self.arguments) > 1 and self.arguments[1] == "cpu":
                     from .native_cpu_runner import benchmark_cpu

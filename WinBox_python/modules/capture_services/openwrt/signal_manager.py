@@ -24,6 +24,7 @@ from .signal_package_feed import (
     is_safe_filename,
     normalize_profile,
     parse_installed,
+    offline_cache_transaction,
 )
 
 
@@ -161,6 +162,7 @@ class RouterSignalManager:
         tell("路由器无法联网，改用本机下载安装（需要这台电脑联网）。", "warning")
         return self.install_offline(device, cache_dir, cancel_event, message, uploader)
 
+    @offline_cache_transaction(lambda result: all(result.get(key) for key in ("lua", "uci", "ubus", "jsonc")))
     def install_offline(self, device, cache_dir, cancel_event, message=None, uploader=None):
         """离线安装：本机按档案下载闭包→SFTP 传包→路由器本地安装→复测。
 

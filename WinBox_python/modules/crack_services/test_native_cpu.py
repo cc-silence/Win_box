@@ -98,6 +98,8 @@ class NativeCpuTests(unittest.TestCase):
         with patch("modules.crack_services.native_cpu_runner.verify_candidate", side_effect=AssertionError("already checked")):
             self.assertTrue(NativeCpuRunner(self.plan).run()["exhausted"])
         self.dictionary.write_bytes(b"incorrect\npassword\n")
+        self.assertTrue(NativeCpuRunner(self.plan).run()["exhausted"])
+        self.plan.session_dir = self.root / "new-attempt"
         self.assertTrue(NativeCpuRunner(self.plan).run()["cracked"])
         self.assertFalse(list(self.plan.session_dir.glob("*.tmp")))
 
@@ -127,6 +129,7 @@ class NativeCpuTests(unittest.TestCase):
             result = runner.run()
             self.assertTrue(result.get("cancelled"), result)
             self.assertFalse(result["exhausted"])
+            self.assertFalse(list(self.plan.session_dir.glob("*.exhausted")))
 
     def test_cancel_in_flight_replays_uncommitted_batch(self):
         entered, release = Event(), Event()
@@ -195,9 +198,33 @@ class NativeCpuTests(unittest.TestCase):
 
     def test_changed_target_does_not_use_old_cpu_offset(self):
         self.dictionary.write_bytes(b"incorrect\n")
-        self.assertTrue(self.runner.run()["exhausted"])
+        self.runner._progress = lambda p: self.runner.request_stop() if p["current"] else None
+        self.assertTrue(self.runner.run()["cancelled"])
         self.hash.write_text(fixture(password=b"incorrect"), encoding="ascii")
         self.assertEqual(NativeCpuRunner(self.plan).run()["password"], "incorrect")
+
+    def test_changed_partial_dictionary_restarts_and_running_change_never_completes(self):
+        self.dictionary.write_bytes(b"incorrect\n" * 12)
+        self.runner._progress = lambda p: self.runner.request_stop() if p["current"] else None
+        self.assertTrue(self.runner.run()["cancelled"])
+        self.assertFalse(list(self.plan.session_dir.glob("*.exhausted")))
+        self.dictionary.write_bytes(b"password\n" + b"incorrect\n" * 12)
+        self.assertEqual(NativeCpuRunner(self.plan).run()["password"], "password")
+        self.dictionary.write_bytes(b"incorrect\n")
+        def changed(password, records):
+            self.dictionary.write_bytes(b"changed-in-flight\n")
+            return verify_candidate(password, records)
+        with patch("modules.crack_services.native_cpu_runner.verify_candidate", side_effect=changed):
+            self.assertTrue(NativeCpuRunner(self.plan).run()["error"])
+        self.assertFalse(list(self.plan.session_dir.glob("*.exhausted")))
+
+    def test_failed_dictionary_never_gets_completed_record(self):
+        self.dictionary.write_bytes(b"$HEX[invalid]\n")
+        self.assertTrue(self.runner.run()["error"])
+        self.assertFalse(list(self.plan.session_dir.glob("*.exhausted")))
+        self.dictionary.write_bytes(b"password\n")
+        self.assertTrue(NativeCpuRunner(self.plan).run()["cracked"])
+        self.assertFalse(list(self.plan.session_dir.glob("*.exhausted")))
 
     def test_unsupported_and_malformed_records_fail_without_exhaustion(self):
         valid = fixture(version=2)
@@ -235,6 +262,7 @@ class NativeCpuTests(unittest.TestCase):
 
     def test_corrupt_checkpoint_and_timeout_are_failures(self):
         self.dictionary.write_bytes(b"incorrect\n")
+        self.runner._progress = lambda p: self.runner.request_stop() if p["current"] else None
         self.runner.run()
         checkpoint = next(self.plan.session_dir.glob("*.json"))
         saved = json.loads(checkpoint.read_text(encoding="utf-8"))
@@ -267,6 +295,67 @@ class NativeCpuTests(unittest.TestCase):
         with patch("modules.crack_services.native_cpu_runner.hashlib.pbkdf2_hmac", return_value=bytes(32)):
             with self.assertRaises(RuntimeError):
                 benchmark_cpu(1, Event())
+
+    def test_pause_waits_for_committed_batch_resume_and_cancel_wakes(self):
+        """真实条件变量等待，暂停中无新计算，继续和停止直接唤醒。"""
+        self.plan.cpu_threads = 1
+        self.dictionary.write_bytes(b"incorrect\n" * 100)
+        paused, continued = Event(), Event()
+        results, calls = [], []
+        original = verify_candidate
+
+        def verify(password, records):
+            calls.append(password)
+            if len(calls) == 4:
+                self.runner.request_pause(True)
+            return original(password, records)
+
+        def progress(payload):
+            self.progress.append(payload)
+            if payload.get("paused") is True:
+                paused.set()
+            elif payload.get("paused") is False:
+                continued.set()
+                self.runner.request_pause(True)
+
+        self.runner._progress = progress
+        with patch("modules.crack_services.native_cpu_runner.verify_candidate", side_effect=verify):
+            worker = Thread(target=lambda: results.append(self.runner.run()))
+            worker.start()
+            try:
+                self.assertTrue(paused.wait(2))
+                self.assertEqual(len(calls), 4)
+                checkpoint = next(self.plan.session_dir.glob("cpu-*.json"))
+                self.assertEqual(json.loads(checkpoint.read_text())["checked"], 4)
+                self.runner.request_pause(False)
+                self.assertTrue(continued.wait(2))
+                self.runner.request_stop()
+            finally:
+                self.runner.request_stop()
+                worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(results[0]["cancelled"])
+
+    def test_candidate_sample_is_real_and_never_written_to_checkpoint(self):
+        self.dictionary.write_bytes(b"unique-candidate-123\n")
+        self.assertTrue(self.runner.run()["exhausted"])
+        self.assertEqual(self.progress[-1]["guess"], "unique-candidate-123")
+        self.assertNotIn("unique-candidate-123", " ".join(self.messages))
+        for path in self.plan.session_dir.glob("*.json"):
+            self.assertNotIn("unique-candidate-123", path.read_text(encoding="utf-8"))
+
+    def test_archive_hit_records_full_member_and_reports_actual_cache(self):
+        import zipfile
+        archive = self.root / "words.zip"
+        with zipfile.ZipFile(archive, "w") as stream:
+            stream.writestr("nested/a.txt", b"password\n")
+            stream.writestr("other/b.txt", b"incorrect\n")
+        self.plan.dictionaries = (str(archive),)
+        result = self.runner.run()
+        self.assertEqual(result["found_dictionary"], "words.zip / nested/a.txt")
+        cache = next(Path(event["cache_directory"]) for event in self.progress if "cache_directory" in event)
+        self.assertTrue((cache / "nested" / "a.txt").is_file())
+        self.assertTrue((cache / "other" / "b.txt").is_file())
 
 
 if __name__ == "__main__":

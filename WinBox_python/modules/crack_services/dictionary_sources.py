@@ -1,4 +1,4 @@
-"""字典来源准备：普通文本直接引用，压缩包一次提取到稳定缓存。"""
+"""字典来源准备：只运行普通文本，文件夹递归枚举文本，不自动解压。"""
 
 import gzip
 import hashlib
@@ -10,24 +10,38 @@ import stat
 import struct
 import time
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
+from .dictionary_availability import DictionarySourceUnavailable, source_call
 
 TEXT_SUFFIXES = {".txt", ".lst", ".dic", ".wordlist"}
 ARCHIVE_SUFFIXES = {".zip", ".7z", ".gz"}
-MAX_ENTRIES = 4096
+MAX_ARCHIVE_ENTRIES = 4096
 MAX_BYTES = 256 * 1024 ** 3
 MAX_RATIO = 1000
 RESERVE = 256 * 1024 ** 2
 MAX_METADATA = 4 * 1024 ** 2
 
 
+class CompressedDictionaryUnsupported(ValueError):
+    """压缩字典已禁用；与可跳过的磁盘读取故障及安全错误分别处理。"""
+
+
+def require_text_dictionary(path):
+    """文件入口统一拒绝压缩字典，避免旧配置或直接执行绕过界面限制。"""
+    if path.suffix.lower() in ARCHIVE_SUFFIXES:
+        raise CompressedDictionaryUnsupported(f"不再支持压缩字典：{path.name}。请先自行解压，再添加文本字典或解压后的文件夹。")
+    if path.suffix.lower() not in TEXT_SUFFIXES:
+        raise ValueError(f"不支持的字典格式：{path.name}，请选择 TXT/LST/DIC/WORDLIST 文本文件。")
+
+
 def _check_zip_directory(source):
     """先读有界 EOCD/ZIP64 记录，避免 ZipFile 在数量校验前加载巨量目录。"""
-    with source.open("rb") as stream:
-        size = source.stat().st_size
-        stream.seek(max(0, size - 65557))
-        tail = stream.read(65557)
+    with source_call(source, source.open, "rb") as stream:
+        size = source_call(source, source.stat).st_size
+        source_call(source, stream.seek, max(0, size - 65557))
+        tail = source_call(source, stream.read, 65557)
         position = tail.rfind(b"PK\x05\x06")
         if position < 0 or len(tail) - position < 22:
             raise ValueError("ZIP 目录结束记录无效。")
@@ -38,23 +52,23 @@ def _check_zip_directory(source):
         absolute = size - len(tail) + position
         locator = b""
         if absolute >= 20:
-            stream.seek(absolute - 20)
-            locator = stream.read(20)
+            source_call(source, stream.seek, absolute - 20)
+            locator = source_call(source, stream.read, 20)
         if locator.startswith(b"PK\x06\x07") or count == 65535 or directory_size == 0xffffffff or directory_offset == 0xffffffff:
             if absolute < 20:
                 raise ValueError("ZIP64 目录定位记录缺失。")
             signature, disk, offset, disks = struct.unpack("<4sLQL", locator)
             if signature != b"PK\x06\x07" or disk or disks != 1 or offset > absolute - 76:
                 raise ValueError("ZIP64 目录定位记录无效。")
-            stream.seek(offset)
-            raw = stream.read(56)
+            source_call(source, stream.seek, offset)
+            raw = source_call(source, stream.read, 56)
             if len(raw) != 56:
                 raise ValueError("ZIP64 目录记录截断。")
             values = struct.unpack("<4sQ2H2L4Q", raw)
             if values[0] != b"PK\x06\x06" or values[4] or values[5] or values[6] != values[7]:
                 raise ValueError("不支持分卷 ZIP64。")
             count, directory_size = values[7], values[8]
-        if count > MAX_ENTRIES or directory_size > MAX_METADATA:
+        if count > MAX_ARCHIVE_ENTRIES or directory_size > MAX_METADATA:
             raise ValueError("ZIP 目录条目或元数据超过安全上限。")
 
 
@@ -74,95 +88,253 @@ def safe_member(name):
     return "/".join(parts)
 
 
-def resolve_dictionary_sources(sources, cancel):
+def resolve_dictionary_sources(sources, cancel, *, allow_empty=False, unavailable=None):
+    """按来源报告普通 I/O 失败，保留有效同级来源；格式和安全错误仍抛出。"""
+    paths = []
+    for source in sources:
+        try:
+            paths.extend(_resolve_dictionary_source((source,), cancel, allow_empty=True, unavailable=unavailable))
+        except InterruptedError:
+            raise
+        except CompressedDictionaryUnsupported as exc:
+            if unavailable is None:
+                raise
+            from modules.config_services.capture_settings_manager import CaptureSettingsManager
+            name = source["path"] if isinstance(source, dict) else source
+            unavailable(DictionarySourceUnavailable(CaptureSettingsManager.resolve_path(name), exc))
+        except OSError as exc:
+            if unavailable is None:
+                raise
+            from modules.config_services.capture_settings_manager import CaptureSettingsManager
+            name = source["path"] if isinstance(source, dict) else source
+            unavailable(DictionarySourceUnavailable(CaptureSettingsManager.resolve_path(name), exc))
+    if not paths and not allow_empty:
+        raise ValueError("所选来源中没有可用字典，请检查路径、权限及启用状态。")
+    return tuple(dict.fromkeys(paths))
+
+
+def _resolve_dictionary_source(sources, cancel, *, allow_empty=False, unavailable=None):
     """只枚举并校验来源路径，冻结文件夹顺序，不读取或解压字典内容。"""
     paths = []
     seen = set()
-    for source in sources:
+    from modules.config_services.capture_settings_manager import CaptureSettingsManager
+    started = time.monotonic()
+
+    def check():
         if cancel.is_set():
             raise InterruptedError("字典准备已取消。")
-        path = Path(source).resolve(strict=True)
+        if time.monotonic() - started > 120:
+            raise TimeoutError("字典来源枚举超过两分钟，请检查目录和存储设备。")
+
+    for source in sources:
+        check()
+        record = source if isinstance(source, dict) else {"path": source}
+        if not CaptureSettingsManager._bool(record.get("enabled"), True):
+            continue
+        path = CaptureSettingsManager.resolve_path(record["path"])
+        if path.suffix.lower() in ARCHIVE_SUFFIXES and not path.is_dir():
+            require_text_dictionary(path)
+        path = path.resolve(strict=True)
+        excluded = {os.path.normcase(str(CaptureSettingsManager.resolve_path(item).resolve()))
+                    for item in record.get("excluded_paths", ())}
         if path.is_dir():
             found = []
-            count = 0
             pending = [path]
             while pending:
-                with os.scandir(pending.pop()) as entries:
-                    for entry in entries:
-                        if cancel.is_set():
-                            raise InterruptedError("字典准备已取消。")
-                        count += 1
-                        if count > MAX_ENTRIES:
-                            raise ValueError(f"字典文件夹条目超过 {MAX_ENTRIES}：{path}")
-                        metadata = entry.stat(follow_symlinks=False)
-                        if entry.is_symlink() or getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                            continue
-                        candidate = Path(entry.path)
-                        if entry.is_dir(follow_symlinks=False):
-                            pending.append(candidate)
-                        elif candidate.suffix.lower() in TEXT_SUFFIXES | ARCHIVE_SUFFIXES:
-                            found.append(candidate)
+                directory = pending.pop()
+                try:
+                    with os.scandir(directory) as entries:
+                        for entry in entries:
+                            check()
+                            candidate = Path(entry.path)
+                            if os.path.normcase(str(candidate)) in excluded:
+                                continue
+                            try:
+                                metadata = entry.stat(follow_symlinks=False)
+                            except OSError as exc:
+                                if unavailable is None:
+                                    raise
+                                unavailable(DictionarySourceUnavailable(candidate, exc))
+                                continue
+                            if entry.is_symlink() or getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                                continue
+                            if stat.S_ISDIR(metadata.st_mode):
+                                pending.append(candidate)
+                            elif candidate.suffix.lower() in TEXT_SUFFIXES:
+                                found.append(candidate)
+                except InterruptedError:
+                    raise
+                except OSError as exc:
+                    if unavailable is None:
+                        raise
+                    unavailable(DictionarySourceUnavailable(directory, exc))
             candidates = sorted(found, key=lambda item: (item.relative_to(path).as_posix().casefold(), str(item)))
         else:
             candidates = [path]
         for candidate in candidates:
-            if cancel.is_set():
-                raise InterruptedError("字典准备已取消。")
-            if not candidate.is_file():
-                raise ValueError(f"字典不是普通文件：{candidate}，请选择有效文本或压缩包。")
-            if candidate.suffix.lower() not in TEXT_SUFFIXES | ARCHIVE_SUFFIXES:
-                raise ValueError(f"不支持的字典格式：{candidate.name}，请选择文本或 ZIP/7Z/GZ。")
+            check()
+            identity = os.path.normcase(str(candidate.resolve()))
+            if identity in excluded:
+                continue
+            try:
+                metadata = candidate.stat()
+            except OSError as exc:
+                if unavailable is None:
+                    raise
+                unavailable(DictionarySourceUnavailable(candidate, exc))
+                continue
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError(f"字典不是普通文件：{candidate}，请选择有效文本文件。")
+            require_text_dictionary(candidate)
             identity = os.path.normcase(str(candidate.resolve()))
             if identity not in seen:
                 paths.append(str(candidate))
                 seen.add(identity)
-            if len(paths) > MAX_ENTRIES:
-                raise ValueError("字典文件总数超过安全上限。")
-    if not paths:
+    if not paths and not allow_empty:
         raise ValueError("所选来源中没有可用字典，请选择 TXT/LST/DIC/WORDLIST 文件。")
     return tuple(paths)
 
 
-def iter_dictionary_jobs(sources, cache_root, cancel, progress):
-    """到达来源才准备缓存；逐项返回路径、来源序号和成员说明，可供多个目标重放。"""
+def iter_dictionary_jobs(sources, cache_root, cancel, progress, unavailable=None):
+    """逐个返回文本路径及稳定身份；旧压缩来源拒绝执行，不创建解压缓存。"""
+    if any(isinstance(source, dict) for source in sources):
+        sources = resolve_dictionary_sources(sources, cancel, allow_empty=True, unavailable=unavailable)
     seen = set()
     for index, source in enumerate(sources, 1):
         if cancel.is_set():
             raise InterruptedError("字典准备已取消。")
         path = Path(source)
-        if not path.is_file():
-            raise ValueError(f"字典不是普通文件：{path}，请选择有效文本或压缩包。")
         label = f"字典来源 {index}/{len(sources)}（{path.name}）"
 
-        def report(payload):
-            progress(dict(payload, job_text=label, job_index=index, job_total=len(sources)))
-
-        expanded = (_extract(path, Path(cache_root), cancel, report)
-                    if path.suffix.lower() in ARCHIVE_SUFFIXES else [path])
-        for member, item in enumerate(expanded, 1):
-            if cancel.is_set():
-                raise InterruptedError("字典准备已取消。")
-            identity = os.path.normcase(str(item.resolve()))
-            if identity in seen:
-                continue
-            seen.add(identity)
-            if len(seen) > MAX_ENTRIES:
-                raise ValueError("字典文件总数超过安全上限。")
-            detail = f"；成员 {member}/{len(expanded)}（{item.name}）" if path.suffix.lower() in ARCHIVE_SUFFIXES else ""
-            yield str(item), index, label + detail
+        try:
+            require_text_dictionary(path)
+            metadata = source_call(path, path.stat)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError(f"字典不是普通文件：{path}，请选择有效文本文件。")
+        except CompressedDictionaryUnsupported as exc:
+            if unavailable is None:
+                raise
+            unavailable(DictionarySourceUnavailable(path, exc))
+            continue
+        except DictionarySourceUnavailable as exc:
+            if unavailable is None:
+                raise
+            unavailable(exc)
+            continue
+        identity = os.path.normcase(str(path.resolve()))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        yield str(path), index, label, (identity, "")
 
 
 def prepare_dictionaries(sources, cache_root, cancel, progress):
-    """为需要完整路径列表的调用方准备全部来源，沿用同一缓存与安全检查。"""
+    """返回文本来源列表；保留调用签名，不再创建字典解压缓存。"""
     sources = resolve_dictionary_sources(sources, cancel)
-    return tuple(path for path, _, _ in iter_dictionary_jobs(sources, cache_root, cancel, progress))
+    return tuple(path for path, _, _, _ in iter_dictionary_jobs(sources, cache_root, cancel, progress))
+
+
+def prepare_dictionary_import(existing, selected, cancel):
+    """后台冻结导入元数据；同路径去重，同类别同字节数仅标记疑似重复。
+
+    返回来源、候选路径与匹配路径，不读取内容、不解压、不修改原文件。
+    existing 包括未启用的来源，其排除记录仍然生效。
+    """
+    from modules.config_services.capture_settings_manager import CaptureSettingsManager
+
+    started = time.monotonic()
+
+    class Deadline:
+        def is_set(self):
+            if time.monotonic() - started > 120:
+                raise TimeoutError("字典导入枚举超过两分钟，请检查来源目录后重试。")
+            return cancel.is_set()
+
+    bounded_cancel = Deadline()
+    seen = set()
+    sizes = {}
+
+    def remember(path):
+        if bounded_cancel.is_set():
+            raise InterruptedError("字典导入已取消。")
+        identity = os.path.normcase(str(Path(path).resolve()))
+        size = Path(path).stat().st_size
+        key = (Path(path).suffix.lower() in ARCHIVE_SUFFIXES, size)
+        matches = tuple(sizes.get(key, ()))
+        if identity not in seen:
+            seen.add(identity)
+            sizes.setdefault(key, []).append(path)
+        return identity, size, matches
+
+    roots = {}
+    for source in existing:
+        record = dict(source, enabled=True)
+        roots[os.path.normcase(str(CaptureSettingsManager.resolve_path(record["path"]).resolve()))] = record
+        try:
+            existing_paths = resolve_dictionary_sources([record], bounded_cancel, allow_empty=True)
+        except CompressedDictionaryUnsupported:
+            continue
+        for path in existing_paths:
+            remember(path)
+    sources, candidates, suspects = [], [], []
+    selected_roots = set()
+    for selected_path in selected:
+        if bounded_cancel.is_set():
+            raise InterruptedError("字典导入已取消。")
+        root = CaptureSettingsManager.resolve_path(selected_path).resolve(strict=True)
+        identity = os.path.normcase(str(root))
+        folder = root.is_dir()
+        if not folder:
+            require_text_dictionary(root)
+        repeated_folder = identity in roots and folder
+        if identity in selected_roots or (identity in roots and not folder):
+            continue
+        selected_roots.add(identity)
+        files = resolve_dictionary_sources([str(root)], bounded_cancel, allow_empty=folder)
+        source_index = len(sources)
+        prior_exclusions = [str(CaptureSettingsManager.resolve_path(item).resolve())
+                            for item in roots.get(identity, {}).get("excluded_paths", ())]
+        source = {"path": str(root), "enabled": True, "excluded_paths": prior_exclusions, "folder": folder,
+                  "size": None if folder else root.stat().st_size}
+        sources.append(source)
+        for path in files:
+            identity = os.path.normcase(str(Path(path).resolve()))
+            if identity in seen:
+                if not repeated_folder:
+                    source["excluded_paths"].append(path)
+                continue
+            _, size, matches = remember(path)
+            candidate = {"path": path, "size": size, "matches": matches, "source": source_index}
+            candidates.append(candidate)
+            if matches:
+                suspects.append(candidate)
+    return {"sources": sources, "candidates": candidates, "suspects": suspects}
+
+
+def commit_dictionary_import(plan, accepted):
+    """按用户选中的疑似项构造新增来源；干净项自动保留，旧来源不参与修改。"""
+    accepted = set(accepted)
+    sources = [dict(source, excluded_paths=list(source["excluded_paths"])) for source in plan["sources"]]
+    included = set()
+    for candidate in plan["candidates"]:
+        source = sources[candidate["source"]]
+        if candidate["matches"] and candidate["path"] not in accepted:
+            source["excluded_paths"].append(candidate["path"])
+        else:
+            source["excluded_paths"] = [path for path in source["excluded_paths"]
+                if os.path.normcase(path) != os.path.normcase(candidate["path"])]
+            included.add(candidate["source"])
+    for source in sources:
+        source["excluded_paths"] = list(dict.fromkeys(source["excluded_paths"]))
+    # 保留文件夹引用和排除记忆，即使这次全部文件都被跳过。
+    return [source for index, source in enumerate(sources) if source["folder"] or index in included]
 
 
 def _extract(source, cache_root, cancel, progress):
     """预检压缩元数据，事务式提取；缓存身份和恢复输入使用同一文件版本。"""
-    stamp = source.stat()
-    with source.open("rb") as stream:
-        signature = stream.read(6)
+    stamp = source_call(source, source.stat)
+    with source_call(source, source.open, "rb") as stream:
+        signature = source_call(source, stream.read, 6)
     expected = {".zip": b"PK", ".7z": b"7z\xbc\xaf\x27\x1c", ".gz": b"\x1f\x8b\x08"}[source.suffix.lower()]
     if not signature.startswith(expected):
         raise ValueError(f"压缩包内容与扩展名不符：{source.name}，仅支持 ZIP/7Z/GZ。")
@@ -179,7 +351,7 @@ def _extract(source, cache_root, cancel, progress):
         data = json.loads(manifest.read_text(encoding="utf-8"))
         if data.get("source") == identity:
             records = data.get("files", [])
-            if records and len(records) <= MAX_ENTRIES and all((destination / safe_member(item[0])).resolve().is_relative_to(destination.resolve())
+            if records and len(records) <= MAX_ARCHIVE_ENTRIES and all((destination / safe_member(item[0])).resolve().is_relative_to(destination.resolve())
                                and (destination / item[0]).is_file()
                                and not (destination / item[0]).is_symlink()
                                and (destination / item[0]).stat().st_size == item[1]
@@ -226,7 +398,7 @@ def _extract(source, cache_root, cancel, progress):
         with target.open("xb") as output:
             while True:
                 check()
-                chunk = stream.read(1024 * 1024)
+                chunk = source_call(source, stream.read, 1024 * 1024)
                 if not chunk:
                     break
                 written += len(chunk)
@@ -240,9 +412,9 @@ def _extract(source, cache_root, cancel, progress):
         suffix = source.suffix.lower()
         if suffix == ".zip":
             _check_zip_directory(source)
-            with zipfile.ZipFile(source) as archive:
+            with source_call(source, source.open, "rb") as raw_source, zipfile.ZipFile(raw_source) as archive:
                 entries = archive.infolist()
-                if len(entries) > MAX_ENTRIES:
+                if len(entries) > MAX_ARCHIVE_ENTRIES:
                     raise ValueError("压缩包条目过多。")
                 names = set()
                 total = 0
@@ -271,7 +443,7 @@ def _extract(source, cache_root, cancel, progress):
                 name += ".txt"
             # Gzip ISIZE 仅为模 2^32 的末成员长度，不能当作完整体积预检。
             # 使用压缩体积倍率与可用空间预算，流式输出每块强制核对实际体积。
-            with gzip.open(source, "rb") as stream:
+            with source_call(source, source.open, "rb") as raw_source, gzip.GzipFile(fileobj=raw_source) as stream:
                 copy(stream, temporary / name)
         else:
             from modules.platform_services.windows_archive_tools import resolve_7zip_executable
@@ -288,7 +460,7 @@ def _extract(source, cache_root, cancel, progress):
                 record = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
                 if record:
                     records.append(record)
-            if not records or len(records) > MAX_ENTRIES:
+            if not records or len(records) > MAX_ARCHIVE_ENTRIES:
                 raise ValueError("7Z 压缩包目录无效或条目过多。")
             names = set()
             total = 0
@@ -321,7 +493,7 @@ def _extract(source, cache_root, cancel, progress):
             if extracted.returncode:
                 raise ValueError(f"7Z 提取失败（{extracted.returncode}），请检查加密、文件损坏或目录权限。")
         check()
-        if source.stat().st_size != stamp.st_size or source.stat().st_mtime_ns != stamp.st_mtime_ns:
+        if source_call(source, source.stat).st_size != stamp.st_size or source_call(source, source.stat).st_mtime_ns != stamp.st_mtime_ns:
             raise ValueError("压缩包在准备期间发生变化，请重新开始。")
         files = sorted((path for path in temporary.rglob("*") if path.is_file() and path.suffix.lower() in TEXT_SUFFIXES),
                        key=lambda path: (path.relative_to(temporary).as_posix().casefold(), str(path)))

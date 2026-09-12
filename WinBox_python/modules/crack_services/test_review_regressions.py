@@ -2,6 +2,7 @@
 
 import gc
 import os
+import sys
 import tempfile
 import unittest
 import weakref
@@ -114,7 +115,8 @@ class ReviewRegressions(unittest.TestCase):
             started.set()
             release.wait(2)
             return "7.1.2", (), ()
-        with patch("modules.crack_services.background_job.probe_hashcat", side_effect=probe):
+        with patch("modules.crack_services.background_job.probe_hashcat", side_effect=probe), \
+                patch.object(sys, "excepthook") as unhandled:
             self.service.probe_devices_async("fake.exe")
             self.assertTrue(started.wait(1))
             job = self.service._background_job
@@ -125,6 +127,7 @@ class ReviewRegressions(unittest.TestCase):
             job.thread.join(2)
             self.assertFalse(job.thread.is_alive())
             self.app.processEvents()
+            unhandled.assert_not_called()
 
     def test_import_completion_persists_and_page_rebuild_does_not_probe(self):
         source = self.root / "one.22000"
@@ -145,20 +148,23 @@ class ReviewRegressions(unittest.TestCase):
             gc.collect()
             self.assertIsNone(reference())
             rebuilt = self.page()
-            self.assertEqual(rebuilt.crack_tab.work_page.targets.rowCount(), 1)
+            table = rebuilt.crack_tab.work_page.targets
+            self.assertEqual(table.topLevelItemCount(), 1)
+            self.assertEqual(table.topLevelItem(0).childCount(), 0)
             probe.assert_not_called()
 
     def test_save_does_not_rebuild_dictionary_or_duplicate_cpu_save(self):
         self.manager.save({"crack": {"dictionaries": [{"path": str(self.root / "dict.txt"), "enabled": True}]}})
         page = self.page()
         settings = page.crack_tab.settings_page
-        item = settings.dict_list.item(0)
-        settings.dict_list.setCurrentItem(item)
+        dictionaries = page.crack_tab.dictionary_page.dict_list
+        item = dictionaries.topLevelItem(0)
+        dictionaries.setCurrentItem(item)
         with patch.object(self.manager, "save", wraps=self.manager.save) as save:
             settings.cpu_radio.click()
             self.assertEqual(save.call_count, 1)
-        self.assertIs(settings.dict_list.item(0), item)
-        self.assertIs(settings.dict_list.currentItem(), item)
+        self.assertIs(dictionaries.topLevelItem(0), item)
+        self.assertIs(dictionaries.currentItem(), item)
         self.assertEqual(self.manager.load()["crack"]["compute_mode"], "cpu")
 
     def test_progress_has_no_result_reads_and_preserves_multi_selection(self):
@@ -168,16 +174,16 @@ class ReviewRegressions(unittest.TestCase):
         work = page.crack_tab.work_page
         table = work.targets
         for row in (0, 2):
-            table.selectionModel().select(table.model().index(row, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
-        first = table.item(0, 0)
+            table.topLevelItem(row).setSelected(True)
+        first = table.topLevelItem(0)
         with patch.object(self.service, "password_for_display") as read:
             for i in range(20):
                 self.service.snapshot = replace(self.service.snapshot, progress=CrackProgress(current=i))
                 self.service.snapshotChanged.emit(self.service.snapshot)
             read.assert_not_called()
         table.set_targets(self.service.snapshot.targets, busy=False)
-        self.assertIs(table.item(0, 0), first)
-        self.assertEqual(table.selected_indexes(), (0, 2))
+        self.assertIs(table.topLevelItem(0), first)
+        self.assertEqual(table.selected_target_ids(), tuple(self.service.snapshot.targets[i].target_id for i in (0, 2)))
 
     def test_native_input_validation_and_network_separation(self):
         source = self.root / "two.22000"
@@ -198,9 +204,12 @@ class ReviewRegressions(unittest.TestCase):
         self.service._last_options = {"output_dir": str(self.root)}
         path = self.service._write_password_file(target, " pass word ")
         shown = replace(target, result_file=path, status="cracked")
+        self.service.snapshot = replace(self.service.snapshot, targets=(shown,))
         self.assertEqual(self.service.password_for_display(shown), " pass word ")
         Path(path).write_bytes(b"\xff\xfe")
-        self.assertEqual(self.service.password_for_display(shown), "")
+        self.assertEqual(self.service.password_for_display(shown), " pass word ")
+        from .state_store import legacy_final_password
+        self.assertEqual(legacy_final_password(path), "")
         self.service.snapshot = replace(self.service.snapshot, targets=(target,))
         self.service._on_target_done({"index": 0, "cracked": True, "password": "fixture-password"})
         self.assertFalse(self.service._found_passwords)
@@ -217,13 +226,19 @@ class ReviewRegressions(unittest.TestCase):
 
     def test_power_action_uses_background_checked_platform_api(self):
         threads = []
-        def action(name):
+        def action(name, **_kwargs):
             threads.append(get_ident())
             raise OSError("synthetic power failure")
         self.service._last_options = {"after_action": "sleep"}
+        now = [100.0]
+        self.service.completion_action.clock = lambda: now[0]
         with patch("modules.platform_services.windows_power.perform_power_action", side_effect=action):
             self.service._run_after_action()
+            self.assertEqual(threads, [])
+            now[0] += 30
+            self.service.completion_action.tick()
             self.finish()
+        self.assertEqual(len(threads), 1)
         self.assertNotEqual(threads, [get_ident()])
         self.assertIn("synthetic power failure", self.service.snapshot.last_error)
 
@@ -255,10 +270,14 @@ class ReviewRegressions(unittest.TestCase):
         self.assertEqual(len(directories), 1)
         page = self.page()
         self.service._found_passwords["fixture"] = "fixture-password"
-        with patch("modules.main_pages.packet_capture.crack.result_dialog.CrackResultDialog") as dialog:
+        from modules.main_pages.packet_capture.crack.result_dialog import CrackResultDialog
+        with patch("modules.main_pages.packet_capture.crack.result_dialog.CrackResultDialog", wraps=CrackResultDialog):
             page._show_crack_password("fixture", "fixture.txt", "fixture")
-            dialog.return_value.password_edit.clear.assert_called_once()
-            dialog.return_value.deleteLater.assert_called_once()
+            dialog = next(iter(self.service.completion_action.results))
+            self.assertEqual(dialog.password_edit.text(), "fixture-password")
+            dialog.close()
+            self.assertEqual(dialog.password_edit.text(), "")
+            self.assertEqual(self.service.completion_action.results, set())
         self.assertFalse(self.service._found_passwords)
 
     def test_real_queue_with_live_page_and_repeated_release(self):
@@ -285,9 +304,9 @@ class ReviewRegressions(unittest.TestCase):
                 self.app.processEvents()
                 table = page.crack_tab.work_page.targets
                 table.set_masked(True, True)
-                rect = table.visualItemRect(table.item(1, 1))
+                rect = table.checkbox_paint.indicator_rect(table.indexFromItem(table.topLevelItem(1), 1))
                 QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.NoModifier,
-                                 QPoint(rect.left() + 8, rect.center().y()))
+                                 rect.center())
                 self.assertEqual([t.selected for t in self.service.snapshot.targets], [False, True])
                 process.reset_mock()
                 self.assertTrue(self.service.start_async(options))

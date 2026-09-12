@@ -6,7 +6,6 @@ from PySide6.QtCore import QEvent, QMimeData, QPoint, QTimer, Qt, Signal
 from PySide6.QtGui import QDrag, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QApplication,
     QFrame,
     QGridLayout,
@@ -21,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 from modules.config_services.quick_settings_manager import (
     QuickSettingsItem,
     QuickSettingsManager,

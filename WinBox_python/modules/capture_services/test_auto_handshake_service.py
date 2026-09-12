@@ -6,7 +6,7 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from threading import Event, get_ident
+from threading import Barrier, Event, enumerate as threads, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -277,6 +277,63 @@ class AutoServiceTests(unittest.TestCase):
         self.assertNotEqual(self.messages[-1][1], "success")
         self.service._notify_task_result.assert_not_called()
         self.service._maybe_auto_open_dir.assert_not_called()
+
+    def test_real_parallel_service_keeps_one_slot_and_shutdown_waits_for_lanes(self):
+        from modules.capture_services.parallel_handshake import RadioCapability, _RadioBackend
+
+        self.settings["auto_parallel_radios"] = True
+        self.service.set_openwrt_access_points((point(), point(2)))
+        self.service.set_verified_history({})
+        self.backend.wifi_scanner.scan.side_effect = lambda *args: WifiScanResult((point(), point(2)), "unused")
+        self.backend.ssh_client.close = Mock()
+        self.gate = Event()
+        barrier = Barrier(2)
+        entered = Event()
+        units = []
+
+        def make_unit(ssh, capability):
+            unit = _RadioBackend(ssh, capability)
+            unit._find_scan_radio = Mock(return_value=capability.phy)
+            unit.radio_session = Mock()
+            unit.radio_session.create.return_value = SimpleNamespace(interface=capability.phy)
+            unit.workspace_manager = Mock()
+            unit.workspace_manager.create.side_effect = lambda workspace, event: workspace.local_dir.mkdir(parents=True)
+            unit.workspace_manager.cleanup_remote.return_value = True
+            unit.handshake_capture = Mock()
+
+            def capture(*args):
+                barrier.wait(3)
+                entered.set()
+                return self.capture(*args)
+
+            unit.handshake_capture.capture_passive.side_effect = capture
+            units.append(unit)
+            return unit
+
+        radios = tuple(RadioCapability(f"phy{i}", frozenset({("2.4G", 6)})) for i in range(2))
+        with patch("modules.capture_services.parallel_handshake.discover_idle_radios", return_value=(radios, ())), patch(
+            "modules.capture_services.parallel_handshake._RadioBackend", side_effect=make_unit,
+        ):
+            self.start()
+            self.wait_for(entered.is_set)
+            self.assertEqual(len(self.service._openwrt_workers), 1)
+            self.assertFalse(self.service.disconnect_openwrt_async())
+            self.assertFalse(self.service.scan_openwrt_wifi_async(self.settings))
+            started = time.monotonic()
+            self.service.shutdown()
+            self.assertLess(time.monotonic() - started, 0.2)
+            self.backend.ssh_client.close.assert_not_called()
+            self.assertTrue(self.service.is_busy)
+            self.gate.set()
+            self.finish()
+        self.backend.ssh_client.close.assert_called_once()
+        self.assertEqual(len(units), 2)
+        self.assertTrue(all(u.radio_session.restore.called for u in units))
+        self.assertFalse(any(t.name.startswith("WinBoxRadio") for t in threads()))
+        self.assertEqual(self.service.openwrt_snapshot.auto_outcome, "cancelled")
+        self.assertEqual(len(self.service.openwrt_snapshot.artifacts), 3)
+        self.assertFalse(self.service.is_busy)
+        self.service._notify_task_result.assert_not_called()
 
 
 if __name__ == "__main__":

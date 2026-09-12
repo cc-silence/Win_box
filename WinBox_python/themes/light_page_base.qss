@@ -66,13 +66,6 @@ QComboBox#downloadModeCombo::drop-down {
     background-position: center;
     background-repeat: no-repeat;
 }
-QComboBox#downloadModeCombo QAbstractItemView {
-    color: rgb(50, 50, 50);
-    background-color: rgb(248, 249, 252);
-    padding: 10px;
-    selection-background-color: #90b8d8;
-    selection-color: #1a1a2e;
-}
 
 QTableWidget#softwareDownloadTable,
 QTableWidget#softwareUpdateTable {

@@ -645,12 +645,6 @@ QComboBox::drop-down:hover {
 	border-left-color: #4aa3ff;
 }
 
-QComboBox QAbstractItemView {
-	color: rgb(50, 50, 50);
-	background-color: rgb(248, 249, 252);
-	padding: 10px;
-	selection-background-color: #90b8d8;
-}
 
 QCheckBox,
 QRadioButton {

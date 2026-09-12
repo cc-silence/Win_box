@@ -17,8 +17,13 @@
 import sys
 import os
 
+if __name__ == "__main__":
+    # spawn 子进程在任何 Qt/托盘入口之前分流，发布 EXE 不会再次打开界面。
+    from multiprocessing import freeze_support
+    freeze_support()
+
 # 应用版本号（唯一真相源）：改这里一处，界面底部标签和打包后 exe 文件属性版本一起变。
-APP_VERSION = "1.0.1"
+APP_VERSION = "2.0.1_alpha"
 from pathlib import Path
 from scripts.python_script_host import SCRIPT_HOST_ARG, run_python_script_from_cli
 
@@ -62,7 +67,7 @@ if KILL_PROCESSES_ARG in sys.argv:
 
     raise SystemExit(run_kill_request_file(sys.argv))
 
-if BACKGROUND_ARG in sys.argv:
+if __name__ == "__main__" and BACKGROUND_ARG in sys.argv:
     # 后台模式不加载主窗口、页面和设置模块；完整界面只在托盘或快捷命令主动打开时导入。
     sys.argv.remove(BACKGROUND_ARG)
     from modules.desktop_shell.background_bootstrap import run_background
@@ -91,7 +96,7 @@ from modules.desktop_shell.application_bootstrap import (
 )
 from modules.main_pages.page_idle_reclaimer import PageIdleReclaimer
 from modules.common_widgets.common_dialogs import ConfirmDialog, MessageDialog
-from modules.dialog_theme import checkbox_theme_stylesheet, replace_light_theme_qss_icons
+from modules.dialog_theme import combo_popup_stylesheet, replace_light_theme_qss_icons
 from modules.icon_utils import get_theme_icon
 from modules.common_widgets import FloatingFeedback, install_tooltip_policy
 from modules.common_widgets.toggle_switch import ToggleSwitch
@@ -780,7 +785,7 @@ class MainWindow(QMainWindow):
             # 主窗口此前没有走 dialog_theme 的图标反色步骤，light.qss 里的通用下拉箭头
             # 会保留浅色资源。运行时切换后尤其容易出现箭头没变、重启才恢复的现象。
             stylesheet = replace_light_theme_qss_icons(stylesheet)
-        stylesheet = f"{stylesheet}\n\n{checkbox_theme_stylesheet(light_theme)}"
+        stylesheet = f"{stylesheet}\n\n{combo_popup_stylesheet(light_theme)}"
         self._theme_stylesheet_cache[path] = stylesheet
         return stylesheet
 
@@ -847,7 +852,7 @@ class MainWindow(QMainWindow):
         # 默认主题来自生成的 ui_main.py，不能手改。运行时在末尾追加公共片段，使默认、
         # 深色、亮色三种主题的复选框都服从同一套规则。
         self.current_base_stylesheet = (
-            f"{self.default_theme_stylesheet}\n\n{checkbox_theme_stylesheet(False)}"
+            f"{self.default_theme_stylesheet}\n\n{combo_popup_stylesheet(False)}"
         )
         # 主窗口主题始终设置在 ui.styleSheet 容器，不清空 QApplication 样式，避免默认主题
         # 切换时额外触发全控件 polish；tooltip 已由调色板单独管理。
@@ -1273,7 +1278,7 @@ class MainWindow(QMainWindow):
         texts = {
             "btn_software_download": "软件下载",
             "btn_software_update": "软件更新",
-            "btn_packet_capture": "抓包",
+            "btn_packet_capture": "抓包跑包",
             "btn_new": "常用设置",
             "quickCommandBtn": "快捷命令",
             "settingBtn": "设置",
@@ -1732,8 +1737,8 @@ class MainWindow(QMainWindow):
             blockers.append("下载等待队列仍有任务")
         if self.runtime is None and self.capture_service is not None and self.capture_service.is_busy:
             blockers.append("抓包任务或环境检测仍在运行")
-        if self.runtime is None and self.crack_service is not None and self.crack_service.is_busy:
-            blockers.append("跑包任务仍在运行")
+        if self.runtime is None and self.crack_service is not None and self.crack_service.has_activity:
+            blockers.append("跑包或字典工具任务仍在运行")
         return blockers
 
     def prepare_for_runtime_dispose(self):
@@ -1744,6 +1749,8 @@ class MainWindow(QMainWindow):
         """
         self._runtime_disposing = True
         self._page_idle_reclaimer.stop_all()
+        if self.packet_capture_page is not None:
+            self.packet_capture_page.dispose()
         if self.settings_window is not None: self.settings_window.hide()
         self.hide()
         global widgets

@@ -1,6 +1,5 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox,
     QCheckBox,
     QFormLayout,
     QHBoxLayout,
@@ -10,6 +9,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 from .settings_widgets import (
     create_hint_label,
     create_scale_control_row,
@@ -106,6 +106,9 @@ def build_global_page(window):
     hotkey_row = QHBoxLayout()
     hotkey_row.setContentsMargins(0, 0, 0, 0)
     hotkey_row.setSpacing(window.scale_manager.px(10))
+    window.launcher_hotkey_enabled = QCheckBox(container)
+    window.launcher_hotkey_enabled.setToolTip("勾选后启用快捷命令弹窗快捷键；取消勾选则关闭该快捷键，不再系统级拦截按键。")
+    window.launcher_hotkey_enabled.toggled.connect(lambda checked: window.launcher_hotkey_edit.setEnabled(checked))
     hotkey_label = QLabel("快捷命令弹窗快捷键", container)
     hotkey_label.setMinimumWidth(window.scale_manager.px(86))
     hotkey_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -114,6 +117,7 @@ def build_global_page(window):
         "按下需要的单组快捷键后点击确定保存。默认 Alt+Shift+F；如果被其他软件占用，会自动改用备用快捷键。\n"
         "注意：不要使用 Shift+F 等简单组合，因为 RegisterHotKey 会系统级拦截该按键，导致所有程序中无法输入大写字母。"
     )
+    hotkey_row.addWidget(window.launcher_hotkey_enabled)
     hotkey_row.addWidget(hotkey_label)
     hotkey_row.addWidget(window.launcher_hotkey_edit, 1)
     layout.addLayout(hotkey_row)

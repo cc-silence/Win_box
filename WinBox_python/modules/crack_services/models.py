@@ -3,6 +3,16 @@
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Tuple
+from uuid import uuid4
+
+
+@dataclass(frozen=True)
+class TargetGroup:
+    """一级目标组；身份与名称、展开状态独立。"""
+
+    group_id: str
+    name: str
+    expanded: bool = True
 
 
 class CrackTaskState(str, Enum):
@@ -19,7 +29,7 @@ class CrackTaskState(str, Enum):
 @dataclass(frozen=True)
 class CrackTarget:
     """一个待跑握手文件：hash_file 是归一化后的 hashcat 输入（22000/hccapx），
-    source 是用户原始文件，mode 是 22000/2500，ssid 仅用于展示，status 为
+    source 是用户原始文件，mode 是 22000/2500，ssid 用于展示，ssid_hex 保留网络身份原始字节，status 为
     pending/running/cracked/failed/exhausted，password 永不进本模型。"""
 
     hash_file: str = ""
@@ -35,6 +45,11 @@ class CrackTarget:
     progress: "CrackProgress" = field(default_factory=lambda: CrackProgress())
     elapsed_seconds: float = 0.0
     attempt: int = 0
+    found_dictionary: str = ""
+    processed: bool = False
+    target_id: str = field(default_factory=lambda: uuid4().hex)
+    group_id: str = ""
+    ssid_hex: str = ""
 
 
 @dataclass(frozen=True)
@@ -47,6 +62,8 @@ class CrackDevice:
     kind: str = "unknown"
     backend: str = ""
     selected: bool = False
+
+    memory_mb: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -75,6 +92,7 @@ class CrackProgress:
     core_clock: str = ""
     memory_clock: str = ""
     workers: str = ""
+    memory_capacity: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,9 +109,12 @@ class CrackSnapshot:
     found_count: int = 0
     last_cracked_file: str = ""
     started_at: float = 0.0
+    groups: Tuple[TargetGroup, ...] = ()
+    root_order: Tuple[str, ...] = ()
 
 
 __all__ = [
+    "TargetGroup",
     "CrackTaskState",
     "CrackTarget",
     "CrackDevice",

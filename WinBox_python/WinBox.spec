@@ -13,6 +13,7 @@
 
 
 import ast
+import sys
 
 from pathlib import Path
 
@@ -32,6 +33,8 @@ from PyInstaller.utils.win32.versioninfo import (
 # SPECPATH 是 PyInstaller 提供的 spec 所在目录（spec 命名空间无 __file__），
 # 据此定位 main.py，与调用时的 cwd 无关。
 SPEC_DIR = Path(SPECPATH)
+sys.path.insert(0, str(SPEC_DIR))
+from scripts.release_resources import filter_resource_toc
 _tree = ast.parse((SPEC_DIR / "main.py").read_text(encoding="utf-8"))
 APP_VERSION = next(
     node.value.value
@@ -139,6 +142,8 @@ gui_a = Analysis(
     noarchive=False,
     optimize=0,
 )
+gui_a.datas = filter_resource_toc(gui_a.datas)
+gui_a.binaries = filter_resource_toc(gui_a.binaries)
 gui_pyz = PYZ(gui_a.pure)
 gui_exe = EXE(
     gui_pyz,
@@ -174,6 +179,8 @@ host_a = Analysis(
     noarchive=False,
     optimize=0,
 )
+host_a.datas = filter_resource_toc(host_a.datas)
+host_a.binaries = filter_resource_toc(host_a.binaries)
 host_pyz = PYZ(host_a.pure)
 host_exe = EXE(
     host_pyz,

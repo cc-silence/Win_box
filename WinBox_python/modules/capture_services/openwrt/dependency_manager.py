@@ -15,6 +15,7 @@ from modules.capture_services.openwrt.signal_package_feed import (
     download_profile_packages,
     normalize_profile,
     parse_installed,
+    offline_cache_transaction,
 )
 
 # 抓包依赖离线包固定目录；写死不接受参数。
@@ -188,6 +189,8 @@ class OpenWrtDependencyManager:
         match = re.search(r"(\d+\.\d+(?:\.\d+)?)", result.stdout or "")
         return match.group(1) if match else ""
 
+    @offline_cache_transaction(lambda result: bool(result) and all(
+        item.state in (DependencyState.READY, DependencyState.DISABLED) for item in result if item.key != "converter"))
     def install_all(self, enabled_features, sftp_available, device, cache_dir,
                     cancel_event, message=None, uploader=None):
         """确认后安装缺失的抓包依赖，装完复测返回最新清单。

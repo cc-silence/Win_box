@@ -143,6 +143,16 @@ class CaptureSettingsPage(QWidget):
             "需要保护路由器原无线业务时建议开启。\n"
             "此项只限制选卡，不会关闭主动断连、主动发射或 WPS；这些行为仍按各自设置和授权执行。"
         )
+        self.auto_parallel_radios = QCheckBox("自动抓包使用多块空闲网卡（默认关闭）", card)
+        self.auto_parallel_radios.setObjectName("captureCheckBox")
+        self.auto_parallel_radios.setToolTip(
+            "仅用于自动常规握手的采集阶段，扫描仍只使用当前所选频段。\n"
+            "开启后按实际频段和信道能力，把不同授权目标分配给多块已核实空闲 phy 同时被动采集；"
+            "每块一次一个目标，不重复抓同一目标，不接管 AP/STA。\n"
+            "只有一块可用时单路执行，无可用网卡或能力未知则说明原因。"
+            "各路结果放在本轮/phy 子目录；并行会增加路由器负载，建议默认关闭。\n"
+            "不影响手动任务，不并行执行 PMKID、WPS 或密码验证。修改只影响下次启动。"
+        )
         layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择基础目录后会自动使用其下的 winbox抓包 文件夹；界面显示绝对路径，配置保存为便携路径。"))
         layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "同步远端 CSV/PCAPNG 的间隔，范围 1-60 秒。"))
         layout.addLayout(create_form_row(card, "PMKID 无新数据超时", self.pmkid_idle_seconds, "PMKID 包文件大小连续不变这么久就提前结束，范围 0-3600 秒，0 为关闭，默认 180 秒。"))
@@ -154,6 +164,7 @@ class CaptureSettingsPage(QWidget):
         layout.addWidget(self.active_deauth)
         layout.addWidget(self.pmkid_beacon)
         layout.addWidget(self.idle_radio_only)
+        layout.addWidget(self.auto_parallel_radios)
         self.clear_history_button = QPushButton(card)
         self.clear_history_button.setObjectName("captureSecondaryButton")
         self.clear_history_button.setToolTip(
@@ -185,6 +196,7 @@ class CaptureSettingsPage(QWidget):
         self.active_deauth.setChecked(bool(settings.get("active_deauth", True)))
         self.pmkid_beacon.setChecked(bool(settings.get("pmkid_active_beacon", False)))
         self.idle_radio_only.setChecked(bool(settings.get("idle_radio_only", False)))
+        self.auto_parallel_radios.setChecked(bool(settings.get("auto_parallel_radios", False)))
         self._refresh_history_button()
         self.output_dir.editingFinished.connect(self._normalize_output_dir)
         self.output_dir_button.clicked.connect(lambda: self.resource_picker.choose_output_dir(self.output_dir))
@@ -192,7 +204,7 @@ class CaptureSettingsPage(QWidget):
         self.pmkid_idle_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
         self.handshake_rounds.lineEdit().editingFinished.connect(self.settingsChanged)
         self.handshake_rounds_infinite.toggled.connect(self._sync_rounds_enabled)
-        for control in (self.keep_raw, self.generate_22000, self.auto_open, self.active_deauth, self.pmkid_beacon, self.idle_radio_only):
+        for control in (self.keep_raw, self.generate_22000, self.auto_open, self.active_deauth, self.pmkid_beacon, self.idle_radio_only, self.auto_parallel_radios):
             control.toggled.connect(lambda _checked: self.settingsChanged.emit())
 
     def _sync_rounds_enabled(self, infinite):
@@ -313,6 +325,7 @@ class CaptureSettingsPage(QWidget):
             "active_deauth": self.active_deauth.isChecked(),
             "pmkid_active_beacon": self.pmkid_beacon.isChecked(),
             "idle_radio_only": self.idle_radio_only.isChecked(),
+            "auto_parallel_radios": self.auto_parallel_radios.isChecked(),
             "pmkid_idle_timeout_seconds": self.pmkid_idle_seconds.value(),
             "password_dictionary": self.password_dictionary.text().strip(),
         }
