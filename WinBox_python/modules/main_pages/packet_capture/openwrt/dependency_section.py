@@ -14,7 +14,7 @@ class DependencySection:
         self.card, self.layout = create_capture_card(
             parent,
             "OpenWrt 路由器依赖",
-            "这些软件安装在 OpenWrt 路由器上，不安装到 Windows。登录后检查 aircrack-ng、hcxdumptool、reaver 和 SFTP；安装前会显示 opkg 软件包清单并要求确认。",
+            "这些是路由器运行相关功能所需的软件，不安装到 Windows。先登录，勾选需要的功能，再检查安装；安装前会让你确认清单。",
         )
         self._action_callback = action_callback
         self.checks = {}
@@ -23,8 +23,8 @@ class DependencySection:
         # 各功能总开关：关掉后常规页对应入口停用（下次检查依赖后生效）。
         # 悬停提示只讲人话：这个开关管哪个按钮、关掉有啥影响。
         features = (
-            ("scan", "信号扫描", "管“开始扫描”按钮。关掉后不能扫周围 Wi-Fi；扫描只读信号，不改路由器配置。"),
-            ("pmkid", "PMKID", "管“开始 PMKID 抓包”按钮。关掉后不能做 PMKID 采集；PMKID 是被动收包，不发断连。"),
+            ("scan", "信号扫描", "需要查找周围 Wi-Fi 时保持勾选。关闭后不能使用“开始扫描”；需要借用正在使用的网卡时会先请求确认。"),
+            ("pmkid", "PMKID", "需要使用“开始 PMKID 抓包”时勾选。通常只接收数据；是否主动发射由抓包设置中的单独开关决定。关闭后停用这个入口。"),
             ("handshake", "常规抓包", "管“开始常规抓包”按钮。关掉后不能定向抓握手；只抓你勾选的目标。"),
             ("wps", "秒 Pin", "管秒 Pin 和高级 Pin 入口。跑在路由器上，耗时长，部分路由器会锁 WPS，导致后续连不上。"),
             ("password", "猜密码", "管“开始猜密码”入口。高风险：会改路由器无线和网络配置（动前先备份），只能测自己的网络。"),
@@ -56,8 +56,7 @@ class DependencySection:
         self.layout.addWidget(self.install_button)
         self.uninstall_button = self._make_button(
             "卸载路由器依赖", "uninstall_dependencies",
-            "卸载已装的抓包软件，测试安装流程时用。只卸 4 个具名工具包，"
-            "不碰依赖库；卸掉文件同步后它不可用，重装即恢复。",
+            "不再使用这些功能时才卸载。会先让你选择要删除的软件；卸载后对应的抓包或文件传输功能将不可用，需要重新安装才能使用。",
         )
         self.uninstall_button.setProperty("riskAction", True)
         self.layout.addWidget(self.uninstall_button)

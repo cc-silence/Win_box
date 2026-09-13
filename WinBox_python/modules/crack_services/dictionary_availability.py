@@ -135,7 +135,7 @@ class DictionaryAvailability(QObject):
             return
         self.roots = report["roots"]
         self.update_health(report["failures"])
-        if report["failures"] and (report["paths"] or worker._mask):
+        if report["failures"] and (report["paths"] or worker._mask or report.get("has_ssid_candidates")):
             self.pending = (worker, report)
             self.confirmationRequested.emit(self.pending)
         else:

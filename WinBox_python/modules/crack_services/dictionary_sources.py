@@ -234,6 +234,17 @@ def prepare_dictionaries(sources, cache_root, cancel, progress):
     return tuple(path for path, _, _, _ in iter_dictionary_jobs(sources, cache_root, cancel, progress))
 
 
+def opposite_dictionary_case_labels(first, second):
+    """仅按文件名明确的大写/小写标记排除疑似项；未知或混合标记不推断内容。"""
+    labels = []
+    for path in (first, second):
+        name = Path(path).stem.casefold()
+        upper = "大写" in name or "uppercase" in name
+        lower = "小写" in name or "lowercase" in name
+        labels.append(1 if upper and not lower else -1 if lower and not upper else 0)
+    return labels[0] * labels[1] == -1
+
+
 def prepare_dictionary_import(existing, selected, cancel):
     """后台冻结导入元数据；同路径去重，同类别同字节数仅标记疑似重复。
 
@@ -260,7 +271,8 @@ def prepare_dictionary_import(existing, selected, cancel):
         identity = os.path.normcase(str(Path(path).resolve()))
         size = Path(path).stat().st_size
         key = (Path(path).suffix.lower() in ARCHIVE_SUFFIXES, size)
-        matches = tuple(sizes.get(key, ()))
+        matches = tuple(other for other in sizes.get(key, ())
+                        if not opposite_dictionary_case_labels(path, other))
         if identity not in seen:
             seen.add(identity)
             sizes.setdefault(key, []).append(path)

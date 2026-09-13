@@ -98,6 +98,12 @@ class NativeCpuRunner:
         self._pause_requested = False
         self._paused_seconds = 0.0
         self._worked = False
+        self.error_scope = "target"
+        self.retry_allowed = True
+
+    def close(self):
+        """线程池由 run 的上下文退出回收；关闭时释放暂停等待。"""
+        self.request_stop()
 
     def request_stop(self):
         """请求在固定成本的当前候选结束后停止；未提交批次下次重跑，不跳过候选。"""
@@ -137,11 +143,25 @@ class NativeCpuRunner:
         original_progress = self._progress
         try:
             self._check()
-            if self.plan.mode != "22000" or self.plan.mask:
+            if self.plan.mode != "22000" or (self.plan.mask and self.plan.selected_job != -1):
                 raise ValueError("CPU 后端仅支持归一化 22000 字典任务，不支持掩码或旧 2500 输入；请清空掩码、重新导入或使用 GPU。")
-            if not self.plan.dictionaries:
+            if not self.plan.dictionaries and self.plan.selected_job != -1:
                 raise ValueError("CPU 没有可用字典，请启用文本字典。")
             records = load_cpu_records(Path(self.plan.hash_file))
+            if self.plan.selected_job == -1:
+                from .ssid_candidate import result_password
+                self._progress({"title": "正在尝试信号名称", "phase_id": "ssid:compute",
+                                "current": 0, "total": 1, "indeterminate": False})
+                self._check()
+                matched = verify_candidate(self.plan.ssid_candidate, records)
+                self._worked = True
+                self._check()
+                password = result_password(self.plan.ssid_candidate) if matched else ""
+                return {"cracked": matched, "exhausted": not matched, "error": "",
+                        "password": password,
+                        "password_encoded": matched and password.encode("utf-8") != self.plan.ssid_candidate,
+                        "found_dictionary": "信号名称", "worked": True}
+            self.error_scope = "job"
             from .remaining_time import RemainingTime
             ledger = RemainingTime(self.plan, self._progress, self._stop_event)
             ledger.prepare()
@@ -159,11 +179,15 @@ class NativeCpuRunner:
                     if completion.exists():
                         self._message(f"已跳过当前目标已跑完的{job}", "info")
                         ledger.completed()
+                        if self.plan.selected_job:
+                            return {"exhausted": True, "skipped": True, "error": ""}
                         continue
                     self._job_text = job
                     try:
                         result = self._dictionary(Path(name), records, pool, workers, index)
                     except DictionarySourceUnavailable as exc:
+                        if self.plan.selected_job:
+                            raise
                         self.plan.skip_source(exc)
                         continue
                     if result is not None:
@@ -171,7 +195,9 @@ class NativeCpuRunner:
                             result["found_dictionary"] = self.plan.dictionary_name("dict", name, index)
                         return result
                     self._check()
+                    self.retry_allowed = False
                     completion.commit()
+                    self.retry_allowed = True
                     ledger.completed()
             self._check()
             if not self.plan.skipped_sources:
@@ -183,7 +209,8 @@ class NativeCpuRunner:
         except Exception as exc:
             if self._stop_event.is_set():
                 return {"cracked": False, "cancelled": True, "exhausted": False, "worked": self._worked, "error": ""}
-            return {"cracked": False, "exhausted": False, "error": f"CPU 后端失败：{exc}"}
+            return {"cracked": False, "exhausted": False, "error": f"CPU 后端失败：{exc}",
+                    "error_scope": self.error_scope, "retry_allowed": self.retry_allowed}
         finally:
             self._progress = original_progress
 
@@ -293,12 +320,14 @@ class NativeCpuRunner:
                         offset = end
                         report()
                         self._check()
-                        return {"cracked": True, "password": password, "exhausted": False, "error": ""}
+                        return {"cracked": True, "password": password, "exhausted": False, "error": "",
+                                "password_encoded": password.encode("utf-8") != candidate}
                 checked += len(candidates)
                 skipped += invalid
                 offset = end
                 now = time.monotonic()
                 # 只提交全部验证完且未命中的批次；取消不能丢掉已计算的偏移。
+                self.retry_allowed = False
                 self.plan.session_dir.mkdir(parents=True, exist_ok=True)
                 temporary = checkpoint.with_suffix(".tmp")
                 try:
@@ -309,6 +338,7 @@ class NativeCpuRunner:
                     temporary.replace(checkpoint)
                 finally:
                     temporary.unlink(missing_ok=True)
+                self.retry_allowed = True
                 self._check()
                 if now - last_emit >= 0.5 or offset == stamp.st_size:
                     report()

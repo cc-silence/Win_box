@@ -200,8 +200,22 @@ class TargetGroupsMixin:
         return self._commit_structure(targets=ordered, root_order=roots)
 
     def set_group_expanded(self, group_id, expanded):
-        return self._commit_structure(groups=tuple(replace(g, expanded=bool(expanded)) if g.group_id == group_id else g
-                                                   for g in self.snapshot.groups), allow_busy=True)
+        """仅保存展开偏好；空 ID 表示全部组，不重排目标或触发整页重复保存。"""
+        if self._shutting_down or self._state_error:
+            self.snapshotChanged.emit(self.snapshot)
+            return False
+        previous = self.snapshot
+        groups = tuple(replace(g, expanded=bool(expanded))
+                       if not group_id or g.group_id == group_id else g for g in previous.groups)
+        if groups == previous.groups:
+            return True
+        self.snapshot = replace(previous, groups=groups)
+        if not self._persist_targets(groups_only=True):
+            self.snapshot = replace(self.snapshot, groups=previous.groups)
+            self.snapshotChanged.emit(self.snapshot)
+            return False
+        self.snapshotChanged.emit(self.snapshot)
+        return True
 
     def set_group_selected(self, group_id, selected):
         return self._commit_structure(targets=tuple(replace(t, selected=bool(selected)) if t.group_id == group_id else t

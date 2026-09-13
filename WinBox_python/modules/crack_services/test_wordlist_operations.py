@@ -75,6 +75,34 @@ class WordlistOperationsTests(unittest.TestCase):
         self.assertEqual(set(self.records(first)), {b"one", b"two"})
         self.assertFalse(list(self.output.glob(".wordlist-*")))
 
+    def test_dedup_output_names_preserve_sources_and_separate_collisions(self):
+        (self.root / "other").mkdir()
+        first = self.source("原始字典.dic", b"first\n")
+        second = self.source("other/原始字典.dic", b"second\n")
+        named = self.source("原始字典 (2).dic", b"third\n")
+        inputs = (first, second, named)
+        original = [Path(path).read_bytes() for path in inputs]
+        result = self.run_request(self.request("auto", inputs=inputs))
+        self.assertEqual([Path(path).name for path in result["files"]],
+                         ["去重_原始字典.dic", "去重_原始字典 (2).dic", "去重_原始字典 (2) (2).dic"])
+        self.assertEqual([Path(path).read_bytes() for path in result["files"]], original)
+        single = self.run_request(self.request(inputs=(first,)))
+        self.assertEqual(Path(single["files"][0]).name, "去重_原始字典.dic")
+        merged = self.run_request(self.request(inputs=inputs))
+        self.assertEqual(Path(merged["files"][0]).name, "去重_合并字典.txt")
+        self.assertEqual(set(self.records(merged)), {b"first", b"second", b"third"})
+        self.assertEqual([Path(path).read_bytes() for path in inputs], original)
+
+    def test_concatenate_uses_dated_chinese_filename_and_keeps_duplicates(self):
+        from datetime import date
+        first = self.source("first.txt", b"same")
+        second = self.source("second.txt", b"same\nlast\n")
+        with patch.object(engine, "date") as clock:
+            clock.today.return_value = date(2026, 9, 13)
+            result = self.run_request(self.request("concatenate", (first, second)))
+        self.assertEqual(Path(result["files"][0]).name, "合并_20260913.txt")
+        self.assertEqual(Path(result["files"][0]).read_bytes(), b"same\nsame\nlast\n")
+
     def test_binary_bom_whitespace_empty_and_unterminated_cr(self):
         a = self.source("a.txt", b"A\r\n a \n\n\x00\xff\nlast\r")
         b = self.source("b.txt", b"\xef\xbb\xbfA\n a \r\n\r\na\n\xef\xbb\xbfinside\n")
@@ -408,13 +436,27 @@ class WordlistOperationsTests(unittest.TestCase):
         raw = engine._UTF8_BOM + b"first\r\n\n" + b"x" * (engine._CHUNK * 2) + b"\nlast\r"
         inputs = (self.source("first.txt", raw), self.source("second.txt", b"a\nb\nc\nd\ne\n"))
         result = self.run_request(self.request("split", inputs, split_value=3))
-        for index, source in enumerate(inputs, 1):
-            pieces = [Path(p).read_bytes() for p in result["files"] if Path(p).name.startswith(f"input-{index:04d}-")]
+        for source in inputs:
+            paths = [Path(p) for p in result["files"] if Path(p).name.startswith(f"{Path(source).stem}_拆分_")]
+            self.assertEqual([p.name for p in paths],
+                             [f"{Path(source).stem}_拆分_{n}.txt" for n in (1, 2, 3)])
+            pieces = [p.read_bytes() for p in paths]
             self.assertEqual(b"".join(pieces), Path(source).read_bytes())
             line_counts = [p.count(b"\n") + int(not p.endswith(b"\n")) for p in pieces]
             self.assertLessEqual(max(line_counts) - min(line_counts), 1)
             self.assertEqual(len(pieces), 3)
         self.assertEqual((result["input_lines"], result["output_lines"], result["removed_lines"]), (9, 9, 0))
+
+    def test_split_same_named_sources_do_not_overwrite_parts(self):
+        (self.root / "other").mkdir()
+        first = self.source("字典.wordlist", b"one\ntwo\n")
+        second = self.source("other/字典.wordlist", b"three\nfour\n")
+        result = self.run_request(self.request("split", (first, second), split_value=2))
+        self.assertEqual([Path(p).name for p in result["files"]], [
+            "字典_拆分_1.wordlist", "字典_拆分_2.wordlist",
+            "字典_拆分_1 (2).wordlist", "字典_拆分_2 (2).wordlist"])
+        self.assertEqual([Path(p).read_bytes() for p in result["files"]],
+                         [b"one\n", b"two\n", b"three\n", b"four\n"])
 
     def test_split_more_parts_than_lines_and_empty(self):
         inputs = (self.source("empty.txt", b""), self.source("two.txt", b"a\nb"))
@@ -559,7 +601,7 @@ class WordlistOperationsTests(unittest.TestCase):
     def test_write_and_publication_errors_cleanup(self):
         original = Path.open
         def fail_write(path, *args, **kwargs):
-            if path.name == "merged.txt":
+            if path.name == "去重_default.txt":
                 raise OSError(errno.ENOSPC, "synthetic disk full")
             return original(path, *args, **kwargs)
         with patch.object(Path, "open", fail_write), self.assertRaises(OSError):

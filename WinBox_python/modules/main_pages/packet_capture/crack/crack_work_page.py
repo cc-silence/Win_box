@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QSplitter, QStylePainter, QVBoxLayout, QWidget
 
@@ -70,6 +70,7 @@ class CrackWorkPage(QWidget):
         self.service = service
         self.setObjectName("crackWorkPage")
         self._rendered_targets = None
+        self._source_targets = None
         self._rendered_busy = None
         self._rendered_groups = None
         self._rendered_root_order = None
@@ -84,7 +85,8 @@ class CrackWorkPage(QWidget):
         left_splitter.setChildrenCollapsible(False)
         left_splitter.setHandleWidth(5)
         self.left_splitter = left_splitter
-        left_splitter.splitterMoved.connect(lambda *_: self.splitterChanged.emit())
+        self._splitter_drag_sizes = None
+        left_splitter.splitterMoved.connect(self._splitter_moved)
         upper_panel = QWidget(left_splitter)
         upper_panel.setObjectName("crackCaptureUpperPanel")
         upper_layout = QVBoxLayout(upper_panel)
@@ -123,8 +125,14 @@ class CrackWorkPage(QWidget):
                 ("utilization", "利用率"), ("core_clock", "核心频率"),
                 ("memory_capacity", "显存"), ("workers", "线程"))):
             field = self._field_label(title, self.device_grid)
-            field.setToolTip({"core_clock": "核心频率", "memory_clock": "显存频率",
-                              "workers": "工作线程数"}.get(key, title))
+            field.setToolTip({
+                "hw": "当前正在运算的 CPU 或显卡，可在跑包设置中选择。",
+                "temperature": "当前设备温度。持续过热时请停止任务、检查散热，或降低运算档位。",
+                "utilization": "设备正在使用的运算能力比例，接近 100% 表示比较忙，不代表任务快完成了。",
+                "core_clock": "设备当前的运行频率，会随负载和温度变化；这里仅供查看，无需设置。",
+                "memory_capacity": "显卡自带的内存容量，不是电脑内存，也不是字典工具的内存预算。",
+                "workers": "同时工作的计算线程数。CPU 模式可通过核心数设置调整。",
+            }.get(key, title))
             device_layout.addWidget(field, 0, index * 2)
             label = _ElidedLabel("—", self.device_grid)
             label.setObjectName("captureDescription")
@@ -146,6 +154,7 @@ class CrackWorkPage(QWidget):
             left_splitter.setStretchFactor(0, 4)
             left_splitter.setStretchFactor(1, 1)
             left_splitter.setSizes([500, 110])
+            left_splitter.handle(1).installEventFilter(self)
         root.addWidget(left_splitter, 3)
         self.tools = CrackToolPanel(parent=self)
         self.tools.setMinimumWidth(176)
@@ -161,7 +170,7 @@ class CrackWorkPage(QWidget):
         self.targets.currentItemChanged.connect(self._select_target)
         self.targets.groupChecked.connect(service.set_group_selected)
         self.targets.passwordStatusSelected.connect(service.select_password_status)
-        self.targets.groupExpanded.connect(service.set_group_expanded)
+        self.targets.groupExpanded.connect(self._set_group_expanded)
         self.targets.groupsMoved.connect(service.move_groups)
         self.targets.targetsMoved.connect(service.move_targets)
         self.targets.sortRequested.connect(service.sort_targets)
@@ -194,7 +203,7 @@ class CrackWorkPage(QWidget):
             field = self._field_label(name, box)
             field.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             if key == "eta":
-                field.setToolTip("预计剩余计算时间：当前信号的全部剩余字典及掩码；准备时间未计入。")
+                field.setToolTip("当前信号还要计算多久，不是全部信号的总时间。按当前速度估算，可能变化；读取字典等准备时间不计入。")
             grid.addWidget(field, row, column * 2)
             value = _ElidedLabel("—", box)
             value.setObjectName("captureDescription")
@@ -231,11 +240,38 @@ class CrackWorkPage(QWidget):
         except (RuntimeError, TypeError, ValueError):
             return [500, 110]
 
+    def _splitter_moved(self, *_args):
+        """鼠标拖动期间只调整几何，释放后保存一次；其他调整仍立即通知。"""
+        if self._splitter_drag_sizes is None:
+            self.splitterChanged.emit()
+
+    def _set_group_expanded(self, identity, expanded):
+        """展开保存被拒绝时回放原状态，避免视图停留在未保存的展开状态。"""
+        if not self.service.set_group_expanded(identity, expanded):
+            snapshot = self.service.snapshot
+            self.targets.set_targets(self._rendered_targets, self._secrets, self.service.is_busy,
+                                     snapshot.groups, snapshot.root_order)
+
+    def eventFilter(self, watched, event):
+        if watched is self.left_splitter.handle(1):
+            if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                self._splitter_drag_sizes = self.splitter_sizes()
+            elif event.type() in (QEvent.MouseButtonRelease, QEvent.UngrabMouse, QEvent.Hide):
+                previous = self._splitter_drag_sizes
+                self._splitter_drag_sizes = None
+                if previous is not None and previous != self.splitter_sizes():
+                    self.splitterChanged.emit()
+        return super().eventFilter(watched, event)
+
     def apply_snapshot(self, snapshot):
         """从跑包快照刷新状态格、列表、进度、猜测与按钮状态；密码按需取数。"""
 
         from modules.crack_services.models import CrackProgress
-        table_targets = tuple(replace(target, progress=CrackProgress(), elapsed_seconds=0) for target in snapshot.targets)
+        if snapshot.targets is self._source_targets and self._rendered_targets is not None:
+            table_targets = self._rendered_targets
+        else:
+            table_targets = tuple(replace(target, progress=CrackProgress(), elapsed_seconds=0) for target in snapshot.targets)
+            self._source_targets = snapshot.targets
         if table_targets != self._rendered_targets:
             previous = {t.hash_file: (t.status, t.result_file) for t in (self._rendered_targets or ())}
             self._secrets = {

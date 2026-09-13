@@ -229,7 +229,7 @@ class TargetInteractionTests(unittest.TestCase):
             self.tree._items[identity].setSelected(True)
         def factory(parent, _light):
             menu = QMenu(parent)
-            menu.exec = lambda _point: next(a for a in menu.actions() if a.text() == "删除分组及组内目标")
+            menu.exec = lambda _point: next(a for a in menu.actions() if a.text() == "删除分组及组内信号")
             return menu
         with patch("modules.dialog_theme.create_themed_menu", factory):
             self.tree._open_menu(self.point("g", 0))
@@ -352,14 +352,24 @@ class TargetInteractionTests(unittest.TestCase):
         tools = self.work.tools
         tools.actionRequested.connect(lambda action: PacketCapturePage._handle_crack_action(
             SimpleNamespace(crack_service=self.service), action))
-        tools.reset_button.click()
+        with patch("modules.main_pages.packet_capture_page.ConfirmDialog") as dialog:
+            dialog.Accepted = 1
+            dialog.return_value.exec.return_value = 0
+            tools.reset_button.click()
+            self.assertEqual(self.service.snapshot.targets, before)
+            dialog.return_value.exec.return_value = 1
+            tools.reset_button.click()
         for old, target in zip(before, self.service.snapshot.targets):
             self.assertEqual(target.status, "pending" if old.status == "exhausted" else old.status)
             self.assertEqual(target.completed_preset_ids, old.completed_preset_ids)
             self.assertEqual(target.attempt, old.attempt)
         self.assertEqual(tools.reset_button.text(), "清除已跑完信号状态")
         layout = tools.layout()
-        self.assertEqual(layout.indexOf(tools.reset_button), layout.indexOf(tools.preset_combo.parentWidget()) + 1)
+        cleanup = tools.reset_button.parentWidget()
+        self.assertEqual(cleanup.title(), "信号清理")
+        self.assertEqual(layout.indexOf(cleanup), layout.indexOf(tools.preset_combo.parentWidget()) + 1)
+        self.assertEqual([cleanup.layout().itemAt(i).widget() for i in range(3)],
+                         [tools.reset_button, tools.remove_cracked_button, tools.remove_exhausted_button])
 
 
 if __name__ == "__main__":

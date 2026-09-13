@@ -2,7 +2,8 @@
 
 import time
 from pathlib import Path
-from .dictionary_sources import ARCHIVE_SUFFIXES, CompressedDictionaryUnsupported, resolve_dictionary_sources
+from .dictionary_sources import (ARCHIVE_SUFFIXES, CompressedDictionaryUnsupported,
+                                 opposite_dictionary_case_labels, resolve_dictionary_sources)
 
 
 def prepare_preset_import(existing, selected, cancel, others=(), preset_name="默认"):
@@ -32,7 +33,8 @@ def prepare_preset_import(existing, selected, cancel, others=(), preset_name="�
             raise InterruptedError("字典导入已取消。")
         key = (Path(candidate["path"]).suffix.lower() in ARCHIVE_SUFFIXES, candidate["size"])
         details = [{"preset": preset_name, "path": path} for path in candidate["matches"]]
-        details.extend(sizes.get(key, ()))
+        details.extend(item for item in sizes.get(key, ())
+                       if not opposite_dictionary_case_labels(candidate["path"], item["path"]))
         candidate["match_details"] = details
         candidate["matches"] = tuple(dict.fromkeys(item["path"] for item in details))
     plan["suspects"] = [candidate for candidate in plan["candidates"] if candidate["matches"]]

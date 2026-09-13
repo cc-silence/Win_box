@@ -29,6 +29,8 @@ class BackendPolicyTests(unittest.TestCase):
     def test_flags_and_normalization(self):
         self.assertIn("--backend-ignore-cuda", backend_arguments())
         self.assertIn("--backend-ignore-hip", backend_arguments())
+        self.assertNotIn("--backend-ignore-metal", backend_arguments())
+        self.assertNotIn("--backend-ignore-metal", backend_arguments(True))
         self.assertEqual(backend_arguments()[:2], ["-D", "2"])
         self.assertIn("--backend-ignore-opencl", backend_arguments(True))
         self.assertNotIn("--backend-ignore-cuda", backend_arguments(True))
@@ -217,14 +219,16 @@ class BackendQueueTests(CrackQueueFixture):
         self.assertIn(CUDA_FAILURE.strip(), self.log_paths[0].read_text(encoding="utf-8"))
         self.assertTrue(any("本次后续目标" in text for text in self.messages))
 
-    def test_second_failure_stops_queue_retains_both_diagnostics(self):
+    def test_fallback_failure_uses_shared_retry_then_next_target_probe(self):
         self.two_targets()
         self.failure_then(-1, "OpenCL build failed\n")
         self.assertTrue(self.service.start_async(self.options))
         self.finish()
-        self.assertEqual(len(self.args), 2)
-        self.assertEqual([t.status for t in self.service.snapshot.targets], ["failed", "pending"])
-        self.assertIn("NVIDIA RTC", self.service.snapshot.last_error)
+        self.assertEqual(len(self.args), 6)
+        self.assertIn("--backend-ignore-opencl", self.args[0])
+        self.assertTrue(all("--backend-ignore-cuda" in args for args in self.args[1:]))
+        self.assertEqual([t.status for t in self.service.snapshot.targets], ["failed", "failed"])
+        self.assertIn("NVIDIA RTC", self.log_paths[0].read_text(encoding="utf-8"))
         self.assertIn("OpenCL build failed", self.service.snapshot.last_error)
         self.assertGreaterEqual(len(self.log_paths), 2)
 

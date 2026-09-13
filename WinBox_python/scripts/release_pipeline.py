@@ -108,7 +108,11 @@ def run(build, argv=None):
     started = datetime.now()
     clock = time.perf_counter()
     build.DIST_DIR.mkdir(exist_ok=True)
-    report = build.DIST_DIR / f"build_{started:%Y%m%d_%H%M%S}_{os.getpid()}.json"
+    logs_dir = build.ROOT_DIR / "build" / "release-logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    intermediate_dir = build.ROOT_DIR / "build" / "release-output"
+    intermediate_dir.mkdir(parents=True, exist_ok=True)
+    report = logs_dir / f"build_{started:%Y%m%d_%H%M%S}_{os.getpid()}.json"
     log_path = report.with_suffix(".log")
     state = dict(pid=os.getpid(), started=started.isoformat(),
                  deadline=(started + timedelta(minutes=30)).isoformat(),
@@ -135,13 +139,13 @@ def run(build, argv=None):
 
     # 操作系统文件锁随进程退出释放，不因中断留下无法恢复的陈旧锁。
     import msvcrt
-    lock = (build.DIST_DIR / ".release.lock").open("a+b")
+    lock = (logs_dir / ".release.lock").open("a+b")
     try:
         lock.seek(0)
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
         lock.close()
-        build.log("Another release pipeline owns dist/.release.lock; no outputs changed.")
+        build.log("Another release pipeline owns build/release-logs/.release.lock; no outputs changed.")
         return 1
     record()
     exit_code = 1
@@ -149,10 +153,12 @@ def run(build, argv=None):
         inputs = phase("source_snapshot", lambda: source_inventory(build))
         state["source_inventory_digest"] = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
         phase("environment_cache", lambda: prepare_cache(build, inputs, args.clean))
+        phase("hashcat_arguments", lambda: build.verify_hashcat_arguments(build.ROOT_DIR / "bin" / "hashcat"))
         phase("clean_release", build.clean_old_outputs)
 
         def pyinstaller():
-            command = [sys.executable, "-m", "PyInstaller", build.SPEC_FILE.name, "--noconfirm"]
+            command = [sys.executable, "-m", "PyInstaller", build.SPEC_FILE.name, "--noconfirm",
+                       "--distpath", str(intermediate_dir)]
             if args.clean:
                 command.append("--clean")
             with log_path.open("w", encoding="utf-8") as output:
@@ -171,6 +177,8 @@ def run(build, argv=None):
                     raise build.BuildError(f"PyInstaller exited {code}; inspect {log_path}")
 
         phase("pyinstaller", pyinstaller)
+        phase("publish_release_directory", lambda: build.move_directory(
+            intermediate_dir / build.APP_NAME, build.PACKAGE_DIR))
         for action in (build.postprocess_package, build.remove_packaged_hashcat_cache,
                        build.make_package_paths_portable, build.clean_package_runtime_state,
                        build.remove_unused_qt_dlls):

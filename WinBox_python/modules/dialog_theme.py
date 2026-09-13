@@ -8,6 +8,7 @@
 """
 
 import re
+import os
 from pathlib import Path
 
 from PySide6.QtWidgets import QMenu
@@ -137,7 +138,8 @@ def _read_stylesheet_text(path):
     调用限制：运行期间编辑 QSS 后需要重启应用才能看到文件改动，发布版主题资源本就按此处理。
     """
     try:
-        cache_key = str(Path(path).resolve())
+        # 静态资源按绝对路径缓存，命中时不再向磁盘逐级解析真实路径。
+        cache_key = os.path.normcase(os.path.abspath(path))
     except OSError:
         return ""
     cached = _THEME_TEXT_CACHE.get(cache_key)

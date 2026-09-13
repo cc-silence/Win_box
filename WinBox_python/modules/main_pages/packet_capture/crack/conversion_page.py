@@ -63,11 +63,11 @@ class ConversionPage(QWidget):
         self.format_card = card
         self.formats = {}
         for fmt, label, tip in (
-            ("22000", "HC22000 / 22000", "用于跑包的记录格式，支持有效握手或 PMKID。"),
-            ("hccapx", "HCCAPX（旧版兼容）", "只支持可转换的握手记录，PMKID 不能转换为此格式。"),
-            ("cap", "CAP", "仅支持 CAP/PCAP 输入，按信号拆分并保留原始记录。"),
-            ("pcap", "PCAP", "仅支持 CAP/PCAP 输入，可与 CAP 同时选择。"),
-            ("pcapng", "PCAPNG", "仅支持 PCAPNG 输入，按信号拆分并保留原始记录。"),
+            ("22000", "HC22000 / 22000", "用于本软件或新版 Hashcat 跑包，通常选这个。不完整的包可能无法转换。"),
+            ("hccapx", "HCCAPX（旧版兼容）", "只有其他旧版软件要求时才选。仅有 PMKID 的包无法转换成此格式。"),
+            ("cap", "CAP", "需要按信号拆成单独的原始包时选。只接受 CAP/PCAP 来源，不能从 22000 还原。"),
+            ("pcap", "PCAP", "其他软件需要 PCAP 文件时选。只接受 CAP/PCAP 来源，可与 CAP 同时导出。"),
+            ("pcapng", "PCAPNG", "需要拆分原来的 PCAPNG 包时选，每个信号分别保存。只接受 PCAPNG 来源。"),
         ):
             checkbox = QCheckBox(label, card)
             checkbox.setToolTip(tip)
@@ -82,7 +82,7 @@ class ConversionPage(QWidget):
         actions.setSpacing(8)
         self.probe_button = create_page_text_button(card, "检查格式", "只检查文件能输出哪些格式，不生成正式结果文件。不是开始转换的必要步骤。")
         self.start_button = create_page_text_button(card, "开始转换", "自动检查所选格式并保存转换结果；同名结果文件替换，不修改输入原文件。")
-        self.stop_button = create_page_text_button(card, "停止", "只取消当前转换或检查，等待清理；保留已提交的来源。")
+        self.stop_button = create_page_text_button(card, "停止", "停止本次转换或检查。已保存的结果会保留，尚未完成的部分不会保存，原文件不变。")
         self.open_button = create_page_text_button(card, "结果目录", "打开本次已保存结果的根目录。")
         for button in (self.probe_button, self.start_button, self.stop_button, self.open_button):
             button.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
@@ -100,7 +100,7 @@ class ConversionPage(QWidget):
         self.output_dir.setObjectName("captureLineEdit")
         self.output_button = create_page_icon_button(self, ":/icons/images/icons/cil-folder-open.png", "选择本地输出根目录，建议使用较短路径。")
         form.addLayout(create_path_row(card, "输出目录", self.output_dir, self.output_button,
-            "目录路径最多 100 字符。子目录使用来源文件名（不含扩展名），文件使用信号名；同名目录合并，同名格式文件替换，其他文件保留。单个来源内重名信号加 (2) 等编号，隐藏名称用“隐藏信号”。失败或取消保留已保存文件，不修改输入原文件。"))
+            "选择路径较短的本地文件夹，完整路径不能超过 100 个字符。结果按原包名称分文件夹、按信号名称保存。同名结果会被覆盖；想保留上次结果，请换一个文件夹。原始包不会修改。"))
         layout.addWidget(card)
         layout.addStretch(0)
         self.status = QLabel(left)

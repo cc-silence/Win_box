@@ -37,6 +37,7 @@ class CaptureSettingsManager:
             "workload": 3,
             "cpu_threads": 0,
             "dictionaries": [],
+            "try_ssid_password": True,
             "dictionary_presets": None,
             "selected_dictionary_presets": None,
             "editing_dictionary_preset": "default",
@@ -63,6 +64,9 @@ class CaptureSettingsManager:
                 "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox字典",
                 "memory_mb": 512, "split_mode": "parts",
                 "split_parts": 2, "split_size_mb": 100,
+                "filter_length": False, "min_length": 8, "max_length": 32,
+                "filter_chinese": False,
+                "resume_dir": "",
             },
         },
         "openwrt": {
@@ -187,6 +191,7 @@ class CaptureSettingsManager:
         crack["workload"] = self._clamp_int(crack.get("workload"), 1, 4, 3)
         crack["cpu_threads"] = self._clamp_int(crack.get("cpu_threads"), 0, 64, 0)
         crack["dictionaries"] = self._crack_dictionaries(crack.get("dictionaries"))
+        crack["try_ssid_password"] = self._bool(crack.get("try_ssid_password"), True)
         crack.update(self.normalize_dictionary_presets(crack))
         crack["mask"] = str(crack.get("mask", "") or "").strip()[:256]
         crack["after_action"] = crack.get("after_action") if crack.get("after_action") in {
@@ -372,6 +377,10 @@ class CaptureSettingsManager:
         if isinstance(value, dict):
             data.update({key: value[key] for key in data if key in value})
         data["input_table_height"] = cls._clamp_int(data["input_table_height"], 200, 2000, 210)
+        for key in ("filter_length", "filter_chinese"):
+            data[key] = cls._bool(data[key], False)
+        data["min_length"] = cls._clamp_int(data["min_length"], 0, 1048576, 8)
+        data["max_length"] = max(data["min_length"], cls._clamp_int(data["max_length"], 0, 1048576, 32))
         data["operation"] = data["operation"] if data["operation"] in ("merge", "concatenate", "auto", "split", "compare") else "merge"
         data["performance"] = data["performance"] if data["performance"] in ("low", "balanced", "high") else "balanced"
         data["target"] = cls.conversion_path(data["target"], portable=True)
@@ -392,6 +401,7 @@ class CaptureSettingsManager:
             data[key] = list(dict.fromkeys(cls.conversion_path(path, portable=True)
                 for path in values if isinstance(path, str) and path.strip()))
         data["output_dir"] = cls.conversion_path(data["output_dir"], portable=True)
+        data["resume_dir"] = cls.conversion_path(data["resume_dir"], portable=True)
         return data
 
     @classmethod

@@ -6,7 +6,7 @@ from uuid import uuid4
 from threading import Event
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout, QWidget
 
 from modules.common_widgets.bounce_scroll_area import BounceScrollArea
 from modules.common_widgets.checkbox_paint import CheckboxPaintController
@@ -54,6 +54,10 @@ class DictionarySettingsPage(QWidget):
             "支持从资源管理器直接拖拽导入，支持文本字典和文件夹。")
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
+        self.try_ssid_password = QCheckBox("同时把信号名称当密码进行跑包", card)
+        self.try_ssid_password.setToolTip("建议保持勾选：先试一次 Wi-Fi 名称是否就是密码，不成功再继续跑字典。名称不符合密码要求或无法读取时自动跳过；关闭则省略这一步。")
+        self.try_ssid_password.toggled.connect(self._item_changed)
+        layout.addWidget(self.try_ssid_password)
         self.preset_tabs = DictionaryPresetTabs(card)
         layout.addWidget(self.preset_tabs)
         self.preset_tabs.addRequested.connect(self._add_preset)
@@ -67,7 +71,7 @@ class DictionarySettingsPage(QWidget):
         self.dict_list.setDragDropMode(QAbstractItemView.InternalMove)
         self.dict_list.setDefaultDropAction(Qt.MoveAction)
         self.dict_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.dict_list.setToolTip("拖入本地文本字典或文件夹；内部拖拽排序，Delete 仅移除引用。")
+        self.dict_list.setToolTip("可拖入文本字典或文件夹。勾选要使用的字典，拖动行调整先后顺序；按 Delete 只从列表移除，不删除原文件。")
         self.dict_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.dict_list.customContextMenuRequested.connect(self._open_dict_menu)
         self.dictionary_panel = ResizableListPanel(self.dict_list, card)
@@ -77,9 +81,9 @@ class DictionarySettingsPage(QWidget):
         self.checkbox_paint = CheckboxPaintController(self.dict_list, column=0,
             can_edit=lambda _index: self._can_edit(), on_finished=self._item_changed)
         row = QHBoxLayout()
-        self.dict_add_button = create_page_text_button(card, "添加文件", "后台比较文件字节数，不读取字典正文。")
-        self.dict_folder_button = create_page_text_button(card, "添加文件夹", "后台递归枚举；保留文件夹及被跳过文件的排除记录。")
-        self.dict_remove_button = create_page_text_button(card, "移除选中", "移除引用，不删除原文件。")
+        self.dict_add_button = create_page_text_button(card, "添加文件", "选择一个或多个文本字典，每行一个密码。压缩文件请先解压；添加不会修改原文件。")
+        self.dict_folder_button = create_page_text_button(card, "添加文件夹", "一次添加文件夹及其子文件夹中的文本字典，适合字典较多时使用。疑似重复的文件会让你选择是否保留。")
+        self.dict_remove_button = create_page_text_button(card, "移除选中", "从当前预设移除选中的字典，不删除原文件。")
         self.cancel_button = create_page_text_button(card, "取消导入", "取消本次准备，已有列表保持不变。")
         for button in (self.dict_add_button, self.dict_folder_button, self.dict_remove_button, self.cancel_button):
             row.addWidget(button)
@@ -139,7 +143,7 @@ class DictionarySettingsPage(QWidget):
             return
         _worker, report = pending
         dialog = ConfirmDialog("部分字典不可读取", "以下来源将被跳过：\n" +
-            "\n".join(report["failures"].values()) + "\n是否继续执行可用字典及适用的掩码？", self,
+            "\n".join(report["failures"].values()) + "\n是否继续执行可用项（包括已启用的信号名称尝试）？", self,
             yes_text="继续可用项", no_text="取消")
         self._preflight_dialog = dialog
 
@@ -168,7 +172,7 @@ class DictionarySettingsPage(QWidget):
             self.checkbox_paint.cancel()
         editable = self._can_edit()
         for widget in (self.dict_add_button, self.dict_folder_button,
-                       self.dict_remove_button, self.mask_edit, self.preset_tabs):
+                       self.dict_remove_button, self.mask_edit, self.preset_tabs, self.try_ssid_password):
             widget.setEnabled(editable)
         self.dict_list.setDragEnabled(editable)
         self.dict_list.setAcceptDrops(editable)
@@ -372,6 +376,8 @@ class DictionarySettingsPage(QWidget):
         self.checkbox_paint.cancel()
         manager = self.resource_picker.settings_manager
         normalized = manager.normalize_dictionary_presets(settings)
+        with QSignalBlocker(self.try_ssid_password):
+            self.try_ssid_password.setChecked(manager._bool(settings.get("try_ssid_password"), True))
         self._presets = normalized["dictionary_presets"]
         self._editing_id = normalized["editing_dictionary_preset"]
         bar = self.preset_tabs.bar
@@ -405,6 +411,7 @@ class DictionarySettingsPage(QWidget):
             if preset["id"] == self._editing_id:
                 preset["dictionaries"] = dictionaries
         return {"dictionary_presets": deepcopy(self._presets), "editing_dictionary_preset": self._editing_id,
+                "try_ssid_password": self.try_ssid_password.isChecked(),
                 "dictionaries": deepcopy(self._presets[0]["dictionaries"]), "mask": self.mask_edit.text().strip(),
                 "dictionary_dir": make_portable_path(self._dictionary_dir) if self._dictionary_dir else "",
                 "dictionary_table_height": self.dictionary_panel.panel_height}
@@ -508,8 +515,8 @@ class DictionarySettingsPage(QWidget):
         self.mask_edit = QLineEdit(card)
         self.mask_edit.setObjectName("captureLineEdit")
         self.mask_edit.setPlaceholderText("如 ?d?d?d?d?d?d?d?d（8 位数字），留空只跑字典")
-        self.mask_edit.setToolTip("仅 GPU 支持；CPU 必须留空，否则启动时明确拒绝。")
-        layout.addLayout(create_form_row(card, "掩码格式", self.mask_edit, "字典之后追加跑的掩码；留空只跑字典。"))
+        layout.addLayout(create_form_row(card, "掩码格式", self.mask_edit,
+            "知道密码的大致格式时才填写，例如 8 位数字可填 ?d?d?d?d?d?d?d?d；不清楚就留空。字典试完后才尝试这些组合，位数越多耗时越长。仅 GPU 支持，CPU 模式必须留空。"))
         cheat = QLabel("?l＝小写字母（a-z，一格一位）\n?u＝大写字母（A-Z）\n"
             "?d＝数字（0-9，比如生日、电话尾数）\n?s＝符号（!@# 等）\n?a＝上面全部混在一起\n"
             "例子：?d?d?d?d?d?d?d?d＝试遍 8 位数字；?l?l?l?l?d?d＝4 个小写字母加 2 个数字；"

@@ -333,12 +333,18 @@ class TargetTreeGeometryTests(unittest.TestCase):
         self.assertEqual(tree.selected_target_ids(), ("leaf",))
         self.assertEqual(tree._items["root"].checkState(1), Qt.Checked)
         self.assertEqual(tree._items["leaf"].checkState(1), Qt.Unchecked)
+        QTest.keyClick(tree, Qt.Key_Delete)
+        self.assertEqual(requested, [("leaf",)])
+        group_requests = []
+        tree.groupDeleteRequested.connect(lambda *args: group_requests.append(args))
         tree._items["g"].setSelected(True)
         QTest.keyClick(tree, Qt.Key_Delete)
         self.assertEqual(requested, [("leaf",)])
+        self.assertEqual(group_requests, [(("g",), ("leaf",))])
         tree.set_targets(targets, busy=True, groups=self.groups)
         QTest.keyClick(tree, Qt.Key_Delete)
         self.assertEqual(len(requested), 1)
+        self.assertEqual(len(group_requests), 1)
 
     def test_horizontal_scroll_uses_section_position_and_never_overpaints_status(self):
         tree = self.tree

@@ -44,6 +44,8 @@ class RemainingTime:
                         self.plan.mode, self.plan.cpu_only, self.plan.device_ids, self.plan.workload, self.plan.use_cuda)
         started = self.clock()
         for index, name in enumerate(self.plan.dictionaries, 1):
+            if self.plan.selected_job and index < self.plan.selected_job:
+                continue
             if self.cancel.is_set():
                 raise InterruptedError()
             if self.clock() - started > 120:
@@ -54,8 +56,11 @@ class RemainingTime:
                 try:
                     self._register(index, Path(name), (os.path.normcase(str(Path(name).resolve())), ""))
                 except DictionarySourceUnavailable as exc:
-                    self.plan.skip_source(exc)
-        if self.plan.mask:
+                    if self.plan.selected_job:
+                        self.pending[(index, "")] = None
+                    else:
+                        self.plan.skip_source(exc)
+        if self.plan.mask and (not self.plan.selected_job or self.plan.selected_job <= len(self.plan.dictionaries) + 1):
             self.pending[(len(self.plan.dictionaries) + 1, "mask")] = None
 
     def _register(self, index, path, provenance):

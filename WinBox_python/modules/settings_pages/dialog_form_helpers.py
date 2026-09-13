@@ -69,6 +69,9 @@ def path_row(parent, label_text, line_edit, button, label_width=68):
     label.setFixedWidth(label_width)
     label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     row.addWidget(label)
+    # 标记为路径语义输入框，让全局拖拽过滤器能把拖入的路径写入输入框。
+    # 使用 Qt 动态属性而非 objectName，避免与已有 QSS objectName 冲突或改变外观。
+    line_edit.setProperty("winboxPathDrop", True)
     row.addWidget(line_edit, 1)
     row.addWidget(button)
     return row

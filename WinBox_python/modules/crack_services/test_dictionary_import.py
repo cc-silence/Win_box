@@ -85,6 +85,48 @@ class DictionaryImportTests(unittest.TestCase):
         self.assertIn(str(future), resolve_dictionary_sources(saved, self.cancel))
         self.assertNotIn(str(skipped), resolve_dictionary_sources(saved, self.cancel))
 
+    def test_opposite_case_names_import_without_content_reads(self):
+        upper = self.file("8位大写字母组合.txt", b"ABCDEFGH")
+        lower = self.file("8位小写字母组合.txt", b"abcdefgh")
+        for existing, selected in (([], [upper, lower]), ([{"path": str(upper)}], [lower]),
+                                   ([{"path": str(lower)}], [upper])):
+            with self.subTest(selected=selected), patch.object(
+                    Path, "open", side_effect=AssertionError("No content reads")):
+                plan = prepare_dictionary_import(existing, selected, self.cancel)
+            self.assertEqual(plan["suspects"], [])
+            self.assertEqual([item["path"] for item in commit_dictionary_import(plan, set())],
+                             [str(path) for path in selected])
+
+    def test_opposite_case_only_filters_matching_pairs(self):
+        upper = self.file("大写字母.txt")
+        lower = self.file("小写字母.txt")
+        unknown = self.file("普通字典.txt")
+        plan = prepare_dictionary_import([{"path": str(upper)}, {"path": str(unknown)}],
+                                         [lower], self.cancel)
+        self.assertEqual(plan["suspects"][0]["matches"], (str(unknown),))
+        for name in ("小写字母副本.txt", "大写小写混合.txt", "大小写混合.txt"):
+            path = self.file(name)
+            plan = prepare_dictionary_import([{"path": str(lower)}], [path], self.cancel)
+            self.assertEqual(plan["suspects"][0]["matches"], (str(lower),))
+        plan = prepare_dictionary_import([{"path": str(lower)}], [lower], self.cancel)
+        self.assertEqual(plan["candidates"], [])
+
+    def test_folder_and_cross_preset_case_labels(self):
+        from .dictionary_import import prepare_preset_import
+        upper = self.file("大写字母.txt", b"ABCDEFGH")
+        lower = self.file("folder/小写字母.txt", b"abcdefgh")
+        plan = prepare_preset_import([], [lower.parent], self.cancel,
+            others=[{"path": str(upper), "preset_name": "其他预设"}])
+        self.assertEqual(plan["suspects"], [])
+        sources = commit_dictionary_import(plan, set())
+        self.assertEqual(resolve_dictionary_sources(sources, self.cancel), (str(lower),))
+        unknown = self.file("unknown.txt")
+        plan = prepare_preset_import([], [lower], self.cancel,
+            others=[{"path": str(upper), "preset_name": "大写组"},
+                    {"path": str(unknown), "preset_name": "未知组"}])
+        self.assertEqual(plan["suspects"][0]["match_details"],
+                         [{"preset": "未知组", "path": str(unknown)}])
+
     def test_reimport_preserves_missing_exclusions_and_explicit_acceptance(self):
         prior = self.file("prior.txt")
         skipped = self.file("folder/a.txt")

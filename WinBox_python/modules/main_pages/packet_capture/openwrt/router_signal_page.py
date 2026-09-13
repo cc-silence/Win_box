@@ -62,10 +62,7 @@ class RouterSignalPage(QWidget):
         self.stop_button.setFixedHeight(26)
         self.install_button = create_page_text_button(
             left, "安装信号依赖",
-            "路由器缺少信号管理运行环境时才出现。确认后自动安装 "
-            "lua、libuci-lua、libubus-lua、luci-lib-jsonc（官方源小包，约几百 KB），"
-            "路由器能上网就直接装；路由器上不了网时自动使用 WinBox 下载安装"
-            "（需要这台电脑能联网）；不改任何配置，不断网，装完自动重新读取。",
+            "缺少管理信号所需的软件时，点这里自动安装到路由器。安装前会列出清单；路由器不能上网时可由这台电脑下载。安装后自动刷新列表，不修改 Wi-Fi 名称或密码。",
         )
         self.install_button.setFixedHeight(26)
         self.install_button.hide()
@@ -309,7 +306,7 @@ class RouterSignalPage(QWidget):
         layout.setSpacing(8)
         name_label = QLabel(self._display_name(row), frame)
         name_label.setObjectName("captureDescription")
-        name_label.setToolTip(f"配置段：{row.section}；所属无线：{row.radio}")
+        name_label.setToolTip(f"这个信号使用的网卡：{row.radio}。同一网卡上的信号在启用或禁用时可能一起短暂断网。")
         state_label = QLabel(self._state_text(row), frame)
         state_label.setObjectName("captureStatusValue")
         state_label.setProperty("captureStatus", self._state_kind(row))
@@ -328,6 +325,7 @@ class RouterSignalPage(QWidget):
             and not row.radio_disabled
         )
         button.setEnabled(bool(can_change))
+        button.setToolTip("启用或禁用这个信号，重启路由器后仍然生效。操作时可能短暂断网，开始前会要求确认；建议用网线连接路由器后操作。")
         button.clicked.connect(lambda _checked=False, r=row: self._request_change(r))
         layout.addWidget(name_label, 1)
         layout.addWidget(self._band_label(row, frame), 2)

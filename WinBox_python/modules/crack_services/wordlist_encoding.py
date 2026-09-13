@@ -37,12 +37,14 @@ def blocks(stream, control, chunk, encoding=None):
         offset += len(data)
 
 
-def raw_records(item, control):
+def raw_records(item, control, start_offset=0):
     """返回 UTF-8 比较键及原始编码行；严格保留换行以外的全部字符。"""
     from . import wordlist_operations as engine
     with engine._source(item) as stream:
         bom, encoding, width = encoding_of(stream)
         stream.read(len(bom))
+        if start_offset:
+            stream.seek(start_offset)
         newline = "\n".encode(encoding) if encoding else b"\n"
         pending = b""
         for block in blocks(stream, control, engine._CHUNK, encoding):

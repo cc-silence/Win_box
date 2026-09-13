@@ -12,6 +12,15 @@ from scripts.release_resources import filter_resource_toc, is_hashcat_runtime_ca
 
 
 class ReleaseResourceTests(unittest.TestCase):
+    def test_real_hashcat_backend_arguments_are_accepted(self):
+        build_release.verify_hashcat_arguments(build_release.ROOT_DIR / "bin" / "hashcat")
+
+    def test_unknown_argument_prevents_release(self):
+        failed = SimpleNamespace(returncode=4294967295, stdout="", stderr="unknown option -- backend-ignore-metal")
+        with patch.object(build_release.subprocess, "run", return_value=failed):
+            with self.assertRaisesRegex(build_release.BuildError, "argument validation failed"):
+                build_release.verify_hashcat_arguments(Path("fixture"))
+
     def test_exact_policy_and_toc_preserve_runtime_resources(self):
         forbidden = ["bin/hashcat/hashcat.dictstat2", "resources\\BIN\\HASHCAT\\kernels\\cache.kernel",
                      "WinBox/bin/hashcat/kernels/"]

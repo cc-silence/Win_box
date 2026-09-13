@@ -151,11 +151,11 @@ def add_source_file_list(parent, layout, add_paths, choose_files, remove_selecte
     layout.addWidget(ResizableListPanel(widget, parent, minimum_height=minimum_height))
     row = QHBoxLayout()
     add = create_page_text_button(parent, "添加文件", tooltip)
-    remove = create_page_text_button(parent, "移除选中", "只移除列表中选中的引用，不删除文件。")
+    remove = create_page_text_button(parent, "移除选中", "从列表移除选中的文件，不删除电脑上的原文件。")
     add.clicked.connect(choose_files)
     remove.clicked.connect(remove_selected)
     widget.deleteRequested.connect(remove_selected)
-    clear = create_page_text_button(parent, "全部移除", "清空列表引用，不删除任何磁盘文件。")
+    clear = create_page_text_button(parent, "全部移除", "清空这个列表，不删除电脑上的原文件。")
     clear.setProperty("clearSourceFiles", True)
     clear.clicked.connect(clear_all)
     row.addWidget(add)
@@ -342,7 +342,7 @@ class CrackSettingsPage(QWidget):
     def _build_hashcat_card(self, parent, root):
         card, layout = create_capture_card(
             parent, "hashcat 本体",
-            "GPU 跑包引擎。CPU 使用内置后端，不需要此程序；检测与性能测试按当前计算模式执行。",
+            "显卡跑包使用此程序，通常无需修改路径。CPU 跑包不需要另装程序。",
         )
         self.hashcat_path = QLineEdit(card)
         self.hashcat_path.setObjectName("captureLineEdit")
@@ -351,8 +351,8 @@ class CrackSettingsPage(QWidget):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
-        self.probe_button = create_page_text_button(self, "检测设备", "CPU 执行内置后端自检；GPU 读取 Hashcat 设备列表。")
-        self.bench_button = create_page_text_button(self, "性能测试", "CPU 测约两秒的实际 PMKID 校验吞吐；GPU 跑 Hashcat 22000 基准。速度不能直接跨后端比较。")
+        self.probe_button = create_page_text_button(self, "检测设备", "检查当前选择的 CPU 或显卡能否用于跑包。首次使用或更换显卡后，建议先点一次。")
+        self.bench_button = create_page_text_button(self, "性能测试", "测试当前设备的大致运算速度，不会处理你的信号。测试期间电脑可能变卡；结果仅供参考，实际跑包速度可能不同。")
         row.addWidget(self.probe_button)
         row.addWidget(self.bench_button)
         layout.addLayout(row)
@@ -367,27 +367,26 @@ class CrackSettingsPage(QWidget):
 
         card, layout = create_capture_card(
             parent, "计算设备",
-            "CPU 内置后端无需 OpenCL，适合小字典，远慢于 GPU。GPU 仍需兼容显卡及计算运行时。",
+            "有可用独立显卡时优先选 GPU；没有时可选 CPU 处理小字典，通常会慢一些。",
         )
         self.cpu_radio = QCheckBox("CPU 跑包", card)
         self.cpu_radio.setObjectName("captureCheckBox")
-        self.cpu_radio.setToolTip("内置 OpenSSL 后端，支持 PMKID、准确 M2 的 WPA1/WPA2 字典验证。不支持掩码、nonce 修正及密钥版本 3；不支持的输入会明确报错。")
+        self.cpu_radio.setToolTip("没有可用显卡或只处理小字典时可选，无需另外安装跑包程序。通常比独立显卡慢，只支持字典；部分包无法处理时会提示改用 GPU。")
         self.cpu_core_combo = QComboBox(card)
         self.cpu_core_combo.setObjectName("captureComboBox")
         self.cpu_core_combo.addItem("自动（全核）", 0)
         for count in range(1, max(1, min(int(_os.cpu_count() or 4), 64)) + 1):
             self.cpu_core_combo.addItem(f"{count} 核", count)
-        self.cpu_core_combo.setToolTip("N 核启动 N 个并行工作线程，由系统调度，不固定物理核心；自动使用可见逻辑处理器，最多 64 个。")
+        self.cpu_core_combo.setToolTip("电脑空闲时选“自动（全核）”；还要使用其他软件时，可减少核心数。核心越多通常越快，但电脑可能更卡、发热更多。只影响 CPU 跑包。")
         self.gpu_radio = QCheckBox("GPU 跑包", card)
         self.gpu_radio.setObjectName("captureCheckBox")
-        self.gpu_radio.setToolTip("用检测到的兼容显卡跑；右侧选显卡。虚拟显卡不等于可用 CUDA/OpenCL 设备。")
+        self.gpu_radio.setToolTip("有兼容的独立显卡时优先选择，处理大字典通常更快。先点“检测设备”，再在右侧选择显卡；检测不到时请检查显卡驱动。虚拟显卡通常不能使用。")
         self.gpu_combo = AdaptiveGpuCombo(card)
         self.gpu_combo.setObjectName("captureComboBox")
         self.gpu_combo.setToolTip("一台电脑有多块显卡时选其中一块；自动用第一块。")
         self.use_cuda = QCheckBox("使用CUDA", card)
         self.use_cuda.setObjectName("captureCheckBox")
-        self.use_cuda.setToolTip("默认关闭，GPU 使用 OpenCL。仅 NVIDIA 支持 CUDA，开启需确认 Toolkit、NVRTC 和驱动兼容；"
-                                "已知 CUDA 初始化错误会自动回退 OpenCL 一次。CPU 模式不生效，但保留偏好。")
+        self.use_cuda.setToolTip("不清楚就保持关闭，通常也能使用显卡跑包。只有 NVIDIA 显卡且已安装配套 CUDA 软件时才尝试开启；AMD、Intel 显卡不要勾选。部分启动错误会自动尝试原来的方式，CPU 模式不使用此项。")
         self.compute_group = QButtonGroup(card)
         self.compute_group.setExclusive(True)
         row = QHBoxLayout()
@@ -457,12 +456,12 @@ class CrackSettingsPage(QWidget):
         self.use_cuda.setEnabled(not cpu and not self.service.is_busy)
 
     def _build_run_card(self, parent, root):
-        card, layout = create_capture_card(parent, "跑包策略", "档位越高越快，机器越卡；掩码为空则只跑字典。")
+        card, layout = create_capture_card(parent, "跑包策略", "较高档位通常更快，也更占用电脑；还要使用其他软件时可调低。")
         self.workload_combo = QComboBox(card)
         self.workload_combo.setObjectName("captureComboBox")
         self.workload_combo.addItems(_WORKLOAD_LABELS)
-        self.workload_combo.setToolTip("仅控制 GPU Hashcat 性能档位；CPU 并行度由核心数控制。")
-        layout.addLayout(create_form_row(card, "性能档位", self.workload_combo, "hashcat 性能档位。"))
+        layout.addLayout(create_form_row(card, "性能档位", self.workload_combo,
+            "只影响 GPU 跑包。还要使用电脑时选较低档位；电脑空闲、散热良好时可选较高档位，通常更快，但可能让电脑变卡、发热增加。CPU 模式请调整核心数。"))
         self.output_dir = QLineEdit(card)
         self.output_dir.setObjectName("captureLineEdit")
         self.output_dir_button = create_page_icon_button(card, ":/icons/images/icons/cil-folder-open.png", "选择跑包结果目录。")
@@ -526,7 +525,7 @@ class CrackSettingsPage(QWidget):
             self.gpu_combo.blockSignals(False)
         for row in range(self.gpu_combo.count()):
             self.gpu_combo.setItemData(row, self.gpu_combo.itemText(row), Qt.ToolTipRole)
-        self.gpu_combo.setToolTip(self.gpu_combo.currentText())
+        self.gpu_combo.setToolTip("有多块显卡时，优先选性能较好的独立显卡；不确定可选“自动（第一块）”。列表不全时点“检测设备”。\n当前选择：" + self.gpu_combo.currentText())
         self._on_gpu_changed(self.gpu_combo.currentIndex())
 
     def _apply_busy_state(self, snapshot):

@@ -48,10 +48,12 @@ class CaptureToolPanel(QWidget):
         self.mode_combo.setObjectName("captureComboBox")
         self.mode_combo.addItem("全局自动", "global")
         self.mode_combo.addItem("手动过滤", "filter")
+        self.mode_combo.setToolTip("只处理指定信号时选“手动过滤”，并在列表勾选目标；“全局自动”用于当前频段的全局采集。仅在自有或已授权范围内使用。")
         band_label = self._field_label("频段", condition_group)
         self.band_combo = QComboBox(condition_group)
         self.band_combo.setObjectName("captureComboBox")
         self.band_combo.addItems(["2.4G", "5G"])
+        self.band_combo.setToolTip("选择目标 Wi-Fi 所在频段，路由器网卡也必须支持。找不到信号时可换另一个频段重新扫描；每次只扫描所选频段。")
         condition_grid.addWidget(mode_label, 0, 0)
         condition_grid.addWidget(band_label, 0, 1)
         condition_grid.addWidget(self.mode_combo, 1, 0)
@@ -63,6 +65,7 @@ class CaptureToolPanel(QWidget):
 
         scan_group, scan_layout = self._group("信号扫描")
         self.scan_seconds = self._spin(scan_group, 5, 120, " 秒")
+        self.scan_seconds.setToolTip("建议先用 24 秒。信号少或设备不活跃时可适当延长，更容易看到新信号和连接设备；时间越长等待越久。")
         scan_layout.addWidget(self._field_label("扫描时间", scan_group))
         scan_layout.addWidget(self.scan_seconds)
         self.scan_button = self._button(scan_group, "开始扫描", "scan")
@@ -71,14 +74,14 @@ class CaptureToolPanel(QWidget):
 
         handshake_group, handshake_layout = self._group("握手抓取")
         self.capture_seconds = self._spin(handshake_group, 0, 3600, " 秒")
+        self.capture_seconds.setToolTip("每个信号最多等待多久，建议保留 180 秒。连接活动少时可调高，但整个任务会更久；填 0 使用程序默认时长，不代表立即停止。")
         handshake_layout.addWidget(self._field_label("单目标超时", handshake_group))
         handshake_layout.addWidget(self.capture_seconds)
         self.handshake_button = self._button(handshake_group, "开始常规抓包", "handshake")
         handshake_layout.addWidget(self.handshake_button)
         self.auto_handshake_button = self._button(handshake_group, "开始自动抓包", "auto_handshake")
         self.auto_handshake_button.setToolTip(
-            "先扫描勾选自有/授权目标，再确认本次范围；重新扫描后只抓有客户端且未完成的目标。"
-            "单轮、被动、仅空闲射频，无空闲结束；运行中点击停止并清理。"
+            "先扫描并勾选自有或已授权的信号。重新扫描后，只处理有设备连接且尚未完成的信号，尝试一轮；不会主动断连，没有空闲网卡就结束。运行中再点此按钮可停止。"
         )
         handshake_layout.addWidget(self.auto_handshake_button)
         self.pmkid_button = self._button(handshake_group, "开始 PMKID 抓包", "pmkid")
@@ -131,7 +134,14 @@ class CaptureToolPanel(QWidget):
         return spin
 
     def _button(self, parent, text, action):
-        button = create_page_text_button(self, text, text)
+        tips = {
+            "scan": "查找所选频段的 Wi-Fi 和连接设备，运行中再点一次可停止。先登录路由器。",
+            "handshake": "先勾选自有或已授权的信号，再开始抓取连接数据。是否让目标设备断网重连，由“允许主动断连”设置决定；运行中可点此按钮停止。",
+            "pmkid": "采集可用于跑包的数据，部分路由器不支持这种方式。手动过滤模式下先勾选目标；开始前会检查兼容性，运行中再点可停止。",
+            "wps": "仅适用于自有或已授权且开启 WPS 的网络。尝试常见 Pin 码，不保证成功；频繁尝试可能让目标暂时锁定 WPS。",
+            "open_output_dir": "打开已保存抓包结果的文件夹，按钮变绿表示已有可用结果。",
+        }
+        button = create_page_text_button(self, text, tips.get(action, text))
         # 公共按钮 QSS 的 min-height 还会叠加边框和内边距；这里固定外部实际高度，
         # 只压缩窄命令栏，不影响下载、更新等其他主页面按钮。
         button.setFixedHeight(26)
@@ -229,9 +239,9 @@ class CaptureToolPanel(QWidget):
             "captureAction", "resume_password" if pause_state == "paused" else "pause_password",
         )
         self.password_pause_button.setToolTip(
-            "已暂停；点击后从下一候选继续。暂停期间保留临时配置，停止或结束时恢复。"
+            "已暂停；点击后从下一个密码继续。暂停不会恢复路由器配置，需要恢复请点“停止猜密码”。"
             if pause_state == "paused" else
-            "当前候选验证结束后暂停，不提交下一候选；清理阶段不可暂停。"
+            "试完当前密码后暂停，不再尝试下一个。正在恢复路由器配置时不能暂停。"
         )
         self._set_button_enabled(
             self.password_pause_button,
@@ -285,7 +295,7 @@ class CaptureToolPanel(QWidget):
             "正在停止猜密码并恢复路由器配置，请等待清理完成。"
             if password_running and task_state == "stopping" else
             "停止猜密码并恢复路由器配置；不保留可继续的验证进度。"
-            if password_running else "开始猜密码"
+            if password_running else "按设置中的字典逐个尝试连接，只能用于自有或已授权的网络。会临时修改路由器配置，可能断网，开始前需确认并备份；大字典可能耗时很久。"
         )
         self._set_button_enabled(
             self.password_button,

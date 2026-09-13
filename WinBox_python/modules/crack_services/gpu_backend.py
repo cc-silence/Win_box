@@ -5,7 +5,7 @@ import re
 
 def backend_arguments(use_cuda=False, *, cpu_only=False, device_ids=()):
     """返回枚举和执行共用参数；GPU 不准入 CPU，编号必须来自同策略枚举。"""
-    args = ["-D", "1" if cpu_only else "2", "--backend-ignore-hip", "--backend-ignore-metal"]
+    args = ["-D", "1" if cpu_only else "2", "--backend-ignore-hip"]
     args.append("--backend-ignore-opencl" if use_cuda and not cpu_only else "--backend-ignore-cuda")
     if device_ids and not cpu_only:
         if any(not re.fullmatch(r"[1-9][0-9]*", str(value)) for value in device_ids):
@@ -87,6 +87,9 @@ class GpuBackendPolicy:
                     r"no (?:devices (?:found|left)|(?:OpenCL,?\s*(?:HIP\s+or\s+)?)?CUDA compatible platform)", text, re.I))))):
             return self.fallback(exe, cancel, message, f"CUDA 设备不可用（退出码 {code}）：\n{text}")
         if code != 0 or not devices:
+            if re.search(r"unknown option|unrecognized option|invalid argument specified", text, re.I):
+                raise RuntimeError(f"Hashcat 调用参数不兼容（退出码 {code}）：\n{text}\n"
+                                   "请更新完整 WinBox 发布包并核对 Hashcat 版本；这不是显卡驱动检测结果。")
             raise RuntimeError(f"{'CUDA' if self.use_cuda else 'OpenCL'} GPU 探测失败（退出码 {code}）：\n{text}\n请核对驱动并重新检测设备。")
         self.devices = devices
         if self.selected:

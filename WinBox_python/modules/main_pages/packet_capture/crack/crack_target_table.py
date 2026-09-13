@@ -1,5 +1,7 @@
 """跑包目标列表：导入的握手文件、状态与最终密码。"""
 
+from dataclasses import replace
+
 from PySide6.QtCore import Qt, Signal, QSignalBlocker, QItemSelectionModel, QRect, QPoint, QEvent, QSize
 from PySide6.QtGui import QPalette, QPainter
 from PySide6.QtWidgets import (
@@ -286,6 +288,9 @@ class CrackTargetTable(QTreeWidget):
 
     def mousePressEvent(self, event):
         """未选行及修饰键手势交给 Qt 范围选择，已选行保留原生移动。"""
+        if event.button() == Qt.RightButton and self.itemAt(event.position().toPoint()) is None:
+            event.accept()
+            return
         if event.button() == Qt.LeftButton:
             self._cancel_selection_band()
             index = self.indexAt(event.position().toPoint())
@@ -538,7 +543,17 @@ class CrackTargetTable(QTreeWidget):
             self.set_masked(self._masked[3], self._masked[2], notify=True)
 
     def set_targets(self, targets, passwords=None, busy=False, groups=None, root_order=()):
-        """按快照重建行；passwords 是 {hash_file: 明文}，只用于展示。"""
+        """整批回放期间暂停绘制，避免每个单元格变更立即触发布局。"""
+        # 父页面暂停绘制不等于本控件主动禁用，不能把继承状态永久写回。
+        updates = not self.testAttribute(Qt.WA_ForceUpdatesDisabled)
+        self.setUpdatesEnabled(False)
+        try:
+            self._apply_targets(targets, passwords, busy, groups, root_order)
+        finally:
+            self.setUpdatesEnabled(updates)
+
+    def _apply_targets(self, targets, passwords=None, busy=False, groups=None, root_order=()):
+        """按快照重建行；passwords 只用于展示，由公共入口冻结绘制。"""
         if busy:
             self._cancel_selection_band()
         if self.checkbox_paint.active:
@@ -548,6 +563,29 @@ class CrackTargetTable(QTreeWidget):
                 self.checkbox_paint.cancel()
             return
         blocker = QSignalBlocker(self)
+        targets = tuple(targets or ())
+        groups = tuple(groups or ())
+        content = (targets, dict(passwords or {}), busy,
+                   tuple(replace(group, expanded=False) for group in groups), tuple(root_order),
+                   self._sort_column, self._descending, tuple(self._preset_names.items()))
+        if (self._items and getattr(self, "_structure", None) is not None
+                and content == getattr(self, "_rendered_content", None)):
+            # 展开状态回放不重填叶节点，也不重算勾选、排序和选择。
+            self._groups = groups
+            updates = not self.testAttribute(Qt.WA_ForceUpdatesDisabled)
+            self.setUpdatesEnabled(False)
+            try:
+                changed = False
+                for group in groups:
+                    item = self._items[group.group_id]
+                    if item.isExpanded() != group.expanded:
+                        item.setExpanded(group.expanded)
+                        changed = True
+                if changed:
+                    self.doItemsLayout()
+            finally:
+                self.setUpdatesEnabled(updates)
+            return
         selected = {item.data(0, Qt.UserRole) for item in self.selectedItems()}
         current = self.currentItem().data(0, Qt.UserRole) if self.currentItem() else ""
         current_column = self.currentColumn()
@@ -587,12 +625,15 @@ class CrackTargetTable(QTreeWidget):
         flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
         if not busy:
             flags |= Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled | Qt.ItemIsUserCheckable
+        members_by_group = {}
+        for target in self._targets:
+            members_by_group.setdefault(target.group_id, []).append(target)
         for group in self._groups:
             item = self._items[group.group_id]
             item.setData(0, Qt.UserRole, group.group_id)
             item.setData(0, _GROUP_ROLE, True)
             item.setFlags(flags)
-            members = [t for t in self._targets if t.group_id == group.group_id]
+            members = members_by_group.get(group.group_id, ())
             checked = sum(t.selected for t in members)
             item.setFirstColumnSpanned(True)
             item.setText(0, f"{group.name} ({len(members)})")
@@ -613,6 +654,7 @@ class CrackTargetTable(QTreeWidget):
         if current in self._items:
             self.setCurrentItem(self._items[current], current_column, QItemSelectionModel.NoUpdate)
         self.doItemsLayout()
+        self._rendered_content = content
 
     def _fill_row(self, row, target, password):
         values = (
@@ -702,17 +744,46 @@ class CrackTargetTable(QTreeWidget):
             item.setSelected(True)
         indexes = self.selected_target_ids()
         menu = create_themed_menu(self, detect_light_theme(self))
-        for checked, text in ((True, "勾选选中的信号"), (False, "取消勾选选中的信号")):
+        if item is not None and item.data(0, _GROUP_ROLE):
+            group_id = item.data(0, Qt.UserRole)
+            selected_groups = tuple(node.data(0, Qt.UserRole) for node in self.selectedItems()
+                                    if node.data(0, _GROUP_ROLE))
+            actions = {}
+            for action, text in (("rename", "重命名分组"), ("fold", "折叠/展开"),
+                                 ("delete", "删除分组及组内信号"), ("start", "开始组内全部待跑目标")):
+                entry = menu.addAction(text)
+                entry.setEnabled(not self._busy or action == "fold" or
+                                 (action == "delete" and self._maintenance_only))
+                actions[entry] = action
+            chosen = menu.exec(self.viewport().mapToGlobal(position))
+            if chosen in actions and chosen.isEnabled():
+                action = actions[chosen]
+                if action == "fold":
+                    current = self._items.get(group_id)
+                    if current is not None:
+                        current.setExpanded(not current.isExpanded())
+                elif action == "delete" and (not self._busy or self._maintenance_only):
+                    self.groupDeleteRequested.emit(selected_groups, indexes)
+                elif not self._busy:
+                    self.groupAction.emit(action, group_id)
+            return
+        for checked, text in (((True, "勾选选中的信号"), (False, "取消勾选选中的信号"))
+                              if item is not None else ()):
             action = menu.addAction(text)
             action.setEnabled(bool(indexes) and item is not None and not self._busy)
             action.setToolTip("只修改高亮信号的复选框，不包含分组标题或未选中的信号。")
             action.triggered.connect(lambda _checked=False, value=checked: self._check_selected(value))
+        if item is not None:
+            delete_action = menu.addAction(f"删除选中（{len(indexes)}）")
+            menu.addSeparator()
+        action = menu.addAction("选择所有未跑出密码的信号")
+        action.setEnabled(not self._busy)
+        action.triggered.connect(lambda: self._select_password_status(False))
         menu.addSeparator()
-        for cracked, text in ((False, "选择所有未跑出密码的信号"), (True, "选择所有已经跑出密码的信号")):
-            action = menu.addAction(text)
-            action.setEnabled(not self._busy)
-            action.triggered.connect(lambda _checked=False, value=cracked: self._select_password_status(value))
-        menu.addSeparator()
+        for checked, text in ((True, "全部勾选"), (False, "取消全部勾选")):
+            entry = menu.addAction(text)
+            entry.setEnabled(not self._busy)
+            entry.triggered.connect(lambda _checked=False, value=checked: self._check_all(value))
         check_action = menu.addAction("勾选所有未跑出密码的信号")
         check_action.setToolTip("勾选所有未跑出密码的信号，并取消其他信号的勾选。")
         check_action.setEnabled(not self._busy)
@@ -722,56 +793,30 @@ class CrackTargetTable(QTreeWidget):
         entry.setToolTip("只修改复选框，不改变行高亮；其他状态的信号取消勾选。")
         entry.triggered.connect(lambda: self._check_statuses(("pending", "interrupted")))
         menu.addSeparator()
+        for expanded, text in ((True, "展开全部文件夹"), (False, "关闭全部文件夹")):
+            entry = menu.addAction(text)
+            entry.setEnabled(bool(self._groups))
+            entry.triggered.connect(lambda _checked=False, value=expanded: self.set_all_groups_expanded(value))
+        if item is None:
+            entry = menu.addAction("新建分组")
+            entry.setEnabled(not self._busy)
+            entry.triggered.connect(lambda: self.groupAction.emit("add", "") if not self._busy else None)
+            menu.exec(self.viewport().mapToGlobal(position))
+            return
         create_action = menu.addAction("以选中的信号新建分组")
-        create_action.setEnabled(bool(indexes) and item is not None and not self._busy)
+        create_action.setEnabled(bool(indexes) and not self._busy)
         create_action.triggered.connect(lambda: self.selectionGroupRequested.emit(self.selected_target_ids())
                                        if not self._busy and self.selected_target_ids() else None)
-        if item is None or item.data(0, _GROUP_ROLE):
-            group_id = item.data(0, Qt.UserRole) if item else ""
-            selected_groups = tuple(node.data(0, Qt.UserRole) for node in self.selectedItems()
-                                    if node.data(0, _GROUP_ROLE))
-            selected_targets = self.selected_target_ids()
-            if item is not None and not item.isSelected():
-                selected_groups, selected_targets = (group_id,), ()
-            actions = {}
-            for action, text in (("start", "开始组内全部待跑目标"), ("add", "新建分组"),
-                                 ("rename", "重命名分组"), ("fold", "折叠 / 展开"),
-                                 ("delete", "删除分组及组内目标")):
-                if item is None and action != "add" and not (action == "delete" and selected_groups):
-                    continue
-                if action == "delete":
-                    menu.addSeparator()
-                entry = menu.addAction(text)
-                if action == "start":
-                    menu.insertAction(create_action, entry)
-                    menu.insertSeparator(create_action)
-                entry.setEnabled(not self._busy or action == "fold" or (action == "delete" and self._maintenance_only))
-                actions[entry] = action
-            chosen = menu.exec(self.viewport().mapToGlobal(position))
-            if chosen in actions and chosen.isEnabled():
-                if actions[chosen] == "fold":
-                    current = self._items.get(group_id)
-                    if current is not None:
-                        current.setExpanded(not current.isExpanded())
-                elif actions[chosen] == "delete" and (not self._busy or self._maintenance_only):
-                    self.groupDeleteRequested.emit(selected_groups or (group_id,), selected_targets)
-                elif not self._busy:
-                    self.groupAction.emit(actions[chosen], group_id)
-            return
         move_menu = menu.addMenu("移动到分组")
         move_menu.setEnabled(not self._busy)
         destinations = [("", "未分组"), *((g.group_id, g.name) for g in self._groups)]
         moves = {move_menu.addAction(name): group_id for group_id, name in destinations}
         menu.addSeparator()
-        export_action = menu.addAction(f"导出包（{len(indexes)}）…")
-        menu.addSeparator()
         retry_action = menu.addAction(f"清除选中信号的状态（{len(indexes)}）")
         history_action = menu.addAction(f"清除已跑字典预设记录（{len(indexes)}）")
         menu.addSeparator()
-        clear_actions = {menu.addAction(text): status for status, text in
-                         (("cracked", "移除所有已跑出信号"), ("exhausted", "移除所有已跑完信号"))}
-        delete_action = menu.addAction(f"删除选中（{len(indexes)}）")
-        for action in (delete_action, retry_action, history_action, *clear_actions):
+        export_action = menu.addAction(f"导出包（{len(indexes)}）…")
+        for action in (delete_action, retry_action, history_action):
             if action:
                 action.setEnabled(not self._busy or (action is delete_action and self._maintenance_only))
         chosen = menu.exec(self.viewport().mapToGlobal(position))
@@ -785,10 +830,34 @@ class CrackTargetTable(QTreeWidget):
             self.clearHistoryRequested.emit(indexes)
         elif chosen == export_action:
             self.exportRequested.emit(indexes)
-        elif chosen in clear_actions and not self._busy:
-            self.clearFinishedRequested.emit(clear_actions[chosen])
         elif chosen in moves and not self._busy:
             self.targetsMoved.emit(indexes, moves[chosen], "")
+
+    def set_all_groups_expanded(self, expanded):
+        """批量更新视图；空组 ID 通知服务一次保存全部组的展开状态。"""
+        if self.checkbox_paint.active:
+            return
+        expanded = bool(expanded)
+        changed = any(self._items[group.group_id].isExpanded() != expanded for group in self._groups)
+        if not changed:
+            return
+        updates = not self.testAttribute(Qt.WA_ForceUpdatesDisabled)
+        self.setUpdatesEnabled(False)
+        try:
+            with QSignalBlocker(self):
+                for group in self._groups:
+                    self._items[group.group_id].setExpanded(expanded)
+                self.doItemsLayout()
+            self.groupExpanded.emit("", expanded)
+        finally:
+            self.setUpdatesEnabled(updates)
+
+    def _check_all(self, checked):
+        """所有状态的真实叶节点共用一次勾选事务，不改变高亮选择。"""
+        if self._busy or self.checkbox_paint.active:
+            return
+        self._paint_changes = {target.target_id: bool(checked) for target in self._targets}
+        self._paint_finished()
 
     def _check_selected(self, checked):
         """仅提交高亮叶节点的勾选值，复用批量保存及失败回放。"""

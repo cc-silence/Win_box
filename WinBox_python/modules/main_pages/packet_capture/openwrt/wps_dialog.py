@@ -25,7 +25,7 @@ class AdvancedWpsDialog(FramelessDialog):
         card, layout = create_capture_card(
             self,
             "Pin 参数",
-            "普通 Pin、快速 Pin 和离线 Pin 使用同一个参数窗口。附加参数将在后端按允许项校验。",
+            "不熟悉的选项请保留默认值。确认后保存设置并进入任务启动流程，取消则不保存。",
         )
         self.pin_speed = QDoubleSpinBox(card)
         self.pin_speed.setObjectName("captureSpinBox")
@@ -52,10 +52,12 @@ class AdvancedWpsDialog(FramelessDialog):
         self.spoof_mac.setPlaceholderText("00:00:00:00:00:00")
         self.spoof_mac_enabled = QCheckBox("启用伪装 MAC", card)
         self.spoof_mac_enabled.setObjectName("captureRiskCheckBox")
+        self.spoof_mac_enabled.setToolTip("通常不勾选。开启后本次任务使用你填写的网卡地址，填错可能导致任务失败；不会更改目标路由器的地址。")
         self.pin_order = QLineEdit(card)
         self.pin_order.setObjectName("captureLineEdit")
         self.random_order = QCheckBox("随机排序", card)
         self.random_order.setObjectName("captureCheckBox")
+        self.random_order.setToolTip("通常保持关闭，按设置的顺序尝试。开启后打乱尝试顺序，不保证更快找到结果。")
         self.partial_pin = QLineEdit(card)
         self.partial_pin.setObjectName("captureLineEdit")
         self.partial_pin.setPlaceholderText("取值：[前4位，全部8位]")
@@ -72,19 +74,20 @@ class AdvancedWpsDialog(FramelessDialog):
         self.mode.addItem("Pin", "normal")
         self.mode.addItem("秒 Pin", "quick")
         self.mode.addItem("离线 Pin", "offline")
-        for label, control in (
-            ("Pin 速率", self.pin_speed),
-            ("超时时间", self.pin_timeout),
-            ("攻击时间", self.attack_seconds),
-            ("攻击轮数", self.attack_rounds),
-            ("附加参数", self.additional_args),
-            ("伪装 MAC", self.spoof_mac),
-            ("排序 Pin 码", self.pin_order),
-            ("部分 Pin 码", self.partial_pin),
-            ("模式", self.mode),
+        for label, control, tip in (
+            ("Pin 速率", self.pin_speed, "两次尝试之间的等待时间，不是每秒尝试次数。建议保留 1 秒；不要盲目调小，尝试过快可能被目标限制。"),
+            ("超时时间", self.pin_timeout, "等待一次回应的时间，建议保留 5 秒。信号弱、经常超时时可适当调大，但每次等待会更久。"),
+            ("攻击时间", self.attack_seconds, "每轮最多尝试多久，建议先用 60 秒。调大可等待更久，也会更长时间占用网卡；不要把 0 当成无限运行。"),
+            ("攻击轮数", self.attack_rounds, "建议先用 1 轮。增加轮数会重复尝试并延长总时间，不保证得到结果。"),
+            ("附加参数", self.additional_args, "高级用户使用。普通用户保留原值，不要粘贴整条命令；不支持的参数会被拒绝。"),
+            ("伪装 MAC", self.spoof_mac, "仅勾选“启用伪装 MAC”后使用。没有明确需要就不改，保持该开关关闭。"),
+            ("排序 Pin 码", self.pin_order, "不清楚就保留 0123456789。只调整尝试顺序，不是填写已知的 Pin 码；已知部分号码请填在下面。"),
+            ("部分 Pin 码", self.partial_pin, "已知 Pin 前 4 位或完整 8 位时填写；不知道就留空。这里不是 Wi-Fi 密码。"),
+            ("模式", self.mode, "“秒 Pin”先尝试常见号码，不保证很快成功；“Pin”按顺序尝试，可能很久；“离线 Pin”仅部分设备支持。只用于自有或已授权网络。"),
         ):
-            layout.addLayout(create_form_row(card, label, control))
-        layout.addLayout(create_path_row(card, "恢复进度", self.resume_file, self.resume_file_button))
+            layout.addLayout(create_form_row(card, label, control, tip))
+        layout.addLayout(create_path_row(card, "恢复进度", self.resume_file, self.resume_file_button,
+            "需要接着上次任务继续时，选择同一目标保存的 .wpc 文件；第一次使用就留空，不要选其他目标的进度。"))
         layout.addWidget(self.spoof_mac_enabled)
         layout.addWidget(self.random_order)
         self.content_layout.addWidget(card, 1)

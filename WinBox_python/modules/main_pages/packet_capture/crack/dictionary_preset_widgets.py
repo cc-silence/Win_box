@@ -139,7 +139,7 @@ class DictionaryPresetTabs(QScrollArea):
         self.bar.setObjectName("dictionaryPresetTabs")
         self.bar.setExpanding(False)
         self.bar.setUsesScrollButtons(False)
-        self.bar.setToolTip("标签只选择要编辑的预设；运行预设请在跑包侧栏勾选。右键可重命名或删除预设，双击也可重命名。删除仅移除预设引用；最后一项回退为保留来源的默认列表。")
+        self.bar.setToolTip("预设是一组常用字典。点击标签编辑这组字典，实际使用哪些组请到跑包侧栏勾选。右键可改名或删除，不删除原字典；删除最后一组时会保留字典并恢复默认组。")
         self.bar.setContextMenuPolicy(Qt.CustomContextMenu)
         self.bar.customContextMenuRequested.connect(self._open_menu)
         self.plus = create_page_icon_button(content, str(BASE_DIR / "images" / "icons" / "list-add.svg"),

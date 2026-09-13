@@ -53,6 +53,8 @@ class HashcatPlan:
     completion_callback: object = field(default=None, repr=False)
     use_cuda: bool = False
     gpu_policy: object = field(default=None, repr=False)
+    selected_job: int = 0
+    ssid_candidate: bytes = field(default=b"", repr=False)
 
     def skip_source(self, error):
         """同一路径只记录一次来源故障，供整轮队列汇总。"""
@@ -60,6 +62,8 @@ class HashcatPlan:
 
     def dictionary_name(self, kind, payload, index):
         """返回命中来源名称；压缩成员保留包名及完整包内相对路径。"""
+        if index == -1:
+            return "信号名称"
         if kind == "mask":
             return "掩码"
         from .dictionary_sources import ARCHIVE_SUFFIXES
@@ -73,12 +77,23 @@ class HashcatPlan:
     def iter_jobs(self, cancel, progress):
         """共享 CPU/GPU 的惰性来源计划；取消在解压及成员边界生效，掩码最后执行。"""
         from .dictionary_sources import iter_dictionary_jobs
+        if self.selected_job == -1:
+            from .ssid_candidate import dictionary_for_plan
+            path = dictionary_for_plan(self)
+            yield "dict", path, -1, "信号名称（单条候选）", (path_key(path), "")
+            return
         cache = self.dictionary_cache if self.dictionary_cache is not None else self.session_dir / "dictionary-cache"
-        for path, index, label, provenance in iter_dictionary_jobs(self.dictionaries, cache, cancel, progress, self.skip_source):
+        sources = (self.dictionaries[self.selected_job - 1:self.selected_job]
+                   if self.selected_job else self.dictionaries)
+        for path, index, label, provenance in iter_dictionary_jobs(
+                sources, cache, cancel, progress, None if self.selected_job else self.skip_source):
+            if self.selected_job:
+                index = self.selected_job
+                label = f"字典 {index}/{len(self.dictionaries)}（{Path(path).name}）"
             yield "dict", path, index, label, provenance
         if cancel.is_set():
             raise InterruptedError("字典准备已取消。")
-        if self.mask:
+        if self.mask and self.selected_job in (0, len(self.dictionaries) + 1):
             index = len(self.dictionaries) + 1
             yield "mask", self.mask, index, f"掩码 {index}/{index}（{self.mask}）", None
 
@@ -115,6 +130,13 @@ class HashcatRunner:
         self._recovery_inhibited = False
         self._last_valid_status = {}
         self._thermal_abort = False
+        self.error_scope = "target"
+        self.retry_allowed = True
+        self._password_encoded = False
+
+    def close(self):
+        """统一恢复入口确认本次进程和输出线程已回收。"""
+        self._cleanup_process()
 
     def request_pause(self, paused):
         """请求暂停/继续；不把发出交互键视为检查点已经保存。"""
@@ -142,23 +164,19 @@ class HashcatRunner:
 
         result = {}
         original_progress = self._progress
-        preparing_backend = False
         try:
+            Path(self.plan.hash_file).stat()
             if self.plan.gpu_policy is not None and not self.plan.cpu_only:
-                preparing_backend = True
                 self.plan.gpu_policy.prepare(self.plan.exe, self._stop_event, self._message)
                 self.plan.gpu_policy.bind(self.plan)
                 self._message(f"实际 GPU 后端：{'CUDA' if self.plan.use_cuda else 'OpenCL'}；"
                               f"设备编号：{', '.join(self.plan.device_ids)}。", "info")
-                preparing_backend = False
             result = self._execute_plan()
         except InterruptedError:
             result = {"cracked": False, "cancelled": True, "error": ""}
         except Exception as exc:
             logging.getLogger(__name__).exception("Hashcat execution failed")
             result = {"cracked": False, "password": "", "exhausted": False, "error": str(exc)}
-            if preparing_backend:
-                result["retry_allowed"] = False
         finally:
             self._progress = original_progress
             try:
@@ -168,7 +186,8 @@ class HashcatRunner:
                 result = {"cracked": False, "error": f"{previous} 清理 hashcat 失败：{exc}".strip(),
                           "retry_allowed": False}
         if result.get("error"):
-            if self._thermal_abort or (self.plan.gpu_policy is not None and self.plan.gpu_policy.fell_back):
+            result["error_scope"] = self.error_scope
+            if self._thermal_abort or not self.retry_allowed:
                 result["retry_allowed"] = False
             self._diagnostic.append(result["error"])
             try:
@@ -184,12 +203,13 @@ class HashcatRunner:
 
     def _execute_plan(self):
         plan = self.plan
-        if not plan.dictionaries and not plan.mask:
+        if not plan.dictionaries and not plan.mask and plan.selected_job != -1:
             return {"cracked": False, "password": "", "exhausted": False, "error": "没有可用的字典或掩码。"}
         total = len(plan.dictionaries) + bool(plan.mask)
         self._job_total = total
         from .remaining_time import RemainingTime
         ledger = RemainingTime(plan, self._progress, self._stop_event)
+        self.error_scope = "job"
         ledger.prepare()
         self._progress = ledger.progress
         for kind, payload, position, job_text, provenance in plan.iter_jobs(self._stop_event, self._progress):
@@ -203,13 +223,19 @@ class HashcatRunner:
             try:
                 outcome = self._run_with_backend(kind, payload, job_text, provenance)
             except DictionarySourceUnavailable as exc:
+                if plan.selected_job:
+                    raise
                 plan.skip_source(exc)
                 continue
             if outcome.get("cracked"):
                 outcome["found_dictionary"] = plan.dictionary_name(kind, payload, position)
+            if outcome.get("error") and not getattr(self, "_status_seen", False):
+                self.error_scope = "target"
             if outcome.get("cracked") or outcome.get("error") or outcome.get("cancelled") or self._stop_event.is_set():
                 return outcome
             ledger.completed()
+            if plan.selected_job:
+                return dict(outcome, exhausted=True)
         if self._stop_event.is_set():
             return {"cracked": False, "cancelled": True, "exhausted": False, "error": ""}
         if not plan.skipped_sources:
@@ -239,7 +265,7 @@ class HashcatRunner:
             raise InterruptedError()
         outcome = self._run_single(kind, payload, job_text, provenance)
         if outcome.get("error"):
-            outcome = dict(outcome, error=reason + "\nOpenCL 回退失败：" + outcome["error"], retry_allowed=False)
+            outcome = dict(outcome, error=reason + "\nOpenCL 回退失败：" + outcome["error"])
         else:
             if not outcome.get("cancelled"):
                 self._message(f"OpenCL 回退执行完成；CUDA 原始诊断保留：{path}。本次后续目标继续使用 OpenCL。", "info")
@@ -247,10 +273,10 @@ class HashcatRunner:
 
     def _run_single(self, kind, payload, job_text, provenance):
         plan = self.plan
-        completion = DictionaryCompletion(plan, provenance) if kind == "dict" else None
+        completion = DictionaryCompletion(plan, provenance) if kind == "dict" and plan.selected_job != -1 else None
         if completion is not None and completion.exists():
             self._message(f"已跳过当前目标已跑完的{job_text}", "info")
-            return {"cracked": False, "exhausted": True, "error": ""}
+            return {"cracked": False, "exhausted": True, "error": "", "skipped": True}
         mode_flag = "2500" if plan.mode == "2500" else "22000"
         # 已保存会话绑定输入版本及执行策略，字典改动后不能沿用旧偏移。
         inputs = [Path(plan.exe), Path(plan.hash_file)]
@@ -258,23 +284,27 @@ class HashcatRunner:
             inputs.append(Path(payload))
         def input_stamp(path):
             source = kind == "dict" and path == Path(payload) and not provenance[1]
+            self.error_scope = "job" if source else "target"
             stamp = source_call(path, path.stat) if source else path.stat()
             return str(path.resolve()), stamp.st_size, stamp.st_mtime_ns
         stamps = tuple(input_stamp(path) for path in inputs)
+        self.error_scope = "job"
         job_key = hashlib.sha256(repr(("backend-policy-3", kind, payload, stamps, plan.mode,
                                       plan.cpu_only, plan.device_ids, plan.cpu_threads, plan.workload,
                                       plan.use_cuda, tuple((d.device_id, d.pci_address, d.vendor, d.name) for d in plan.devices))).encode("utf-8")).hexdigest()[:16]
         restore_file = plan.session_dir / f"{plan.session_name}-{job_key}.restore"
         completed_file = restore_file.with_suffix(".exhausted")
-        if completed_file.is_file():
+        if completed_file.is_file() and plan.selected_job != -1:
             if completed_file.stat().st_size != len(job_key) or completed_file.read_text(encoding="ascii") != job_key:
                 raise ValueError(f"字典完成记录无效：{completed_file}，请检查会话文件。")
             # 旧版已落盘的穷尽记录仍可在精确匹配时迁入稳定记录。
             if completion is not None:
                 if self._stop_event.is_set():
                     raise InterruptedError()
+                self.retry_allowed = False
                 completion.commit()
-            return {"cracked": False, "exhausted": True, "error": ""}
+                self.retry_allowed = True
+            return {"cracked": False, "exhausted": True, "error": "", "skipped": True}
         self._message(f"当前{job_text}", "info")
         self._job_phase = job_key
         self._dictionary_stats = {}
@@ -334,6 +364,7 @@ class HashcatRunner:
         current_stamps = tuple(input_stamp(path) for path in inputs)
         if current_stamps != stamps:
             raise ValueError("输入或字典在运行期间发生变化；旧检查点不会用于新版本，请重新开始。")
+        self.error_scope = "job"
         if self._stop_event.is_set():
             available = restore_file.is_file() and restore_file.stat().st_size > 0
             self._message("已保留引擎恢复文件，下次从安全检查点继续。" if available else
@@ -350,7 +381,8 @@ class HashcatRunner:
             checkpoint = f"检查点已保留：{restore_file}" if available else "没有有效恢复文件；此前已完成字典记录保留。"
             detail = (f"{timeout_error}\n最后有效状态：{self._last_valid_status}；PID={pid}；退出码={code}。\n"
                       f"{checkpoint}" + (" 本次强制结束，仅可沿用已有安全点。" if self._forced_stop else ""))
-            return {"cracked": False, "exhausted": False, "error": detail, "error_code": "status_timeout",
+            return {"cracked": False, "exhausted": False, "error": detail,
+                    **({"error_code": "status_timeout"} if self._status_timeout else {}),
                     "checkpoint_available": available, "forced_stop": self._forced_stop,
                     "last_valid_status": dict(self._last_valid_status), "pid": pid, "exit_code": code}
         if timeout_error and self._runtime_fault:
@@ -363,16 +395,22 @@ class HashcatRunner:
                     "error": f"hashcat 异常退出（{code}）。{self._error_hint()}"}
         cracked, password = self._query_show(mode_flag)
         if cracked:
-            return {"cracked": True, "password": password, "exhausted": False, "error": ""}
+            return {"cracked": True, "password": password, "exhausted": False, "error": "",
+                    "password_encoded": self._password_encoded}
         if code == 0:
             raise RuntimeError("hashcat 报告已跑出，但结果查询为空。请检查 potfile 与会话文件后重试。")
         # 只有正常穷尽且结果查询成功才提交；不能把强杀退出码或 GUI 百分比当成完成。
         if self._stop_event.is_set():
             raise InterruptedError()
+        if plan.selected_job == -1:
+            return {"cracked": False, "exhausted": True, "error": ""}
         if completion is not None:
+            self.retry_allowed = False
             completion.commit()
+            self.retry_allowed = True
             return {"cracked": False, "password": "", "exhausted": True, "error": ""}
         temporary = completed_file.with_suffix(".tmp")
+        self.retry_allowed = False
         try:
             with temporary.open("w", encoding="ascii") as saved:
                 saved.write(job_key)
@@ -381,6 +419,7 @@ class HashcatRunner:
             temporary.replace(completed_file)
         finally:
             temporary.unlink(missing_ok=True)
+        self.retry_allowed = True
         return {"cracked": False, "password": "", "exhausted": False, "error": ""}
 
     @staticmethod
@@ -482,6 +521,24 @@ class HashcatRunner:
                                          lambda phase, mark, percent: self._preparing(title, phase, mark, percent))
         stopping_at = None
         timeout_error = ""
+        protocol_failed = False
+        self._status_timeout = False
+
+        def begin_recovery(reason, status_timeout=False):
+            """监督故障统一先请求 q，排空并清理后由外层决定重试。"""
+            nonlocal stopping_at, timeout_error
+            now = time.monotonic()
+            timeout_error = (f"{reason}\n监督诊断：阶段={self._phase}；"
+                f"距有效状态={max(0, now - self._last_activity):.3f}s；"
+                f"距输出字节={max(0, now - self._last_bytes):.3f}s；"
+                f"已解析行={protocol.line_count}；待解析字符={len(protocol.buffer)}；"
+                f"待解析控制码={len(protocol.escape)}；长行截断={protocol.truncated}。")
+            self._status_timeout = status_timeout
+            self._recovering = True
+            stopping_at = now
+            self._write_stdin("q")
+            self._progress({"event": "retry", "phase_id": self._job_phase + ":recovery",
+                            "title": "执行异常，正在保存检查点", "detail": timeout_error})
         while True:
             if self._stop_event.is_set() and stopping_at is None:
                 stopping_at = time.monotonic()
@@ -505,31 +562,32 @@ class HashcatRunner:
                         and self._pause_pending is None and now - self._last_activity >= self.STARTUP_TIMEOUT):
                     reason = (f"hashcat 在“{self._phase}”阶段连续 {self.STARTUP_TIMEOUT} 秒未报告新状态。"
                               "无法仅凭无输出判断驱动故障；请检查字典存储、计算设备及最近诊断。")
-                    if (not self._running_status or self._phase != "运行" or self._runtime_fault or self._recovery_inhibited
-                            or self._pause_pending is not None or self._process.poll() is not None):
-                        raise TimeoutError(reason)
-                    if now - self._last_bytes < self.STARTUP_TIMEOUT:
-                        raise TimeoutError(reason + " 输出字节仍在到达，状态协议未识别。")
-                    self._recovering = True
-                    timeout_error = reason
-                    stopping_at = now
-                    self._progress({"event": "retry", "phase_id": self._job_phase + ":recovery",
-                                    "title": "状态超时，正在保存检查点", "detail": reason})
-                    self._write_stdin("q")
+                    silent_running = (self._running_status and self._phase == "运行" and not self._runtime_fault
+                                      and not self._recovery_inhibited and now - self._last_bytes >= self.STARTUP_TIMEOUT)
+                    begin_recovery(reason, silent_running)
                 continue
             if item is None:
-                protocol.finish()
+                if not protocol_failed:
+                    protocol.finish()
                 if self._block:
                     self._maybe_emit(title, force=True)
                 return timeout_error
             if isinstance(item, Exception):
-                raise OSError("读取 hashcat 输出失败") from item
+                if stopping_at is None:
+                    begin_recovery(f"读取 hashcat 输出失败：{type(item).__name__}。")
+                continue
             self._last_bytes = time.monotonic()
-            protocol.feed(item)
+            if not protocol_failed:
+                try:
+                    protocol.feed(item)
+                except Exception as exc:
+                    protocol_failed = True
+                    if stopping_at is None:
+                        begin_recovery(f"输出解析失败：{type(exc).__name__}；请检查输出诊断。")
             if (stopping_at is None and not self._stop_event.is_set() and not self._pause_event.is_set()
                     and self._pause_pending is None
                     and time.monotonic() - self._last_activity >= self.STARTUP_TIMEOUT):
-                raise TimeoutError("hashcat 输出字节仍在到达，但状态协议持续未识别；请检查输出诊断。")
+                begin_recovery("hashcat 输出字节仍在到达，但状态协议持续未识别；请检查输出诊断。")
 
     def _preparing(self, title, phase, mark, percent):
         """只有阶段变化或真实字节数增加才更新准备活动时间。"""
@@ -759,12 +817,16 @@ class HashcatRunner:
         if not text:
             return False, ""
         try:
-            passwords = {bytes.fromhex(line.strip()).decode("utf-8") for line in text.splitlines()}
+            passwords = {bytes.fromhex(line.strip()) for line in text.splitlines()}
         except (ValueError, UnicodeDecodeError) as exc:
             raise RuntimeError("hashcat 结果格式无效，请检查程序版本与会话文件。") from exc
         if len(passwords) != 1 or not next(iter(passwords)):
             raise RuntimeError("hashcat 结果格式无效，请检查程序版本与会话文件。")
-        return True, passwords.pop()
+        from .ssid_candidate import result_password
+        value = passwords.pop()
+        password = result_password(value)
+        self._password_encoded = password.encode("utf-8") != value
+        return True, password
 
 
 __all__ = ["HashcatPlan", "HashcatRunner"]

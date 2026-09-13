@@ -66,6 +66,9 @@ def create_path_row(parent, label_text, line_edit, buttons, tooltip="", label_wi
         label.setToolTip(tooltip)
         line_edit.setToolTip(tooltip)
     row.addWidget(label)
+    # 标记为路径语义输入框，让全局拖拽过滤器能把拖入的路径写入输入框。
+    # 使用 Qt 动态属性而非 objectName，避免与抓包页 captureLineEdit 等 QSS 名称冲突。
+    line_edit.setProperty("winboxPathDrop", True)
     row.addWidget(line_edit, 1)
     controls = buttons if isinstance(buttons, (list, tuple)) else (buttons,)
     for button in controls:

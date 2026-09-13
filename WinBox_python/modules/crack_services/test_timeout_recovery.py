@@ -24,23 +24,24 @@ class RecoveryPolicyTests(unittest.TestCase):
     def test_success_on_second_third_fourth_attempt(self):
         for failures in (1, 2, 3):
             worker = self.worker()
-            plan = object()
+            plan = HashcatPlan(dictionaries=("fixture.txt",))
             factory = Mock(side_effect=[Mock(run=Mock(return_value={"error": "silent", "error_code": "status_timeout"}))
                                        for _ in range(failures)] + [Mock(run=Mock(return_value={"exhausted": True}))])
             result = TimeoutRecovery().run(worker, plan, factory)
             self.assertTrue(result["exhausted"])
             self.assertEqual(result["retry_count"], failures)
             self.assertEqual(factory.call_count, failures + 1)
-            self.assertTrue(all(call.args[0] is plan for call in factory.call_args_list))
+            self.assertTrue(all(call.args[0].dictionaries == plan.dictionaries and call.args[0].selected_job == 1
+                                for call in factory.call_args_list))
 
     def test_next_timeout_single_attempt_then_stop(self):
         worker = self.worker()
         factory = Mock(return_value=Mock(run=Mock(return_value={"error": "silent", "error_code": "status_timeout"})))
         policy = TimeoutRecovery()
-        first = policy.run(worker, object(), factory)
+        first = policy.run(worker, HashcatPlan(dictionaries=("fixture.txt",)), factory)
         self.assertEqual(factory.call_count, 4)
         self.assertTrue(policy.continue_queue(first))
-        second = policy.run(worker, object(), factory)
+        second = policy.run(worker, HashcatPlan(dictionaries=("fixture.txt",)), factory)
         self.assertEqual(factory.call_count, 5)
         self.assertFalse(policy.continue_queue(second))
 
@@ -54,11 +55,11 @@ class RecoveryPolicyTests(unittest.TestCase):
         worker = self.worker()
         worker.progress.emit.side_effect = lambda _: worker._cancel.set()
         factory = Mock(return_value=Mock(run=Mock(return_value={"error": "silent", "error_code": "status_timeout"})))
-        self.assertTrue(TimeoutRecovery().run(worker, object(), factory)["cancelled"])
+        self.assertTrue(TimeoutRecovery().run(worker, HashcatPlan(dictionaries=("fixture.txt",)), factory)["cancelled"])
         self.assertEqual(factory.call_count, 1)
         for error in ("temperature", "cleanup"):
             factory = Mock(return_value=Mock(run=Mock(return_value={"error": error, "retry_allowed": False})))
-            result = TimeoutRecovery().run(self.worker(), object(), factory)
+            result = TimeoutRecovery().run(self.worker(), HashcatPlan(dictionaries=("fixture.txt",)), factory)
             self.assertEqual(factory.call_count, 1)
             self.assertFalse(TimeoutRecovery().continue_queue(result))
 
@@ -72,11 +73,11 @@ class RecoveryPolicyTests(unittest.TestCase):
             runners.append(runner)
             return runner
         policy = TimeoutRecovery()
-        first = policy.run(worker, object(), factory)
+        first = policy.run(worker, HashcatPlan(dictionaries=("fixture.txt",)), factory)
         self.assertEqual(len(runners), 4)
         self.assertEqual(first["retry_count"], 3)
         self.assertTrue(policy.continue_queue(first))
-        second = policy.run(worker, object(), factory)
+        second = policy.run(worker, HashcatPlan(dictionaries=("fixture.txt",)), factory)
         self.assertEqual(len(runners), 5)
         self.assertFalse(policy.continue_queue(second))
         self.assertFalse(worker._cancel.is_set())
@@ -87,7 +88,7 @@ class RecoveryPolicyTests(unittest.TestCase):
         self.assertFalse(policy.continue_queue({"error": "permission"}))
         self.assertTrue(policy.continue_queue({"exhausted": True}))
         factory = Mock(return_value=Mock(run=Mock(return_value={"error": "ordinary error"})))
-        policy.run(self.worker(), object(), factory)
+        policy.run(self.worker(), HashcatPlan(dictionaries=("fixture.txt",)), factory)
         self.assertEqual(factory.call_count, 4)
 
 
@@ -114,7 +115,11 @@ class RuntimeRecoveryTests(CrackQueueFixture):
         self.runner = runner
         steps = iter(chunks)
         def get(timeout):
-            moment, value = next(steps)
+            try:
+                moment, value = next(steps)
+            except StopIteration:
+                self.assertIsNotNone(process.returncode, "script ended before process exit")
+                return None
             now[0] = moment
             if callable(value):
                 value(runner)
@@ -142,6 +147,31 @@ class RuntimeRecoveryTests(CrackQueueFixture):
         self.assertTrue((self.root / "checkpoint-written").exists())
         self.assertIsNone(self.runner._process)
         self.assertIsNone(self.runner._pump)
+
+    def test_unrecognized_output_quits_before_retry_and_reports_clock_evidence(self):
+        def checkpoint():
+            (self.root / "saved-before-retry").write_bytes(b"safe")
+        result, keys, process = self.scripted_run([(0, b"Status...........: Running\n"),
+            (120, b"unrecognized output\n"), (120, None)], checkpoint)
+        self.assertTrue(result["error"])
+        self.assertIn("距有效状态=120.000s", result["error"])
+        self.assertEqual(keys, [b"q"])
+        self.assertFalse(process.killed)
+        self.assertTrue((self.root / "saved-before-retry").exists())
+
+    def test_queue_keeps_found_password_and_reports_failed_jobs_without_double_count(self):
+        original = self.service.snapshot.targets[0]
+        self.service._write_password_file = Mock(return_value=str(self.root / "result.txt"))
+        notices = []
+        self.service.taskFinishedNotice.connect(lambda _title, message: notices.append(message))
+        self.service._last_options = {}
+        self.service._on_target_done({"target_id": original.target_id, "cracked": True,
+                                     "password": "fixture-password", "failed_jobs": ("dictionary failed",)})
+        self.service._on_queue_done({"failed": 0, "cracked": 1, "failed_jobs": ("dictionary failed",)})
+        self.assertEqual(self.service._final_passwords[original.target_id], "fixture-password")
+        self.assertIn("跑出 1 个，失败 0 个", notices[-1])
+        self.assertIn("1 个工作项", notices[-1])
+        self.service._run_after_action.assert_not_called()
 
     def test_regular_fragmented_transcript_and_metrics_heartbeat(self):
         steps = [(0, b"hashcat (v7.1.2)\nCUDA API (CUDA 13.2)\n"

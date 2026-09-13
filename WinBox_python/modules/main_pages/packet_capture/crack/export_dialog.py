@@ -64,7 +64,7 @@ class ExportPackageDialog(FramelessDialog):
         if len(self._format_rows) != len(items):
             raise ValueError("导出预检结果与目标数量不一致。")
         self.partial_check = QCheckBox("允许部分转换（跳过不能转换的记录或目标）", self)
-        self.partial_check.setToolTip("默认关闭。开启后仅导出可转换内容，结果说明会报告跳过条数和原因。")
+        self.partial_check.setToolTip("通常不勾选。部分信号不能转换、但仍想导出其余可用内容时再开启；导出结果可能不全，结束后请查看跳过了哪些内容。")
         self._availability = {}
         formats = QWidget(self)
         format_layout = QVBoxLayout(formats)
@@ -76,6 +76,11 @@ class ExportPackageDialog(FramelessDialog):
             partial = any(row[2] for row in rows)
             self._availability[fmt] = (strict, partial)
             radio = QRadioButton(label, self)
+            radio.setToolTip({
+                "22000": "用于本软件或新版 Hashcat 跑包时选这个，通常是首选。",
+                "hccapx": "其他旧版跑包软件明确要求这种格式时才选；部分数据无法转换。",
+                "source": "需要保留原始包或交给其他软件检查时选这个。原始文件必须仍然存在。",
+            }[fmt])
             radio.setEnabled(strict)
             format_layout.addWidget(radio)
             details = QLabel("\n".join(f"{self._display_name(target)}：{row[3]}"
@@ -104,6 +109,7 @@ class ExportPackageDialog(FramelessDialog):
         self.dir_edit = QLineEdit(self)
         self.dir_edit.setText(str(default_dir or ""))
         self.dir_edit.setToolTip("导出的包保存到这个目录。")
+        self.dir_edit.setProperty("winboxPathDrop", True)
         # 图标按钮依赖页面 QSS 尺寸规则，在无边框弹窗里会塌成空白；
         # 弹窗内统一用文字按钮。
         browse = _dialog_button("浏览…", self, False)

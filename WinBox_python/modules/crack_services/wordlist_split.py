@@ -47,7 +47,13 @@ def split_file(item, index, folder, request, control, counts):
             part.close()
         if len(paths) >= engine._MAX_PARTS:
             raise ValueError(f"输入 {index} 将超过 {engine._MAX_PARTS} 个分片；请提高分片大小。")
-        path = folder / f"input-{index:04d}-part-{len(paths) + 1:05d}.txt"
+        source_path = item[0]
+        stem = f"{source_path.stem}_拆分_{len(paths) + 1}"
+        path = folder / f"{stem}{source_path.suffix}"
+        duplicate = 2
+        while path.exists():
+            path = folder / f"{stem} ({duplicate}){source_path.suffix}"
+            duplicate += 1
         part = path.open("x+b", buffering=chunk)
         paths.append(path)
         prefix = bom if width > 1 or len(paths) == 1 else b""

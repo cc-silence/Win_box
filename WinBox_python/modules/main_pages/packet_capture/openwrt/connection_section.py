@@ -37,7 +37,7 @@ class ConnectionSection:
         self.card, self.layout = create_capture_card(
             parent,
             "SSH 设置",
-            "使用 SSH 连接已授权的 OpenWrt 路由器。首次连接应核对设备指纹，密码只保留在当前进程。",
+            "连接自有或已授权的 OpenWrt 路由器。建议用网线连接，避免抓包时无线中断影响操作。",
         )
         self.host = QLineEdit(self.card)
         self.host.setObjectName("captureLineEdit")
@@ -58,7 +58,7 @@ class ConnectionSection:
         self.remember_password = QCheckBox("记住密码", self.card)
         self.remember_password.setObjectName("captureCheckBox")
         self.remember_password.setToolTip(
-            "开启后密码保存到当前 Windows 用户的凭据管理器，不写入 WinBox 配置文件。"
+            "自己的电脑可勾选，下次连接不用重新输入密码；公用电脑不要勾选。密码由 Windows 为当前用户保存，不写入普通配置文件；取消勾选会删除已记住的密码。"
         )
         self.auth_method = QComboBox(self.card)
         self.auth_method.setObjectName("captureComboBox")
@@ -82,26 +82,25 @@ class ConnectionSection:
         self.fingerprint_check.setObjectName("captureCheckBox")
         self.fingerprint_check.setChecked(False)
         self.fingerprint_check.setToolTip(
-            "默认不勾选。首次连接仍会显示主机指纹供你核对；勾选后，确认的指纹会保存，"
-            "下次自动校验。已保存指纹变化时会阻止连接。"
+            "指纹用于识别是不是同一台路由器。常用设备可勾选，首次确认后记住身份；以后身份变化会提醒你核对，确认前不连接。重装路由器系统后指纹可能改变。"
         )
-        self.layout.addLayout(create_form_row(self.card, "地址", self.host, "OpenWrt 的 IP 地址或主机名。"))
-        self.layout.addLayout(create_form_row(self.card, "SSH 端口", self.port, "范围 1-65535，默认 22。"))
-        self.layout.addLayout(create_form_row(self.card, "用户", self.user, "需要有无线配置和抓包工具权限的账户。"))
+        self.layout.addLayout(create_form_row(self.card, "地址", self.host, "填写要连接的 OpenWrt 路由器地址，通常与打开路由器管理页面时使用的地址相同，不要填写 Wi-Fi 名称。"))
+        self.layout.addLayout(create_form_row(self.card, "SSH 端口", self.port, "通常保留 22。只有在路由器上修改过 SSH 连接端口时，才填写修改后的数字；不是网页管理端口。"))
+        self.layout.addLayout(create_form_row(self.card, "用户", self.user, "通常填写 root。若使用其他账号，需要让它具备管理无线网络和运行抓包软件的权限。"))
         self.layout.addLayout(create_form_row(self.card, "认证方式", self.auth_method, "普通用户推荐密码认证；已在路由器配置公钥时可选择私钥认证。"))
         self.password_row = create_path_row(
             self.card,
             "密码",
             self.password,
             self.password_toggle,
-            "路由器 SSH 登录密码；不会写入 capture_settings.json，也不会写入日志。",
+            "填写路由器管理账号的 SSH 登录密码，不是要测试的 Wi-Fi 密码。不会写入普通配置或日志；需要下次自动填写时勾选“记住密码”。",
         )
         self.private_key_row = create_path_row(
             self.card,
             "私钥文件",
             self.private_key,
             self.private_key_button,
-            "仅私钥认证使用；支持 OpenSSH/PEM 私钥，路径保存时转换为便携形式。",
+            "只有已配置密钥登录时才选择对应的私钥文件，目前不支持带密码保护的私钥。不清楚这个文件是什么，请改用“密码”认证。",
         )
         self.layout.addLayout(self.password_row)
         self.layout.addWidget(self.remember_password)

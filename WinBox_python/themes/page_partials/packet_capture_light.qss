@@ -74,7 +74,6 @@ QListWidget#crackDictionaryList::indicator:checked, QTreeWidget#crackDictionaryL
 QTableWidget#captureAccessPointTable::indicator, QTreeWidget#crackTargetTable::indicator, QTableWidget#crackActiveRowPalette::indicator { border: 1px solid #aeb7c2; width: 14px; height: 14px; border-radius: 7px; background: #ffffff; }
 QTableWidget#captureAccessPointTable::indicator:hover, QTreeWidget#crackTargetTable::indicator:hover, QTableWidget#crackActiveRowPalette::indicator:hover { border: 1px solid #7f8b99; }
 QTableWidget#captureAccessPointTable::indicator:checked, QTreeWidget#crackTargetTable::indicator:checked, QTableWidget#crackActiveRowPalette::indicator:checked { background: #8fc5ee; border: 1px solid #7eaed2; background-image: url(:/icons/images/icons/cil-check-alt.png); background-position: center; background-repeat: no-repeat; }
-QTreeWidget#crackTargetTable::indicator:indeterminate { background: #8fc5ee; border: 3px solid #7f8b99; }
 QTableWidget#captureAccessPointTable::item { padding: 5px; border: none; }
 QTableWidget#captureAccessPointTable QTableCornerButton::section { background: #edf2f8; border: none; }
 QLabel#captureProgressTitle { color: #172033; font: __BODY_PT__pt "__FONT_FAMILY__"; }

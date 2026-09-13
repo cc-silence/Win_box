@@ -208,7 +208,7 @@ def postprocess_package() -> None:
     for dirname in EDITABLE_RESOURCE_DIRS:
         move_directory(RESOURCES_DIR / dirname, PACKAGE_DIR / dirname)
 
-    # COLLECT 副本移入 resources；dist 原始宿主保留给 PyInstaller 的 EXE 缓存。
+    # COLLECT 副本移入 resources；原始宿主在 build/release-output 中供缓存复用。
     host_src = PACKAGE_DIR / "WinBoxScriptHost.exe"
     host_dst = RESOURCES_DIR / "WinBoxScriptHost.exe"
     if not host_src.is_file():
@@ -326,6 +326,7 @@ def clean_package_runtime_state() -> None:
             crack["selected_dictionary_presets"] = ["default"]
             crack["editing_dictionary_preset"] = "default"
             crack["compute_mode"] = "gpu"
+            crack["try_ssid_password"] = True
             crack["gpu_device"] = ""
             # 开发机残留的分割尺寸合计可能只有几十像素；发布包删掉该键，
             # 首次启动走代码默认比例，避免信息面板吞掉设置区。
@@ -635,6 +636,19 @@ def verify_gui_smoke_test(full=False) -> None:
         raise BuildError(f"发布包 GUI 冒烟测试失败（退出码：{result.returncode}）：\n{detail}")
 
 
+def verify_hashcat_arguments(root: Path) -> None:
+    """用真实 EXE 解析实际后端参数；帮助宣称支持不等于 Windows 实际接受。"""
+    from modules.crack_services.gpu_backend import backend_arguments
+    for use_cuda, cpu_only in ((False, False), (True, False), (False, True)):
+        result = subprocess.run([str(root / "hashcat.exe"), *backend_arguments(use_cuda, cpu_only=cpu_only), "--help"],
+            cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0)
+        if result.returncode:
+            raise BuildError(f"Hashcat argument validation failed: {root}; CUDA={use_cuda}, CPU={cpu_only}\n"
+                             f"{result.stderr or result.stdout}")
+    log("Hashcat actual backend arguments accepted: OpenCL, CUDA and CPU policy")
+
+
 def verify_packaged_hashcat(strict=False) -> None:
     """核验随包 hashcat 资源完整性和版本；只读文件，不执行 GPU 计算。"""
 
@@ -670,6 +684,7 @@ def verify_packaged_hashcat(strict=False) -> None:
             version = result.stdout.strip()
         elif result.stdout.strip() != version:
             raise BuildError("Packaged hashcat version differs from source.")
+    verify_hashcat_arguments(packaged)
     log(f"hashcat {version}: {checked} resource files verified ({'SHA256' if strict else 'inventory/size'})")
 
 

@@ -706,16 +706,18 @@ def setup_proxy_input(line_edit, light_theme=False):
 
 
 def setup_path_input(line_edit, light_theme=False):
-    """给路径类单行输入框设置语义 objectName。
+    """给路径类单行输入框设置语义 objectName 并标记可拖拽导入。
 
     主要作用：把脚本路径、安装目录、图标路径等输入框标记为 settingsPathInput，方便 QSS
-    使用更适合路径的字体和边框样式。
+    使用更适合路径的字体和边框样式；同时设置 winboxPathDrop 属性，让全局拖拽过滤器
+    支持从浏览器/文件管理器拖入路径。
     输入参数：line_edit 是 QLineEdit；light_theme 是旧调用兼容参数，当前不直接使用。
     返回值：无。
-    副作用：会修改控件 objectName，不读写配置。
+    副作用：会修改控件 objectName 和动态属性，不读写配置。
     """
 
     line_edit.setObjectName("settingsPathInput")
+    line_edit.setProperty("winboxPathDrop", True)
 
 
 def setup_code_input(text_edit, light_theme=False):

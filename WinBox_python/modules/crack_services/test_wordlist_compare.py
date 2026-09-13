@@ -51,7 +51,7 @@ class WordlistCompareTests(unittest.TestCase):
         self.assertEqual(Path(result["files"][0]).read_bytes(), expected)
         self.assertEqual(self.b.read_bytes(), self.raw)
         self.assertEqual(Path(result["output_dir"]).parent, self.output)
-        self.assertEqual(Path(result["files"][0]).name, "0001-b-filtered.txt")
+        self.assertEqual(Path(result["files"][0]).name, "去重_b.txt")
         self.assertNotIn("backup", result)
         self.assertEqual((result["input_lines"], result["output_lines"], result["removed_lines"]), (5, 3, 2))
         second = self.run_compare()
@@ -126,7 +126,7 @@ class WordlistCompareTests(unittest.TestCase):
     def test_output_write_sync_and_publish_failure(self):
         original_open = Path.open
         def fail_output(path, *args, **kwargs):
-            if path.name.endswith("-filtered.txt"):
+            if path.name == "去重_b.txt":
                 raise PermissionError("synthetic output failure")
             return original_open(path, *args, **kwargs)
         prior = self.run_compare()
@@ -177,7 +177,7 @@ class WordlistCompareTests(unittest.TestCase):
         self.output.mkdir()
         destination = self.output / "wordlist-collision"
         destination.mkdir()
-        sentinel = destination / "0001-b-filtered.txt"
+        sentinel = destination / "去重_b.txt"
         sentinel.write_bytes(b"prior output")
         collision = patch.object(engine.uuid, "uuid4", return_value=type("Id", (), {"hex": "collision"})())
         def collide(payload):

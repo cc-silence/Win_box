@@ -5,6 +5,8 @@ import logging
 from collections import deque
 from threading import Lock
 import time
+from uuid import uuid4
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
 
@@ -24,6 +26,8 @@ class _WordlistWorker(QThread):
         self.result = None
         self.error = ""
         self.cancelled = False
+        self.pause_requested = False
+        self.discard_only = False
         self.operation = operation
         self._progress_lock = Lock()
         self._latest_progress = None
@@ -58,12 +62,31 @@ class _WordlistWorker(QThread):
     def run(self):
         from .wordlist_operations import WordlistCancelled
         try:
+            if self.discard_only:
+                from .wordlist_resume import discard_checkpoint
+                discard_checkpoint(self.request)
+                self.cancelled = True
+                return
             if self.operation is None:
                 self.result = run_isolated(self.request, self.cancel, self._deliver_progress)
             else:
                 self.result = run_isolated(self.request, self.cancel, self._deliver_progress, self.operation)
+            if getattr(self.request, "resume_dir", ""):
+                from .wordlist_resume import discard_checkpoint
+                discard_checkpoint(self.request)
         except WordlistCancelled:
             self.cancelled = True
+            if getattr(self.request, "resume_dir", "") and not self.pause_requested:
+                from .wordlist_resume import discard_checkpoint
+                try:
+                    discard_checkpoint(self.request)
+                except (OSError, ValueError) as exc:
+                    self.error = f"清理暂停数据失败：{exc}；请检查输出目录。"
+        except TimeoutError as exc:
+            if getattr(self.request, "resume_dir", ""):
+                self.pause_requested = self.cancelled = True
+            else:
+                self.error = f"文件处理超过时限：{exc}；请缩小输入后重试。"
         except Exception as exc:
             logging.getLogger(__name__).exception("Wordlist operation failed")
             self.error = f"文件处理失败：{exc}。请检查输入文件、输出目录权限和剩余空间后重试。"
@@ -102,6 +125,11 @@ class WordlistToolsService(QObject):
         return self._worker is not None
 
     @property
+    def has_resume(self):
+        """暂停进度独立于运行槽，退出时不等待一个已停止的任务。"""
+        return bool(self._preferences.get("resume_dir"))
+
+    @property
     def snapshot(self):
         return copy.deepcopy(self._snapshot)
 
@@ -127,6 +155,9 @@ class WordlistToolsService(QObject):
         """首次加载偏好；重建页面不能覆盖常驻状态。"""
         if not self._initialized:
             self._preferences = self.normalize_preferences(preferences)
+            if self.has_resume:
+                self._snapshot.update(state="paused", phase="有未完成的去重任务",
+                                      detail="点击继续会核对原字典并恢复进度；点击停止会放弃本次任务。")
             self._initialized = True
 
     def configure_store(self, manager):
@@ -139,8 +170,8 @@ class WordlistToolsService(QObject):
         """标准化并保存偏好；保存失败保留原偏好并向调用页面抛出原因。"""
         data = self.normalize_preferences(preferences)
         execution_changed = any(data[key] != self._preferences[key] for key in data
-                                if key not in {"splitter_sizes", "input_table_height"})
-        if (self.is_busy or self._shutting_down) and execution_changed:
+                                if key not in {"splitter_sizes", "input_table_height", "resume_dir"})
+        if (self.is_busy or self._shutting_down or self.has_resume) and execution_changed:
             raise ValueError("文件任务正在运行或退出，请等待清理完成后修改设置。")
         if self._manager is not None and data != self._preferences:
             saved = self._manager.load()
@@ -168,14 +199,31 @@ class WordlistToolsService(QObject):
         target = resolve_result_path(data["target"]) if data["target"] else ""
         if not all(paths) or (data["operation"] == "compare" and not target) or not output:
             raise ValueError("文件路径无效；请选择本地绝对路径或已知便携令牌，不支持网络、设备、保留名和越界路径。")
+        if data["operation"] in ("auto", "merge") and not data.get("resume_dir"):
+            data["resume_dir"] = str(Path(output) / (".wordlist-resume-" + uuid4().hex))
+            self.set_preferences(data)
         request = WordlistRequest(
             operation=data["operation"],
             inputs=paths, output_dir=output, target=target,
             performance=data["performance"],
             memory_mb=data["memory_mb"], split_mode=data["split_mode"],
             split_value=data["split_parts"] if data["split_mode"] == "parts" else data["split_size_mb"] * 1024 * 1024,
+            filter_length=data["filter_length"] and data["operation"] in ("auto", "merge"),
+            min_length=data["min_length"], max_length=data["max_length"],
+            filter_chinese=data["filter_chinese"] and data["operation"] in ("auto", "merge"),
+            resume_dir=resolve_result_path(data["resume_dir"]) if data.get("resume_dir") else "",
         )
         return self._start_request(request, f"字典任务开始：{data['operation']}；性能档位：{data['performance']}；参考/输入文件 {len(data['inputs'])} 个。")
+
+    def pause_async(self):
+        """请求暂停去重；子进程退出后保留事务进度，不在主线程等待。"""
+        if self._worker is None or not self.has_resume or self._worker.discard_only:
+            return False
+        self._worker.pause_requested = True
+        self._worker.cancel.set()
+        self._snapshot.update(state="pausing", phase="正在暂停", detail="等待保存的进度安全关闭，原字典不变。")
+        self.snapshotChanged.emit(self.snapshot)
+        return True
 
     def _start_request(self, request, description, operation=None):
         """共享文件任务生命周期；具体请求和终局解释由业务服务提供。"""
@@ -208,7 +256,27 @@ class WordlistToolsService(QObject):
     def stop_async(self):
         """只设置取消事件；清理完成前持续占用活动状态，不阻塞主线程。"""
         if self._worker is None:
-            return False
+            if not self.has_resume:
+                return False
+            from .wordlist_operations import WordlistRequest
+            from modules.config_services.verified_result_paths import resolve_result_path
+            data = self.preferences
+            request = WordlistRequest(data["operation"], (), resolve_result_path(data["output_dir"]),
+                resume_dir=resolve_result_path(data["resume_dir"]))
+            worker = _WordlistWorker(request, self)
+            worker.discard_only = True
+            worker.finished.connect(self._on_finished, Qt.QueuedConnection)
+            self._worker = worker
+            self._snapshot.update(state="stopping", phase="正在停止", detail="正在清理本次暂停数据，原字典和以前的结果保留。")
+            self.snapshotChanged.emit(self.snapshot)
+            self.activityChanged.emit()
+            try:
+                worker.start()
+            except RuntimeError as exc:
+                worker.error = f"无法启动清理：{exc}。请稍后重试。"
+                self._on_finished()
+            return True
+        self._worker.pause_requested = False
         self._worker.cancel.set()
         self._snapshot.update(state="stopping", phase="正在停止", detail="正在取消并清理本次临时文件。")
         self.snapshotChanged.emit(self.snapshot)
@@ -235,18 +303,23 @@ class WordlistToolsService(QObject):
         self._snapshot.update({key: latest[key] for key in ("current", "total") if key in latest})
         cancelled = worker.cancelled or worker.cancel.is_set() or self._shutting_down
         state = "failed" if worker.error else "cancelled" if cancelled else "completed"
+        if worker.pause_requested and worker.cancelled and not worker.error and self.has_resume:
+            state = "paused"
         self._snapshot.update(state=state, result=worker.result, error=worker.error,
-                              phase={"failed": "处理失败", "cancelled": "已取消", "completed": "处理完成"}[state],
-                              detail=worker.error or (("停止请求到达前结果已保存，文件保留。" if worker.result else "任务已取消，协作清理完成。") if cancelled else "结果已保存。"))
+                              phase={"failed": "处理失败", "cancelled": "已取消", "completed": "处理完成", "paused": "已暂停"}[state],
+                              detail=("进度已保留，可点击继续；退出软件后也能恢复。" if state == "paused" else
+                                      worker.error or (("停止请求到达前结果已保存，文件保留。" if worker.result else "任务已取消，协作清理完成。") if cancelled else "结果已保存。")))
         self.log(self._snapshot["phase"] + "：" + self._snapshot["detail"],
                  "error" if worker.error else "warning" if cancelled else "success")
         if worker.result:
             result = worker.result
             self.log(f"读取目标/输入 {result['input_lines']} 行，保留 {result['output_lines']} 行，移除 {result['removed_lines']} 行；耗时 {result['elapsed_seconds']:.2f} 秒。", "success")
+            if "filtered_lines" in result:
+                self.log(f"过滤统计：按位数/中文规则移除 {result['filtered_lines']} 行；重复移除 {result['duplicate_lines']} 行。", "success")
             if "duplicate_files" in result:
                 self.log(f"文件去重：跳过{result['duplicate_files']}个完全相同文件，减少密码解析 {result['skipped_input_bytes']} 字节；"
                          f"哈希读取 {result['hashed_input_bytes']} 字节，逐块核对读取 {result['verified_input_bytes']} 字节。"
-                         "输入行数包含被跳过来源，移除行数包含文件重复和密码重复；自动去重仍为重复来源保留空输出。", "success")
+                          "输入行数包含被跳过来源，移除行数包含规则过滤、文件重复和密码重复；自动去重仍为重复来源保留空输出。", "success")
             for path in result["files"][:8]:
                 self.log(f"结果文件：{path}", "success")
             if len(result["files"]) > 8:
@@ -254,6 +327,11 @@ class WordlistToolsService(QObject):
             if result.get("encoding_note"):
                 self.log(result["encoding_note"], "warning")
         self._worker = None
+        if self.has_resume and not worker.error and (worker.result or (worker.cancelled and not worker.pause_requested)):
+            try:
+                self.set_preferences(dict(self.preferences, resume_dir=""))
+            except (OSError, ValueError) as exc:
+                self.log(f"清除恢复记录失败：{exc}；请检查配置目录权限。", "error")
         worker.deleteLater()
         self.snapshotChanged.emit(self.snapshot)
         self.activityChanged.emit()
@@ -261,4 +339,8 @@ class WordlistToolsService(QObject):
     def shutdown(self):
         """退出时禁止新任务并请求取消；所有者等待 activityChanged 后释放。"""
         self._shutting_down = True
-        self.stop_async()
+        if self._worker is not None:
+            if self.has_resume and not self._worker.discard_only and self._snapshot["state"] != "stopping":
+                self.pause_async()
+            else:
+                self.stop_async()

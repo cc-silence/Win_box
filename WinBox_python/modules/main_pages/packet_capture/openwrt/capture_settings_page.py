@@ -6,7 +6,6 @@ from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushBu
 from modules.main_pages.page_action_buttons import create_page_icon_button
 from modules.main_pages.packet_capture.ui_helpers import create_capture_card, create_form_row, create_path_row
 from .resource_picker import OpenWrtResourcePicker
-from modules.capture_services.openwrt.hcx_capabilities import SUPPORT_NOTE
 
 
 class CaptureSettingsPage(QWidget):
@@ -71,44 +70,31 @@ class CaptureSettingsPage(QWidget):
         self.pmkid_idle_seconds.setSuffix(" 秒")
         self.pmkid_idle_seconds.setSpecialValueText("关闭")
         self.pmkid_idle_seconds.setToolTip(
-            "仅 PMKID 任务使用。本任务包文件大小连续这么久不变，按无进展结束，"
-            "提前收工不等满时长（默认 180 秒）。\n"
-            "设为 0 关闭该功能，每次都跑满单目标超时。计时从第一次见到数据开始，"
-            "全程没数据则跑满全程不断言失败。"
+            "建议保留 180 秒。收到过数据后，连续这么久没有新增数据就提前结束，避免空等。"
+            "想等久一些就调高；设为 0 关闭这项提前结束规则。全程没收到数据时，仍按任务总时长等待。"
         )
         self.handshake_rounds = QSpinBox(card)
         self.handshake_rounds.setObjectName("captureSpinBox")
         self.handshake_rounds.setRange(1, 99)
         self.handshake_rounds.setSuffix(" 轮")
         self.handshake_rounds.setToolTip(
-            "多目标定向抓包时，对每个未出可跑包结果的目标重复抓取的轮数，范围 1-99，默认 3 轮。\n"
-            "勾选“无限循环”后忽略该数字；已完成目标跳过，连续两轮完整等待后目标内容相同则停止重复。\n"
-            "轮数越多耗时越长；建议保持默认。"
+            "建议保留 3 轮。未抓到可用包的信号会再尝试，轮数越多等待越久。"
+            "已完成的信号会跳过，连续两轮没有新内容时也会结束；勾选“无限循环”后这个数字不生效。"
         )
         self.handshake_rounds_infinite = QCheckBox("无限循环（无进展时结束）", card)
         self.handshake_rounds_infinite.setObjectName("captureCheckBox")
         self.handshake_rounds_infinite.setToolTip(
-            "勾选后不限制轮数；手动停止、目标完成、连续两轮完整等待后内容相同，或无法判断内容进展时结束。\n"
-            "工具、准备或保存失败不重复尝试；每目标等待时间仍按单目标超时执行。\n"
-            "与轮数设置互斥：勾选时轮数输入框禁用。\n"
-            "注意：长时间抓包会持续占用无线网卡，仅在需要时开启。"
+            "通常不勾选。需要长时间等待时才开启，不再限制尝试轮数；抓到结果、连续两轮没有新内容、发生错误或手动停止时结束。长时间运行会一直占用网卡。"
         )
         self.keep_raw = QCheckBox("保留原始 PCAPNG", card)
         self.keep_raw.setObjectName("captureCheckBox")
         self.keep_raw.setToolTip(
-            "默认保留原始包。\n"
-            "关闭后：定向抓包在 22000 成功生成时删除原始 CAP、只留 22000；22000 没生成"
-            "（开关关闭或生成失败）时仍保留原始包，不会把唯一证据删掉；连无法解析的"
-            "包也不保留（有丢证据风险，默认开启保留）。\n"
-            "PMKID 原始包是全面证据，不受该开关影响，始终保留。"
+            "建议勾选，方便以后重新转换或检查原始包。关闭后，常规抓包成功转换的原包和无法识别的包不会保留，可能丢失后续可用的数据；转换失败时仍保留原包。PMKID 原始包始终保留。"
         )
         self.generate_22000 = QCheckBox("生成 Hashcat 22000", card)
         self.generate_22000.setObjectName("captureCheckBox")
         self.generate_22000.setToolTip(
-            "定向抓包抓到可跑包组合时，顺手生成 Hashcat 能直接跑的 22000 文件"
-            "（M1+M2、M2+M3 或单 PMKID 组合）。\n"
-            "隐藏 Wi-Fi 没有信号名、做不出 22000，会明说原因。\n"
-            "PMKID 按扫描到的信号名逐个转换，同样受该开关控制。建议保持开启。"
+            "建议勾选，抓到可用数据后自动生成能直接跑包的文件。关闭则不生成这种文件；缺少信号名称或数据不完整时，可能无法生成，会显示原因。"
         )
         self.auto_open = QCheckBox("任务完成后打开结果目录", card)
         self.auto_open.setObjectName("captureCheckBox")
@@ -119,44 +105,27 @@ class CaptureSettingsPage(QWidget):
         self.active_deauth = QCheckBox("允许主动断连（默认开启）", card)
         self.active_deauth.setObjectName("captureCheckBox")
         self.active_deauth.setToolTip(
-            "仅定向握手任务使用。开启后会对目标的已连接客户端逐个发送少量去认证帧，"
-            "迫使其短暂断线重连；客户端会短暂断网（通常几秒自动恢复）。\n"
-            "只能用于自有或已获明确授权的网络；每次开始任务前仍会再次要求确认。\n"
-            "注意：部分 mt76 驱动注入会导致本机无线中断，该类设备请保持关闭。"
+            "只影响常规抓包。开启会让目标设备短暂断网并重新连接，以便抓到连接数据；不想影响正在上网的设备就关闭。仅用于自有或明确授权的网络，开始前会要求确认。部分路由器可能因此断开无线连接，遇到这种情况请关闭。"
         )
         self.pmkid_beacon = QCheckBox("PMKID 主动发射（默认关闭）", card)
         self.pmkid_beacon.setObjectName("captureCheckBox")
         self.pmkid_beacon.setToolTip(
-            "仅 PMKID 任务使用，表示允许主动 beacon；默认关闭，要求被动监听。\n"
-            "开启后仍需当次确认；6.2.4 全局发射开放/隐藏及采集 ESSID 的信标，"
-            "关闭 AP/客户端交互，不发送去认证；会暴露自身，需注入兼容驱动。\n"
-            + SUPPORT_NOTE + "\n目标模式单次最多 32 个 BSSID。"
+            "通常保持关闭，只接收数据。开启后会主动发出无线信号，可能被周围设备发现，开始前仍需确认授权。只支持特定工具版本的全局模式，不兼容时会拒绝启动；它不负责断开目标连接。"
         )
         self.idle_radio_only = QCheckBox("仅使用空闲网卡", card)
         self.idle_radio_only.setObjectName("captureCheckBox")
         self.idle_radio_only.setToolTip(
-            "用于信号扫描、常规握手、PMKID 和 WPS，不用于在线密码验证。\n"
-            "开启：只使用整块射频（phy）上没有其他无线接口的网卡；未连接 STA、"
-            "AP 和其他 monitor 都算占用。同信道也不借用，不接管、不停用原无线业务；"
-            "找不到或无法核实空闲网卡就说明原因并结束。\n"
-            "默认关闭以保留现有手动行为：优先空闲，允许原有同信道复用及经确认接管。"
-            "需要保护路由器原无线业务时建议开启。\n"
-            "此项只限制选卡，不会关闭主动断连、主动发射或 WPS；这些行为仍按各自设置和授权执行。"
+            "不想借用路由器正在使用的网卡时建议勾选；没有完全空闲的网卡就不执行，已配置但暂未连接的网卡也不算空闲。关闭时可能请求你同意临时借用网卡。此项不关闭主动断连或主动发射，也不限制“猜密码”功能。"
         )
         self.auto_parallel_radios = QCheckBox("自动抓包使用多块空闲网卡（默认关闭）", card)
         self.auto_parallel_radios.setObjectName("captureCheckBox")
         self.auto_parallel_radios.setToolTip(
-            "仅用于自动常规握手的采集阶段，扫描仍只使用当前所选频段。\n"
-            "开启后按实际频段和信道能力，把不同授权目标分配给多块已核实空闲 phy 同时被动采集；"
-            "每块一次一个目标，不重复抓同一目标，不接管 AP/STA。\n"
-            "只有一块可用时单路执行，无可用网卡或能力未知则说明原因。"
-            "各路结果放在本轮/phy 子目录；并行会增加路由器负载，建议默认关闭。\n"
-            "不影响手动任务，不并行执行 PMKID、WPS 或密码验证。修改只影响下次启动。"
+            "通常保持关闭。路由器有多块支持所选频段的空闲网卡、且要抓多个信号时，可开启来同时处理，减少总等待时间，但会增加路由器负担。只有一块可用时仍逐个处理。只影响下次自动常规抓包，扫描仍使用所选频段。"
         )
-        layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择基础目录后会自动使用其下的 winbox抓包 文件夹；界面显示绝对路径，配置保存为便携路径。"))
-        layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "同步远端 CSV/PCAPNG 的间隔，范围 1-60 秒。"))
-        layout.addLayout(create_form_row(card, "PMKID 无新数据超时", self.pmkid_idle_seconds, "PMKID 包文件大小连续不变这么久就提前结束，范围 0-3600 秒，0 为关闭，默认 180 秒。"))
-        layout.addLayout(create_form_row(card, "定向抓包轮数", self.handshake_rounds, "多目标定向抓包的重复轮数，范围 1-99，默认 3 轮；勾选无限循环后忽略该数字。"))
+        layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择电脑上空间充足、容易找到的文件夹。软件会在下面创建 winbox抓包 文件夹存放结果。"))
+        layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "建议保留 10 秒。数值越小，列表和结果更新越及时，但会增加路由器和连接的负担；连接慢或不稳定时可调大。"))
+        layout.addLayout(create_form_row(card, "PMKID 无新数据超时", self.pmkid_idle_seconds, self.pmkid_idle_seconds.toolTip()))
+        layout.addLayout(create_form_row(card, "定向抓包轮数", self.handshake_rounds, self.handshake_rounds.toolTip()))
         layout.addWidget(self.handshake_rounds_infinite)
         layout.addWidget(self.keep_raw)
         layout.addWidget(self.generate_22000)
@@ -168,9 +137,7 @@ class CaptureSettingsPage(QWidget):
         self.clear_history_button = QPushButton(card)
         self.clear_history_button.setObjectName("captureSecondaryButton")
         self.clear_history_button.setToolTip(
-            "清除已抓出可用包的信号记忆（BSSID 名单），状态列恢复为待处理。\n"
-            "只删记忆名单，不删除任何包文件；下次抓出可用包会重新记住。\n"
-            "BSSID 变了（如换网卡）就认不出，需要重抓。"
+            "需要重新抓取以前已完成的信号时使用。清除完成记录，不删除已保存的包；只想重抓一个信号，可在列表中右键清除它的状态。"
         )
         self.clear_history_button.clicked.connect(
             lambda: self._request("clear_verified_history")
@@ -237,7 +204,7 @@ class CaptureSettingsPage(QWidget):
             ":/icons/images/icons/cil-file.png",
             "选择 Windows 本地密码字典文件。",
         )
-        layout.addLayout(create_path_row(card, "字典路径", self.password_dictionary, self.password_dictionary_button, "每行一个候选密码；不会写入普通日志。"))
+        layout.addLayout(create_path_row(card, "字典路径", self.password_dictionary, self.password_dictionary_button, "选择文本字典，每行一个可能的密码。会逐个尝试连接，字典越大等待越久；建议先用最可能命中的小字典。"))
         self.password_count_label = QLabel(card)
         self.password_count_label.setObjectName("captureDescription")
         layout.addWidget(self.password_count_label)

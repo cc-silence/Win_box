@@ -240,8 +240,17 @@ class PacketCapturePage(QFrame):
         """在主线程处理跑包页动作；确认与配置保存都在 worker 启动前完成。"""
 
         if action == "reset_exhausted":
-            self.crack_service.reset_targets(tuple(t.target_id for t in self.crack_service.snapshot.targets
-                                                   if t.status == "exhausted"))
+            if self.crack_service.is_busy:
+                return
+            identities = tuple(t.target_id for t in self.crack_service.snapshot.targets
+                               if t.status == "exhausted")
+            if identities and ConfirmDialog("清除已跑完信号状态",
+                    f"将 {len(identities)} 个已跑完信号恢复为待跑？\n密码、已跑字典预设和字典完成记录保留。",
+                    self).exec() == ConfirmDialog.Accepted:
+                self.crack_service.reset_targets(identities)
+            return
+        if action in {"remove_cracked", "remove_exhausted"}:
+            self._clear_finished_crack_targets("cracked" if action == "remove_cracked" else "exhausted")
             return
         if action == "import_folder":
             directory = QFileDialog.getExistingDirectory(self.window(), "导入文件夹", self._crack_import_start_dir("import_folder_dir"))

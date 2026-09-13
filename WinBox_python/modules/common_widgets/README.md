@@ -114,6 +114,19 @@
 - 亮暗主题切换后，调用方必须调用 `set_light_theme(is_light)`，使图标在亮色主题显示深灰、暗色主题显示浅色。
 - 视觉样式由 `settingsCategoryPanel`、`settingsCategorySectionTitle` 和 `settingsCategoryButton` 三个 QSS 选择器控制；调用窗口需要加载设置窗口主题 QSS。
 
+## PathDropFilter
+
+`install_path_drop_support(app)` 是应用级拖拽导入过滤器，让路径输入框支持从浏览器、文件管理器直接拖拽填入路径。
+
+- 应用启动时调用一次 `install_path_drop_support(QApplication.instance())`，返回的过滤器挂在 `app` 属性上防止回收。
+- 识别目标：设置过 `winboxPathDrop=True` 属性的 `QLineEdit` 拖入时填入第一个本地路径；`PathListEditor`（不含 `FILES_WITH_TARGET` 模式）拖入时把全部本地路径追加到列表并去重。
+- 标记方式：设置页路径框统一走 `setup_path_input()`，弹窗与主窗口业务页路径框在 `dialog_form_helpers.path_row()`、`packet_capture/ui_helpers.create_path_row()` 中自动标记；导出对话框等直接构造的路径框需单独设置 `setProperty("winboxPathDrop", True)`。
+- 使用 Qt 动态属性而非 objectName 标记，因此与 `captureLineEdit` 等业务 QSS 名称共存，不会改变输入框外观。
+- 通过祖先链识别，拖到 `PathListEditor` 内部 `QTextEdit` 上同样生效。
+- 只处理本地文件/文件夹 URL；网络链接或非本地内容不拦截，保持控件原有行为。
+- `FILES_WITH_TARGET` 模式需要“源 => 目标”成对内容，拖放没有目标目录，不启用拖拽。
+- 不修改任何视觉样式，不为控件增加 QSS 属性。
+
 ## PathListEditor
 
 `PathListEditor` 是“多行路径列表编辑器”。

@@ -11,9 +11,11 @@ memory_mb 是引擎工作数据预算（至少 16 MiB），不含解释器/调�
 from contextlib import closing, contextmanager, ExitStack
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import date
 import hashlib
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -31,6 +33,7 @@ _MAX_DEPTH = 32
 _MAX_PARTS = 10000
 _UTF8_BOM = b"\xef\xbb\xbf"
 _HEADER = struct.Struct("<QI")
+_CHINESE = re.compile(r"[\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002ee5f\U00030000-\U0003347f]")
 
 
 @dataclass(frozen=True)
@@ -46,6 +49,11 @@ class WordlistRequest:
     timeout_seconds: int = 86400
     target: str = ""
     performance: str = "balanced"
+    filter_length: bool = False
+    min_length: int = 8
+    max_length: int = 32
+    filter_chinese: bool = False
+    resume_dir: str = ""
 
 
 class WordlistCancelled(InterruptedError):
@@ -119,6 +127,14 @@ def _validate(request, control):
         raise ValueError("operation 必须为 merge、concatenate、auto、split 或 compare。")
     if request.performance not in ("low", "balanced", "high"):
         raise ValueError("性能档位无效；请选择节能、标准或高性能。")
+    if type(request.filter_length) is not bool or type(request.filter_chinese) is not bool:
+        raise ValueError("密码过滤开关必须为布尔值。")
+    if request.filter_length or request.filter_chinese:
+        if request.operation not in ("merge", "auto"):
+            raise ValueError("密码过滤仅适用于合并去重和多文件自动去重。")
+    if request.filter_length and (type(request.min_length) is not int or type(request.max_length) is not int
+            or not 0 <= request.min_length <= request.max_length <= _MAX_LINE):
+        raise ValueError("位数范围无效：需满足 0 <= 小于阈值 <= 大于阈值 <= 1048576。")
     if type(request.memory_mb) is not int or request.memory_mb < 16:
         raise ValueError("memory_mb 必须为至少 16 的整数；请提高工作内存预算。")
     if not request.inputs or not isinstance(request.inputs, tuple):
@@ -212,13 +228,21 @@ def _deduplicate(groups, folder, outputs, request, control, counts):
         items.sort(key=lambda entry: -entry[1][1][2])
     from .wordlist_sources import unique_sources
     items = unique_sources(items, control, counts)
+    filtering = request.filter_length or request.filter_chinese
+    if filtering:
+        counts["filtered_lines"] = 0
 
     def incoming():
         # 分区与递归均保持读入顺序；首个精确键的来源就是冻结优先级的赢家。
         for index, item, multiplicity in items:
             with closing(_records(item, control)) as records:
-                for record in records:
+                for line_number, record in enumerate(records, 1):
                     counts["input_lines"] += multiplicity
+                    if filtering:
+                        control.report("筛选密码", counts["input_lines"], detail=f"已按规则过滤 {counts['filtered_lines']} 行")
+                        if _filtered(record, request, item[0], line_number):
+                            counts["filtered_lines"] += multiplicity
+                            continue
                     yield index if request.operation == "auto" else 0, record
 
     # 保留读写缓冲、最大行及临时 bytes 的余量；每键 256 含对象、哈希表
@@ -300,9 +324,44 @@ def _deduplicate(groups, folder, outputs, request, control, counts):
         validate_marked_output(outputs[tag], control)
 
 
+def _filtered(record, request, path, line_number):
+    """按实际口令字符过滤，保留原始输出键；未知编码明确拒绝而不猜测。"""
+    value = record
+    if value.startswith(b"$HEX["):
+        if not re.fullmatch(rb"\$HEX\[(?:[0-9a-fA-F]{2})*\]", value):
+            raise ValueError(f"{path} 第 {line_number} 行的 $HEX 表示无效；请修正后再启用字符过滤。")
+        value = bytes.fromhex(value[5:-1].decode("ascii"))
+    if value.isascii():
+        length, chinese = len(value), False
+    else:
+        try:
+            text = value.decode("utf-8")
+        except UnicodeError:
+            raise ValueError(f"{path} 第 {line_number} 行不是有效 UTF-8，无法可靠执行字符过滤；"
+                             "请将来源转换为 UTF-8 或带 BOM 的 UTF-16/32 后重试，原文件未修改。") from None
+        length = len(text)
+        chinese = request.filter_chinese and _CHINESE.search(text) is not None
+    return (request.filter_length and not request.min_length <= length <= request.max_length) or chinese
+
+
 def _split(item, index, folder, request, control, counts):
     from .wordlist_split import split_file
     return split_file(item, index, folder, request, control, counts)
+
+
+def _dedup_output_paths(folder, sources):
+    """保留原始文件名和扩展名；同批同名来源用可读编号避免覆盖。"""
+    outputs, used = [], set()
+    for source in sources:
+        source = Path(source)
+        name = f"去重_{source.name}"
+        number = 2
+        while name.casefold() in used:
+            name = f"去重_{source.stem} ({number}){source.suffix}"
+            number += 1
+        used.add(name.casefold())
+        outputs.append(folder / name)
+    return outputs
 
 
 def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
@@ -318,6 +377,9 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
     if (isinstance(request.timeout_seconds, bool) or not isinstance(request.timeout_seconds, (int, float))
             or not math.isfinite(request.timeout_seconds) or request.timeout_seconds <= 0):
         raise ValueError("timeout_seconds 必须为有限正数。")
+    if request.resume_dir:
+        from .wordlist_resume import run_resumable
+        return run_resumable(request, cancel_event, progress_callback)
     control = _Control(request, cancel_event, progress_callback)
     if request.operation in ("merge", "auto"):
         control.report("去重中", detail="检查重复文件；先校验来源，再按实际字节大小筛选候选。")
@@ -347,20 +409,20 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
     try:
         if request.operation == "compare":
             from .wordlist_compare import compare_wordlists
-            files = [stage / f"0001-{groups[1][0][0].stem[:100]}-filtered.txt"]
+            files = _dedup_output_paths(stage, (groups[1][0][0],))
             compare_wordlists(groups, stage, files[0], request, control, counts)
         elif request.operation == "concatenate":
             from .wordlist_encoding import concatenate
-            files = [stage / "merged.txt"]
+            files = [stage / f"合并_{date.today():%Y%m%d}.txt"]
             concatenate(groups[0], files[0], control, counts)
         elif request.operation == "split":
             files = []
             for index, item in enumerate(groups[0], 1):
                 files.extend(_split(item, index, stage, request, control, counts))
         else:
-            files = ([stage / "merged.txt"] if request.operation == "merge" else
-                     [stage / f"{index:04d}-{item[0].stem[:100]}-dedup.txt"
-                      for index, item in enumerate(groups[0], 1)])
+            names = ([Path("合并字典.txt")] if request.operation == "merge" and len(groups[0]) > 1
+                     else [item[0] for item in groups[0]])
+            files = _dedup_output_paths(stage, names)
             for index, output in enumerate(files):
                 control.report("准备输出", index, len(files))
                 with output.open("xb"):
@@ -368,6 +430,9 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
             _deduplicate(groups, stage, files, request, control, counts)
         # 回调异常或取消必须发生在发布前；成功重命名后不再调用外部代码。
         detail = "处理完成，准备发布结果。"
+        if "filtered_lines" in counts:
+            counts["duplicate_lines"] = counts["input_lines"] - counts["filtered_lines"] - counts["output_lines"]
+            detail += f" 规则过滤 {counts['filtered_lines']} 行，重复移除 {counts['duplicate_lines']} 行。"
         if "duplicate_files" in counts:
             detail += (f" 跳过{counts['duplicate_files']}个完全相同文件；"
                        f"减少解析 {counts['skipped_input_bytes']} 字节；"
