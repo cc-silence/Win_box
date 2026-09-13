@@ -1,4 +1,4 @@
-"""hashcat 本体探测：版本与 CPU/GPU 设备列表，只读不跑包。"""
+"""hashcat 本体探测：版本与所选后端的 GPU 设备列表，只读不跑包。"""
 
 import re
 import subprocess
@@ -35,6 +35,8 @@ def runtime_error_hint(text, cpu_only=False):
 def _run_capture(exe, args, cancel_event=None, timeout=None):
     """隐藏控制台运行 hashcat 短命令，支持取消与超时。"""
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("设备操作已取消。")
     process = subprocess.Popen(
         [str(exe), *args],
         stdin=subprocess.DEVNULL,
@@ -48,7 +50,7 @@ def _run_capture(exe, args, cancel_event=None, timeout=None):
     try:
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                raise RuntimeError("设备操作已取消。")
+                raise InterruptedError("设备操作已取消。")
             if time.monotonic() >= deadline:
                 raise TimeoutError("hashcat 设备操作超时。")
             try:
@@ -65,10 +67,10 @@ def _run_capture(exe, args, cancel_event=None, timeout=None):
                 stream.close()
 
 
-def probe_hashcat(exe, cancel_event=None):
+def probe_hashcat(exe, cancel_event=None, *, settings=None):
     """探测 hashcat 版本与可用设备。
 
-    参数 exe 是 hashcat 可执行文件。返回值 (version, devices, warnings)：
+    参数 exe 是 hashcat 可执行文件，settings 提供显式后端偏好。返回值 (version, devices, warnings)：
     version 为空表示不可用；devices 是 CrackDevice 元组，device_id 取 hashcat
     的 -d 编号（输出编号已经是从 1 开始，不再减一）；warnings 是直白提示，
     如缺 GPU 运行时。副作用仅启动短进程，不跑包、不写文件。
@@ -92,20 +94,18 @@ def probe_hashcat(exe, cancel_event=None):
         version = match.group(1)
     if code != 0 or not version:
         return "", (), (*host_notes, "hashcat 版本读取失败，请确认文件可执行。")
-    try:
-        code, info = _run_capture(exe, ["-I"], cancel_event)
-    except (OSError, RuntimeError, TimeoutError) as exc:
-        return version, (), (*host_notes, f"设备列表读取失败：{exc}")
-    devices = _parse_devices(info)
+    from .gpu_backend import GpuBackendPolicy
+    from modules.config_services.capture_settings_manager import CaptureSettingsManager
+    options = CaptureSettingsManager.normalize_gpu_settings(settings or {})
+    policy = GpuBackendPolicy(options["use_cuda"])
     warnings = list(host_notes)
-    if not devices:
-        warnings.append(runtime_error_hint(info) or "未发现可用计算设备，请根据下方探测原文核对硬件、运行时及 hashcat 兼容性。")
-    elif not any(item.kind == "gpu" for item in devices):
-        warnings.append("只检测到 CPU，未检测到兼容 GPU；GPU 是否可用取决于硬件、计算运行时及虚拟机透传情况。")
-    if code != 0 or not any(item.kind == "cpu" for item in devices) or re.search(r"fail|falling back", info, re.IGNORECASE):
-        if devices and code == 0:
-            warnings.append("设备枚举成功；CUDA 初始化警告后仍可回退 OpenCL，警告本身不代表任务失败。")
-        warnings.append(f"hashcat 设备探测退出码：{code}。\n探测原文：\n{info.strip() or '（无输出）'}")
+    try:
+        devices = policy.prepare(exe, cancel_event, lambda text, _level: warnings.append(text))
+    except (OSError, RuntimeError, ValueError) as exc:
+        return version, (), (*warnings, f"设备列表读取失败：{exc}")
+    warnings.append(f"实际 GPU 后端：{'CUDA' if policy.use_cuda else 'OpenCL'}；仅列出该后端的 GPU。")
+    if re.search(r"fail|falling back", policy.probe_text, re.I):
+        warnings.append("设备枚举成功，警告本身不代表运行失败。\n探测原文：\n" + policy.probe_text.strip())
     return version, devices, tuple(warnings)
 
 
@@ -114,31 +114,41 @@ def _parse_devices(text):
 
     records = []
     current_backend = ""
+    current_vendor = ""
     current = None
     for line in str(text or "").splitlines():
         stripped = line.strip()
         backend = re.match(r"(?:Backend:\s*|)(CUDA|HIP|OpenCL|Metal)(?:\s+Info|\s+Platform\s+ID|$)", stripped, re.IGNORECASE)
         if backend:
             current_backend = backend.group(1).strip()
+            current_vendor = ""
             current = None
             continue
         match = re.match(r"Backend Device(?:\s+ID)?\s*#(\d+)(.*)", stripped, re.IGNORECASE)
         if match:
-            current = {"device_id": str(int(match.group(1))), "backend": current_backend,
+            current = {"device_id": str(int(match.group(1))), "backend": current_backend, "vendor": current_vendor,
                        "name": "", "kind": "unknown"}
             tail = match.group(2)
             if tail.lstrip().startswith(":"):
                 current["name"] = tail.split(":", 1)[1].strip()
             records.append(current)
             continue
+        if current is None:
+            vendor = re.match(r"Vendor\.*\s*:\s*(.+)", stripped, re.I)
+            if vendor:
+                current_vendor = vendor[1].strip()
         if current is not None:
-            field = re.match(r"(Type|Name|Memory\.Total)\.*\s*:\s*(.+)", stripped, re.IGNORECASE)
+            field = re.match(r"(Type|Name|Memory\.Total|PCI\.Addr\.BDF|Vendor)\.*\s*:\s*(.+)", stripped, re.IGNORECASE)
             if field:
                 key, value = field.groups()
                 if key.lower() == "name":
                     current["name"] = value.strip()
                 elif key.lower() == "type":
                     current["kind"] = "cpu" if "CPU" in value.upper() else "gpu" if "GPU" in value.upper() else "unknown"
+                elif key.lower() == "pci.addr.bdf":
+                    current["pci_address"] = value.strip()
+                elif key.lower() == "vendor":
+                    current["vendor"] = value.strip()
                 else:
                     memory = re.match(r"([\d.]+)\s*(MB|GB|MiB|GiB)\b", value, re.I)
                     if memory:

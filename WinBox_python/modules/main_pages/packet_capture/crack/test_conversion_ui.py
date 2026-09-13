@@ -76,6 +76,109 @@ class ConversionUiTests(unittest.TestCase):
         self.wait(lambda: not self.service.is_busy)
         self.assertEqual(self.service.snapshot["state"], "completed", self.service.snapshot)
 
+    def test_format_panel_width_follows_four_buttons(self):
+        from types import SimpleNamespace
+        from ..capture_page_styles import CapturePageStyleManager
+        page = self.page()
+        styles = CapturePageStyleManager(SimpleNamespace(scale_manager=None))
+        for light in (False, True):
+            page.setStyleSheet(styles._capture_stylesheet(light))
+            page.resize(1200, 700)
+            page.splitter.setSizes([950, 250])
+            for _ in range(3):
+                self.app.processEvents()
+            margins = page.format_card.layout().contentsMargins()
+            frame = page.format_card.contentsMargins()
+            needed = page._format_actions.minimumSize().width() + margins.left() + margins.right() + frame.left() + frame.right()
+            self.assertEqual(page.format_card.width(), needed)
+            buttons = (page.probe_button, page.start_button, page.stop_button, page.open_button)
+            for left, right in zip(buttons, buttons[1:]):
+                self.assertLess(left.geometry().right(), right.x())
+            self.assertEqual(page.input_card.y(), page.format_card.y())
+            self.assertEqual(page.input_card.height(), page.format_card.height())
+
+    def test_restored_parent_format_buttons_keep_actual_text_contents(self):
+        """实际父页面恢复偏置比例后，主题缩放不能压缩按钮文字和样式内边距。"""
+        from PySide6.QtWidgets import QStyle, QStyleOptionButton
+        from modules.capture_services.capture_service import CaptureService
+        from modules.main_pages.packet_capture_page import PacketCapturePage
+        from modules.ui_scale_manager import UiScaleManager
+
+        self.service.set_preferences(dict(self.service.preferences, splitter_sizes=[900, 100]))
+        capture = CaptureService()
+        self.addCleanup(capture.deleteLater)
+        page = PacketCapturePage(capture, settings_manager=self.manager, crack_service=self.owner)
+        self.pages.append(page)
+        page.tabs.setCurrentIndex(1)
+        tools = page.crack_tab.conversion_page
+        page.crack_tab.tabs.setCurrentWidget(tools)
+        page.show()
+        saved = self.service.preferences
+        buttons = (tools.probe_button, tools.start_button, tools.stop_button, tools.open_button)
+        for scale in (100, 125, 150, 100):
+            # 模拟此前计算留下的过窄硬上限，生产缩放入口必须同步修正。
+            tools.format_card.setFixedWidth(240)
+            page.scale_manager = UiScaleManager(scale)
+            page.apply_scale()
+            self.assertGreater(tools.format_card.minimumWidth(), 240)
+            for light in (False, True):
+                page.set_light_theme(light, force=True)
+                card_width = tools.format_card.minimumWidth()
+                for width in (1240, 760, 640):
+                    for ratio in ([900, 100], [100, 900]):
+                        with self.subTest(scale=scale, light=light, width=width, ratio=ratio):
+                            page.resize(width, 760)
+                            tools.splitter.setSizes(ratio)
+                            for _ in range(3):
+                                self.app.processEvents()
+                            self.assertFalse(page.grab().isNull())
+                            if width == 1240 and ratio == [900, 100]:
+                                print('Conversion metrics', scale, light, width,
+                                      'cards', tools.input_card.width(), tools.format_card.width(),
+                                      'buttons', [b.width() for b in buttons])
+                            self.assertEqual(tools.format_card.width(), card_width)
+                            self.assertEqual(tools.inputs.minimumWidth(), 0)
+                            needed = 0
+                            for button in buttons:
+                                option = QStyleOptionButton()
+                                button.initStyleOption(option)
+                                contents = button.style().subElementRect(QStyle.SE_PushButtonContents, option, button)
+                                text_width = button.fontMetrics().size(Qt.TextShowMnemonic, button.text()).width()
+                                self.assertGreaterEqual(contents.width(), text_width)
+                                self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                                needed += max(button.sizeHint().width(), text_width + button.width() - contents.width())
+                                self.assertTrue(tools.format_card.rect().contains(button.geometry()))
+                            margins = tools.format_card.layout().contentsMargins()
+                            needed += 3 * tools._format_actions.spacing() + margins.left() + margins.right()
+                            self.assertGreaterEqual(tools.format_card.width(), needed)
+                            self.assertGreaterEqual(tools.format_card.minimumWidth(), needed)
+                            self.assertEqual(len({button.y() for button in buttons}), 1)
+                            if tools.content.width() > tools.scroll.viewport().width():
+                                self.assertGreater(tools.scroll.horizontalScrollBar().maximum(), 0)
+                                tools.scroll.ensureWidgetVisible(tools.open_button, 0, 0)
+                                self.app.processEvents()
+                                self.assertTrue(tools.scroll.viewport().rect().contains(
+                                    tools.open_button.mapTo(tools.scroll.viewport(), tools.open_button.rect().center())))
+                            self.assertEqual(tools.input_panel.handle.height(), 7)
+        page.resize(1240, 760)
+        tools.splitter.setSizes([900, 100])
+        for _ in range(3):
+            self.app.processEvents()
+        before = tools.input_card.width(), tools.format_card.width()
+        page.resize(1420, 760)
+        for _ in range(3):
+            self.app.processEvents()
+        self.assertGreater(tools.input_card.width(), before[0])
+        self.assertEqual(tools.format_card.width(), before[1])
+        tools.input_panel.set_panel_height(240)
+        for scale in (150, 100):
+            page.scale_manager = UiScaleManager(scale)
+            page.apply_scale()
+            self.app.processEvents()
+            self.assertEqual(tools.inputs.height(), 240)
+            self.assertEqual(tools.input_panel.panel_height, 240)
+        self.assertEqual(self.service.preferences, saved)
+
     def test_real_page_probe_multiformat_process_and_responsive_event_loop(self):
         self.source.write_bytes(classic([beacon()] * 100000 + packets(False)))
         page = self.page()

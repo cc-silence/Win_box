@@ -1,6 +1,7 @@
 """一级分组事务与文件夹导入准备；不改变计算会话身份。"""
 
 import os
+import stat
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -94,7 +95,7 @@ class TargetGroupsMixin:
         groups = tuple(groups if groups is not None else previous.groups)
         targets = tuple(targets if targets is not None else previous.targets)
         if ({t.target_id for t in previous.targets} - {t.target_id for t in targets}
-                and (self.wordlist_tools.is_busy or self.handshake_conversion.is_busy)):
+                and (self.wordlist_tools.has_running_task or self.handshake_conversion.has_running_task)):
             self.messageGenerated.emit("文件任务仍在运行，请结束后再删除目标。", "warning")
             return False
         if len({g.group_id for g in groups}) != len(groups) or any(not g.group_id for g in groups):
@@ -125,8 +126,14 @@ class TargetGroupsMixin:
             from .cache_cleanup import cleanup_removed_targets
             # 发布信号前先占维护槽，避免回调启动新任务或重用刚删除的输入。
             root = Path.home() / "AppData" / "Local" / "WinBox" / "crack-work"
-            self.cache_maintenance.start(lambda cancel: cleanup_removed_targets(
-                root, removed, ordered, cancel, self.cache_maintenance.warning.emit))
+            self._cleanup_protected = tuple(dict.fromkeys((*self._cleanup_protected,
+                *(value for t in previous.targets for value in (t.source, t.result_file) if value))))
+            protected = self._cleanup_protected
+            try:
+                self.cache_maintenance.enqueue(lambda cancel: cleanup_removed_targets(
+                    root, removed, ordered, cancel, self.cache_maintenance.warning.emit, protected))
+            except (OSError, RuntimeError) as exc:
+                self.messageGenerated.emit(f"信号已从列表移除，但后台清理未能启动：{exc}。工作文件暂时保留。", "warning")
         self.snapshotChanged.emit(self.snapshot)
         self.targetsChanged.emit()
         return True
@@ -135,17 +142,33 @@ class TargetGroupsMixin:
         group = TargetGroup(uuid4().hex, unique_group_name(name, self.snapshot.groups))
         return group.group_id if self._commit_structure(groups=(*self.snapshot.groups, group)) else ""
 
+    def create_group_from_selection(self, identities, name):
+        """按稳定目标身份建组并移入；一次保存，失败保留原结构和勾选。"""
+        wanted = set(identities)
+        if not wanted or not wanted.issubset(t.target_id for t in self.snapshot.targets):
+            return ""
+        group = TargetGroup(uuid4().hex, unique_group_name(name, self.snapshot.groups))
+        targets = tuple(replace(t, group_id=group.group_id) if t.target_id in wanted else t
+                        for t in self.snapshot.targets)
+        return group.group_id if self._commit_structure(targets, (*self.snapshot.groups, group)) else ""
+
     def rename_group(self, group_id, name):
         name = unique_group_name(name, self.snapshot.groups, group_id)
         return self._commit_structure(groups=tuple(replace(g, name=name) if g.group_id == group_id else g
                                                    for g in self.snapshot.groups))
 
     def delete_group(self, group_id):
-        if group_id not in {g.group_id for g in self.snapshot.groups}:
+        return self.delete_groups((group_id,))
+
+    def delete_groups(self, group_ids, target_ids=()):
+        """批量删除选中组及额外选中行，一次保存、一次后台清理任务。"""
+        wanted = set(group_ids).intersection(g.group_id for g in self.snapshot.groups)
+        selected = set(target_ids)
+        if not wanted and not any(t.target_id in selected for t in self.snapshot.targets):
             return False
-        targets = tuple(t for t in self.snapshot.targets if t.group_id != group_id)
-        groups = tuple(g for g in self.snapshot.groups if g.group_id != group_id)
-        return self._commit_structure(targets, groups)
+        targets = tuple(t for t in self.snapshot.targets if t.group_id not in wanted and t.target_id not in selected)
+        groups = tuple(g for g in self.snapshot.groups if g.group_id not in wanted)
+        return self._commit_structure(targets, groups, allow_busy=self.target_cleanup_only)
 
     def start_group_async(self, group_id, settings):
         """显式运行组内所有可执行目标，不修改任何勾选状态。"""
@@ -236,11 +259,18 @@ class FolderIntakeJob(CrackBackgroundJob):
 
         def add(path, group):
             check()
-            if is_supported_file(path):
+            try:
+                metadata = path.lstat()
+                if stat.S_ISLNK(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & 0x400:
+                    notes.append(f"{path}：链接或重解析点，已跳过。")
+                    return
+                if not stat.S_ISREG(metadata.st_mode) or not is_supported_file(path):
+                    notes.append(f"{path}：不是支持的普通文件，已跳过。")
+                    return
                 if len(entries) >= 20000:
                     raise ValueError("导入文件超过 20000，请缩小选择范围。")
-                if path.stat().st_size > 64 * 1024 * 1024:
-                    notes.append(f"{path.name}：超过 64 MiB，请拆分后导入。")
+                if metadata.st_size > 64 * 1024 * 1024:
+                    notes.append(f"{path}：超过 64 MiB，请拆分后导入。")
                     return
                 entries.append((str(path), group))
                 if is_capture_file(path):
@@ -248,11 +278,21 @@ class FolderIntakeJob(CrackBackgroundJob):
                     names, reasons = prepare_cap_ssids((str(path),), self.cancel)
                     suggestions.update(names)
                     diagnostics.update(reasons)
+            except OSError as exc:
+                notes.append(f"{path}：{exc}；请检查文件及权限。")
 
         try:
             for raw in self.arguments[0]:
                 check()
                 path = Path(raw)
+                try:
+                    metadata = path.lstat()
+                except OSError as exc:
+                    notes.append(f"{path}：{exc}；请检查路径及权限。")
+                    continue
+                if stat.S_ISLNK(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & 0x400:
+                    notes.append(f"{path}：链接或重解析点，已跳过。")
+                    continue
                 if path.is_dir():
                     group = uuid4().hex
                     folders.append(TargetGroup(group, path.name or str(path)))
@@ -263,8 +303,18 @@ class FolderIntakeJob(CrackBackgroundJob):
                         visited += len(directories) + len(files)
                         if visited > 20000:
                             raise ValueError("目录条目超过 20000，请缩小导入范围。")
-                        directories[:] = sorted(d for d in directories if not Path(root, d).is_symlink()
-                                                and not (getattr(Path(root, d).stat(), "st_file_attributes", 0) & 0x400))
+                        safe = []
+                        for name in sorted(directories):
+                            directory = Path(root, name)
+                            try:
+                                info = directory.lstat()
+                                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                                    notes.append(f"{directory}：链接或重解析点，已跳过。")
+                                else:
+                                    safe.append(name)
+                            except OSError as exc:
+                                notes.append(f"{directory}：{exc}；请检查目录权限。")
+                        directories[:] = safe
                         for name in sorted(files):
                             add(Path(root, name), group)
                 elif path.is_file():

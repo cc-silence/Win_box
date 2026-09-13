@@ -114,7 +114,7 @@ class ResidentRuntime(QObject):
             from modules.config_services.capture_settings_manager import CaptureSettingsManager
             self._crack_service = CrackService(self)
             self._crack_service.startup_maintenance = self.cache_maintenance
-            self.cache_maintenance.activityChanged.connect(self._crack_service.activityChanged)
+            self.cache_maintenance.activityChanged.connect(self._crack_service._on_maintenance_activity)
             self.cache_maintenance.warning.connect(self._crack_service.messageGenerated)
             self._crack_service.configure_state(CaptureSettingsManager())
             self._crack_service.activityChanged.connect(self.notify_activity_changed)

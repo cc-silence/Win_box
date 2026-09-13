@@ -57,6 +57,9 @@ class CrackToolPanel(QWidget):
         preset_layout.addWidget(self._field_label("运行预设", preset_group))
         preset_layout.addWidget(self.preset_combo)
         root.addWidget(preset_group)
+        self.reset_button = self._button(self, "清除已跑完信号状态", "reset_exhausted")
+        self.reset_button.setToolTip("仅把已跑完信号恢复为待跑；保留密码、已跑预设和字典完成记录。")
+        root.addWidget(self.reset_button)
 
         after_group, after_layout = self._group("跑包完成后")
         self.after_combo = CommonComboBox(after_group)
@@ -148,6 +151,7 @@ class CrackToolPanel(QWidget):
         busy = task_state in {"starting", "running", "paused", "stopping"}
         self._set_enabled(self.import_button, not busy)
         self._set_enabled(self.import_folder_button, not busy)
+        self._set_enabled(self.reset_button, not busy and has_targets)
         self._set_enabled(self.start_button, not busy and has_targets)
         self.start_button.setText("跑包中……" if busy else "开始跑包")
         self.pause_button.setText("继续" if paused else "暂停")

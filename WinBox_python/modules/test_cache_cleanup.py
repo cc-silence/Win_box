@@ -250,6 +250,127 @@ class CacheCleanupTests(unittest.TestCase):
         self.assertEqual(service.snapshot.targets, ())
         service.deleteLater()
 
+    def test_consecutive_group_deletions_queue_one_after_another(self):
+        from modules.crack_services.crack_service import CrackService
+        service = CrackService()
+        first = replace(self.target(), group_id="first")
+        second_path = Path(first.hash_file).parent / "target-002-0001.22000"
+        second_path.write_bytes(b"second")
+        second = CrackTarget(hash_file=str(second_path), source=first.source, group_id="second")
+        service.snapshot = replace(service.snapshot, targets=(first, second),
+                                   groups=(TargetGroup("first", "First"), TargetGroup("second", "Second")))
+        release = Event()
+        try:
+            service.cache_maintenance.start(lambda _cancel: release.wait(2))
+            self.assertTrue(service.delete_groups(("first",)),
+                            (service.target_cleanup_only, service.snapshot.task_state, service.is_busy, service._state_error))
+            self.assertTrue(service.delete_groups(("second",)))
+            self.assertFalse(service.snapshot.groups)
+            self.assertFalse(service.snapshot.targets)
+            self.assertTrue(service.cache_maintenance.active)
+            release.set()
+            self.wait(lambda: service.has_activity)
+            self.assertFalse(Path(first.hash_file).exists())
+            self.assertFalse(second_path.exists())
+            self.assertTrue(Path(first.source).exists())
+        finally:
+            release.set()
+            service.shutdown()
+            self.wait(lambda: service.has_activity)
+            service.deleteLater()
+
+    def test_import_during_cleanup_runs_automatically_after_queue(self):
+        from modules.crack_services.crack_service import CrackService
+        service = CrackService()
+        source = self.root / "new.hc22000"
+        source.write_text("WPA*01*" + "12" * 16 + "*021122334455*0266778899aa*74657374***\n", encoding="ascii")
+        service.importPrepared.connect(lambda prepared: service.finish_import_preparation(prepared))
+        release = Event()
+        try:
+            service.cache_maintenance.start(lambda _cancel: release.wait(2))
+            self.assertTrue(service.prepare_import_async((str(source),), {}))
+            self.assertIsNone(service._background_job)
+            self.assertFalse(service.snapshot.targets)
+            release.set()
+            self.wait(lambda: service.has_activity)
+            self.assertEqual(len(service.snapshot.targets), 1)
+            self.assertFalse(service._deferred_imports)
+        finally:
+            release.set()
+            service.shutdown()
+            self.wait(lambda: service.has_activity)
+            service.deleteLater()
+
+    def test_deferred_import_continues_after_failed_or_cancelled_job(self):
+        from modules.crack_services.crack_service import CrackService
+        source = self.root / "queued.hc22000"
+        source.write_text("WPA*01*" + "12" * 16 + "*021122334455*0266778899aa*74657374***\n", encoding="ascii")
+        for kind, cancelled in (("intake", False), ("intake", True), ("import", False), ("import", True)):
+            with self.subTest(kind=kind, cancelled=cancelled):
+                service = CrackService()
+                service.importPrepared.connect(lambda prepared, s=service: s.finish_import_preparation(prepared))
+                job = SimpleNamespace(kind=kind, cancel=Event(), error="injected failure", result=None)
+                if cancelled:
+                    job.cancel.set()
+                service._background_job = job
+                service._pending_import = {}
+                service._deferred_imports.append(((str(source),), {}, ""))
+                try:
+                    service._on_background_done(job)
+                    self.wait(lambda: service.has_activity)
+                    self.assertEqual(len(service.snapshot.targets), 1)
+                    self.assertFalse(service._deferred_imports)
+                finally:
+                    service.shutdown()
+                    self.wait(lambda: service.has_activity)
+                    service.deleteLater()
+
+    def test_deferred_import_continues_after_confirmation_cancel(self):
+        from modules.crack_services.crack_service import CrackService
+        service = CrackService()
+        source = self.root / "queued.hc22000"
+        source.write_text("WPA*01*" + "12" * 16 + "*021122334455*0266778899aa*74657374***\n", encoding="ascii")
+        service.importPrepared.connect(lambda prepared: service.finish_import_preparation(prepared))
+        prepared = object()
+        service._pending_import = prepared
+        service.snapshot = replace(service.snapshot, task_state="starting")
+        service._deferred_imports.append(((str(source),), {}, ""))
+        try:
+            self.assertFalse(service.finish_import_preparation(prepared, accepted=False))
+            self.wait(lambda: service.has_activity)
+            self.assertEqual(len(service.snapshot.targets), 1)
+            self.assertFalse(service._deferred_imports)
+        finally:
+            service.shutdown()
+            self.wait(lambda: service.has_activity)
+            service.deleteLater()
+
+    def test_deferred_start_failures_do_not_recurse_or_stall_queue(self):
+        from modules.crack_services.crack_service import CrackService
+        service = CrackService()
+        service._deferred_imports.extend([(("queued.cap",), {}, "")] * 3)
+        with patch("modules.crack_services.crack_service.FolderIntakeJob.start",
+                   side_effect=RuntimeError("injected start failure")) as start:
+            service._resume_deferred_imports()
+        self.assertEqual(start.call_count, 3)
+        self.assertFalse(service.has_activity)
+        self.assertFalse(service._deferred_imports)
+        self.assertIsNone(service._pending_import)
+        self.assertFalse(service._resuming_imports)
+        service.shutdown()
+        service.deleteLater()
+
+    def test_shutdown_discards_deferred_import_without_starting_it(self):
+        from modules.crack_services.crack_service import CrackService
+        service = CrackService()
+        service._deferred_imports.append(((str(self.root / "queued.cap"),), {}, ""))
+        with patch.object(service, "prepare_import_async") as prepare:
+            service.shutdown()
+            service._on_maintenance_activity()
+            prepare.assert_not_called()
+        self.assertFalse(service._deferred_imports)
+        service.deleteLater()
+
     def test_worker_cancellation_real_thread_completion(self):
         from modules.cache_maintenance import CacheMaintenance
         maintenance = CacheMaintenance()

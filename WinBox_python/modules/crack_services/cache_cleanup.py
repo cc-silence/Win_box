@@ -15,7 +15,7 @@ def _key(path):
     return os.path.normcase(os.path.abspath(path))
 
 
-def cleanup_removed_targets(root, removed, retained, cancel, warn):
+def cleanup_removed_targets(root, removed, retained, cancel, warn, protected=()):
     """名单成功提交且服务占有维护槽后调用，保留来源、结果及共享引用。"""
     root = Path(root)
     if not root.exists():
@@ -24,8 +24,18 @@ def cleanup_removed_targets(root, removed, retained, cancel, warn):
     hashes = {_key(t.hash_file) for t in retained if t.hash_file}
     sources = {_key(value) for t in (*removed, *retained)
                for value in (t.source, t.result_file) if value}
+    sources.update(_key(value) for value in protected)
     folders = set()
     deadline = time.monotonic() + 30
+    sessions = {}
+    for path in root.iterdir():
+        if cancel.is_set():
+            raise InterruptedError("Target cache cleanup cancelled")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Target cache cleanup budget exceeded")
+        match = re.fullmatch(r"session-([a-f0-9]{20})(?:-[1-9][0-9]*)?", path.name)
+        if match:
+            sessions.setdefault(match[1], []).append(path)
     for target in removed:
         if cancel.is_set():
             raise InterruptedError("Target cache cleanup cancelled")
@@ -43,12 +53,11 @@ def cleanup_removed_targets(root, removed, retained, cancel, warn):
             checked_path(Path(path.anchor), existing)
             # 与计划使用相同的路径身份；先取身份，之后才能移除输入。
             identity = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:20]
-            for session in root.iterdir():
-                if re.fullmatch(r"session-" + identity + r"(?:-[1-9][0-9]*)?", session.name):
-                    entries = inventory(root, session, cancel, deadline)
-                    if any(_key(item) in hashes | sources for item, _info in entries):
-                        raise ValueError(f"Referenced session retained: {session}")
-                    delete_inventory(root, entries, cancel, deadline)
+            for session in sessions.pop(identity, ()):
+                entries = inventory(root, session, cancel, deadline)
+                if any(_key(item) in hashes | sources for item, _info in entries):
+                    raise ValueError(f"Referenced session retained: {session}")
+                delete_inventory(root, entries, cancel, deadline)
             if (path.parent.parent == root
                     and re.fullmatch(r"import-[a-f0-9]{32}", path.parent.name)
                     and re.fullmatch(r"target-[0-9]{3,}(?:-[0-9]{4,})?\.22000", path.name)):

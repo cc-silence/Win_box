@@ -122,3 +122,4 @@ class CapturePageStyleManager:
         for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel,
                         page.crack_info_panel, page.crack_settings_info_panel, page.wordlist_info_panel, page.conversion_info_panel):
             panel.refresh_font()
+        page.crack_tab.conversion_page.refresh_layout_metrics()

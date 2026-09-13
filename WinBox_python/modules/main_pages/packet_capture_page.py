@@ -213,14 +213,19 @@ class PacketCapturePage(QFrame):
     def _retry_crack_targets(self, indexes):
         """把选中的目标打回待跑；正在跑的不动。"""
 
-        self.crack_service.reset_targets(tuple(indexes or ()))
-        self._save_crack_settings()
-        self.crack_info_panel.append_info("已将选中目标打回待跑。", "info")
+        if self.crack_service.reset_targets(tuple(indexes or ())):
+            self._save_crack_settings()
+            self.crack_info_panel.append_info("已清除选中信号状态，密码与完成记录保留。", "info")
 
-    def _clear_finished_crack_targets(self):
-        """清空已跑出/已跑完的目标。"""
-
-        removed = self.crack_service.clear_finished()
+    def _clear_finished_crack_targets(self, status):
+        """确认后仅清除指定终态；取消不保存也不清理文件。"""
+        if self.crack_service.is_busy or status not in {"cracked", "exhausted"}:
+            return
+        count = sum(t.status == status for t in self.crack_service.snapshot.targets)
+        title = "清除已跑出" if status == "cracked" else "清除已跑完"
+        if not count or ConfirmDialog(title, f"从名单移除 {count} 个匹配信号？\n原始包和结果文件保留。", self).exec() != ConfirmDialog.Accepted:
+            return
+        removed = self.crack_service.clear_finished(status)
         if removed:
             self._save_crack_settings()
             self.crack_info_panel.append_info(f"已清空 {removed} 个已完成目标。", "info")
@@ -234,8 +239,12 @@ class PacketCapturePage(QFrame):
     def _handle_crack_action(self, action):
         """在主线程处理跑包页动作；确认与配置保存都在 worker 启动前完成。"""
 
+        if action == "reset_exhausted":
+            self.crack_service.reset_targets(tuple(t.target_id for t in self.crack_service.snapshot.targets
+                                                   if t.status == "exhausted"))
+            return
         if action == "import_folder":
-            directory = QFileDialog.getExistingDirectory(self.window(), "导入文件夹", self._crack_import_start_dir())
+            directory = QFileDialog.getExistingDirectory(self.window(), "导入文件夹", self._crack_import_start_dir("import_folder_dir"))
             if directory:
                 self.crack_service.prepare_import_async((directory,), self._crack_settings())
             return
@@ -366,21 +375,16 @@ class PacketCapturePage(QFrame):
             f"握手包 ({suffixes});;所有文件 (*.*)")
         if not selected:
             return
-        from modules.config_manager import make_portable_path
-
-        self.settings["crack"]["import_dir"] = make_portable_path(Path(selected[0]).parent)
-        self._save_settings_with_feedback()
         settings = self._crack_settings()
-        if not self.crack_service.prepare_import_async(selected, settings):
-            self.crack_info_panel.append_info("跑包服务忙，稍后再试。", "warning")
+        self.crack_service.prepare_import_async(selected, settings)
 
-    def _crack_import_start_dir(self):
+    def _crack_import_start_dir(self, key="import_dir"):
         """导入框起始目录：上次位置 > 抓包保存路径 > 系统下载，不存在自动降级。"""
 
         candidates = []
         try:
             candidates.append(str(CaptureSettingsManager.resolve_path(
-                self.settings.get("crack", {}).get("import_dir", ""))))
+                self.settings.get("crack", {}).get(key, ""))))
         except (OSError, ValueError):
             pass
         try:

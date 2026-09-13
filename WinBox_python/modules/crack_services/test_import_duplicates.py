@@ -98,7 +98,7 @@ class ImportDuplicatesTests(unittest.TestCase):
         result = self.run_import([cap, hash_path, hcx])
         self.assertEqual((len(result.targets), result.skipped), (1, 2))
 
-    def test_existing_completed_targets_unchanged_all_skipped_success(self):
+    def test_existing_completed_targets_unchanged_all_skipped_notice(self):
         source = self.source("one.22000", record())
         original = self.run_import([source]).targets[0]
         old = replace(original, status="cracked", selected=True, attempt=9, elapsed_seconds=123,
@@ -115,7 +115,7 @@ class ImportDuplicatesTests(unittest.TestCase):
         self.assertEqual(self.service._final_passwords[old.target_id], "saved")
         self.assertEqual(Path(old.hash_file).read_bytes(), before)
         self.assertFalse(result.owned[0][0].exists())
-        self.assertIn(("导入完成：实际新增 0 个信号，跳过 1 个重复信号。", "success"), self.messages)
+        self.assertIn(("导入完成：实际新增 0 个信号，跳过 1 个重复信号。", "warning"), self.messages)
 
     def test_live_callback_duplicate_and_group_state_preserved(self):
         result = self.run_import([self.source("batch.22000", record() + record(b"Other"))])

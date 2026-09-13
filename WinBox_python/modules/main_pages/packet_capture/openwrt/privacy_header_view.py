@@ -1,11 +1,12 @@
 """带眼睛开关的表头；只管画眼睛和点眼睛，不碰排序逻辑。"""
 
-from PySide6.QtCore import Qt, QRect, Signal
-from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QHeaderView
+from PySide6.QtCore import Qt, QRect, Signal, QEvent
+from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtWidgets import QHeaderView, QToolTip, QStyle, QStyleOptionHeader
+from modules.icon_utils import get_visibility_icon
 
 EYE_SIZE = 18
-EYE_MARGIN = 6
+EYE_MARGIN = 11
 
 # 眼睛描线色必须由表格按主题下发；嗅探残留画笔在深色底下会画出黑色对黑色。
 EYE_COLOR_DARK = "#c3ccd8"
@@ -51,37 +52,55 @@ class PrivacyHeaderView(QHeaderView):
         return bool(self._masked.get(section))
 
     def paintSection(self, painter, rect, logicalIndex):
-        """先画原生表头，再在右侧补眼睛。"""
-        super().paintSection(painter, rect, logicalIndex)
+        """沿用主题表头绘制，标题省略范围避开眼睛槽。"""
         if logicalIndex not in self._eye_sections:
+            painter.save()
+            super().paintSection(painter, rect, logicalIndex)
+            painter.restore()
             return
+        painter.save()
+        option = QStyleOptionHeader()
+        self.initStyleOption(option)
+        self.initStyleOptionForIndex(option, logicalIndex)
+        option.rect = rect
+        font = self.model().headerData(logicalIndex, self.orientation(), Qt.FontRole)
+        painter.setFont(font if isinstance(font, QFont) else self.font())
+        label = self.style().subElementRect(QStyle.SE_HeaderLabel, option, self)
         eye = eye_rect(rect)
+        # 只在右侧为开关留空，避免左右重复预留导致短标题也被省略。
+        label.setRight(min(label.right(), eye.left() - 4))
+        text = painter.fontMetrics().elidedText(option.text, Qt.ElideRight, max(0, label.width()))
+        option.text = ""
+        painter.save()
+        self.style().drawControl(QStyle.CE_Header, option, painter, self)
+        painter.restore()
+        option.text = text
+        option.rect = label
+        self.style().drawControl(QStyle.CE_HeaderLabel, option, painter, self)
         color = QColor(self._eye_color)
         if not color.isValid():
-            color = QColor("#8a93a0")
-        painter.save()
-        painter.setRenderHint(QPainter.Antialiasing)
-        pen = painter.pen()
-        pen.setColor(color)
-        pen.setWidth(2)
-        painter.setPen(pen)
-        painter.setBrush(Qt.NoBrush)
-        center = eye.center()
-        radius_x = (eye.width() - 4) // 2
-        radius_y = (eye.height() - 4) // 2
-        painter.drawEllipse(center, radius_x, radius_y)
-        if self._masked.get(logicalIndex):
-            painter.drawLine(eye.topLeft(), eye.bottomRight())
-        else:
-            painter.setBrush(color)
-            painter.setPen(Qt.NoPen)
-            painter.drawEllipse(center, 3, 3)
+            color = option.palette.color(QPalette.ButtonText)
+        icon_rect = QRect(0, 0, round(EYE_SIZE * 0.8), round(EYE_SIZE * 0.8))
+        icon_rect.moveCenter(eye.center())
+        get_visibility_icon(self.is_masked(logicalIndex), color).paint(painter, icon_rect)
         painter.restore()
+
+    def viewportEvent(self, event):
+        """眼睛区域明确提示当前可执行的显示/隐藏动作。"""
+        if event.type() == QEvent.ToolTip:
+            section = self.logicalIndexAt(event.pos())
+            if section in self._eye_sections and eye_rect(self._section_rect(section)).contains(event.pos()):
+                title = self.model().headerData(section, self.orientation(), Qt.DisplayRole)
+                action = "显示" if self.is_masked(section) else "隐藏"
+                QToolTip.showText(event.globalPos(), f"{action}{title}内容", self)
+                return True
+        return super().viewportEvent(event)
 
     def mousePressEvent(self, event):
         """点中眼睛只记录，不交给基类（避免误触排序）。"""
-        section = self.logicalIndexAt(event.pos())
-        if section in self._eye_sections and eye_rect(self._section_rect(section)).contains(event.pos()):
+        point = event.position().toPoint()
+        section = self.logicalIndexAt(point)
+        if event.button() == Qt.LeftButton and section in self._eye_sections and eye_rect(self._section_rect(section)).contains(point):
             self._pressed_section = section
             event.accept()
             return
@@ -92,7 +111,7 @@ class PrivacyHeaderView(QHeaderView):
         """在同一只眼睛内松开才发信号，否则走默认行为。"""
         section = self._pressed_section
         self._pressed_section = -1
-        if section in self._eye_sections and eye_rect(self._section_rect(section)).contains(event.pos()):
+        if event.button() == Qt.LeftButton and section in self._eye_sections and eye_rect(self._section_rect(section)).contains(event.position().toPoint()):
             self.eyeClicked.emit(section)
             event.accept()
             return

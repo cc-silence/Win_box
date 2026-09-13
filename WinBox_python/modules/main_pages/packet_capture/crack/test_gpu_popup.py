@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem
 
 from ..capture_page_styles import CapturePageStyleManager
 from .crack_settings_page import CrackSettingsPage
+from modules.crack_services.models import CrackDevice
 
 
 class DeviceService(QObject):
@@ -21,6 +22,7 @@ class DeviceService(QObject):
     devicesChanged = Signal(object)
     snapshotChanged = Signal(object)
     snapshot = SimpleNamespace(devices=(), task_state="idle")
+    is_busy = False
 
 
 class GpuPopupTests(unittest.TestCase):
@@ -45,8 +47,8 @@ class GpuPopupTests(unittest.TestCase):
                     for name in ("GPU", "NVIDIA GeForce RTX 5090", "NVIDIA GeForce RTX 5090 Workstation Extended Edition",
                                  "Full GPU model " * 100, "GPU"):
                         with self.subTest(light=light, points=points, length=len(name)):
-                            devices = tuple(SimpleNamespace(kind="gpu", name=name,
-                                backend="CUDA", device_id=str(i)) for i in range(20))
+                            devices = tuple(CrackDevice(kind="gpu", name=name, vendor="NVIDIA",
+                                backend="OpenCL", device_id=str(i), pci_address=f"{i:02x}:00.0") for i in range(20))
                             service.devicesChanged.emit(devices)
                             combo.setCurrentIndex(0)
                             combo.setItemIcon(2, page.style().standardIcon(QStyle.SP_ComputerIcon))

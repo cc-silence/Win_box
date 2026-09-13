@@ -56,11 +56,39 @@ class RecoveryPolicyTests(unittest.TestCase):
         factory = Mock(return_value=Mock(run=Mock(return_value={"error": "silent", "error_code": "status_timeout"})))
         self.assertTrue(TimeoutRecovery().run(worker, object(), factory)["cancelled"])
         self.assertEqual(factory.call_count, 1)
-        for error in ("permission", "corrupt", "temperature", "memory", "cleanup"):
-            factory = Mock(return_value=Mock(run=Mock(return_value={"error": error})))
+        for error in ("temperature", "cleanup"):
+            factory = Mock(return_value=Mock(run=Mock(return_value={"error": error, "retry_allowed": False})))
             result = TimeoutRecovery().run(self.worker(), object(), factory)
             self.assertEqual(factory.call_count, 1)
             self.assertFalse(TimeoutRecovery().continue_queue(result))
+
+    def test_function_error_retries_three_times_then_tests_next_once(self):
+        worker = self.worker()
+        runners = []
+        def factory(*args):
+            runner = Mock(run=Mock(return_value={"error": "CPU message pair 0x80 unsupported"}))
+            if runners:
+                runners[-1].request_stop.assert_called_once()
+            runners.append(runner)
+            return runner
+        policy = TimeoutRecovery()
+        first = policy.run(worker, object(), factory)
+        self.assertEqual(len(runners), 4)
+        self.assertEqual(first["retry_count"], 3)
+        self.assertTrue(policy.continue_queue(first))
+        second = policy.run(worker, object(), factory)
+        self.assertEqual(len(runners), 5)
+        self.assertFalse(policy.continue_queue(second))
+        self.assertFalse(worker._cancel.is_set())
+
+    def test_different_next_error_stops_and_normal_next_resets_budget(self):
+        policy = TimeoutRecovery()
+        self.assertTrue(policy.continue_queue({"error": "unsupported"}))
+        self.assertFalse(policy.continue_queue({"error": "permission"}))
+        self.assertTrue(policy.continue_queue({"exhausted": True}))
+        factory = Mock(return_value=Mock(run=Mock(return_value={"error": "ordinary error"})))
+        policy.run(self.worker(), object(), factory)
+        self.assertEqual(factory.call_count, 4)
 
 
 class RuntimeRecoveryTests(CrackQueueFixture):
@@ -153,6 +181,7 @@ class RuntimeRecoveryTests(CrackQueueFixture):
             (120, queue.Empty), (120, None)], cleanup_error=True)
         self.assertTrue(result["error"])
         self.assertNotIn("error_code", result)
+        self.assertIs(result["retry_allowed"], False)
 
     def test_queue_counts_targets_and_blocks_after_action(self):
         self.two_targets()
@@ -170,3 +199,38 @@ class RuntimeRecoveryTests(CrackQueueFixture):
         self.assertEqual(calls, [first.hash_file] * 4 + [second.hash_file])
         self.assertEqual([t.status for t in self.service.snapshot.targets], ["failed", "failed", "pending"])
         self.service._run_after_action.assert_not_called()
+
+    def test_real_cpu_unsupported_pair_retries_then_advances_or_stops(self):
+        from .native_cpu_runner import NativeCpuRunner
+        from .test_native_cpu import fixture
+        self.two_targets()
+        first, second = self.service.snapshot.targets
+        third = replace(second, target_id="third", hash_file=str(self.root / "third.22000"))
+        original_run = NativeCpuRunner.run
+        self.options.update(compute_mode="cpu", cpu_threads=1)
+        for next_fails in (False, True):
+            with self.subTest(next_fails=next_fails):
+                self.service.snapshot = replace(self.service.snapshot, targets=(first, second, third))
+                Path(first.hash_file).write_text(fixture(version=2, pair=0x80), encoding="ascii")
+                Path(second.hash_file).write_text(fixture(version=2, pair=0x80 if next_fails else 0), encoding="ascii")
+                Path(third.hash_file).write_text(fixture(), encoding="ascii")
+                calls = []
+                def run(runner):
+                    calls.append(runner.plan.hash_file)
+                    return original_run(runner)
+                with patch.object(NativeCpuRunner, "run", run):
+                    self.assertTrue(self.service.start_async(self.options))
+                    self.finish()
+                expected = [first.hash_file] * 4 + [second.hash_file]
+                if not next_fails:
+                    expected.append(third.hash_file)
+                self.assertEqual(calls, expected)
+                self.assertEqual([t.status for t in self.service.snapshot.targets],
+                                 ["failed", "failed", "pending"] if next_fails else ["failed", "exhausted", "exhausted"])
+                self.service._run_after_action.assert_not_called()
+
+    def test_thermal_abort_explicitly_prevents_retry(self):
+        result, _, _ = self.scripted_run([(0, b"Status...........: Running\nWatchdog: Temperature abort triggered\n"),
+                                         (120, queue.Empty)])
+        self.assertIs(result["retry_allowed"], False)
+        self.assertFalse(TimeoutRecovery().continue_queue(result))

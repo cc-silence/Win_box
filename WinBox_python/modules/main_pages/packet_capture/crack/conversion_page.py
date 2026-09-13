@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QUrl, Slot
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QProgressBar, QSizePolicy, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLayout, QLineEdit, QListWidgetItem, QProgressBar, QSizePolicy, QSplitter, QStyle, QStyleOptionButton, QVBoxLayout, QWidget
 
 from modules.common_widgets.bounce_scroll_area import BounceScrollArea
 from modules.common_widgets.common_dialogs import MessageDialog
@@ -41,6 +41,7 @@ class ConversionPage(QWidget):
         layout = QVBoxLayout(self.content)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
+        layout.setSizeConstraint(QLayout.SetMinimumSize)
         outer.addWidget(self.scroll)
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
@@ -56,7 +57,7 @@ class ConversionPage(QWidget):
         self.input_panel = self.inputs.parentWidget()
         form.setStretch(0, 1)
         card.layout().setStretch(card.layout().count() - 1, 1)
-        input_row.addWidget(card, 3)
+        input_row.addWidget(card, 1)
         card, form = create_capture_card(self.content, "输出格式（可多选）",
             "勾选需要的格式，开始转换时会自动检查。")
         self.format_card = card
@@ -84,10 +85,14 @@ class ConversionPage(QWidget):
         self.stop_button = create_page_text_button(card, "停止", "只取消当前转换或检查，等待清理；保留已提交的来源。")
         self.open_button = create_page_text_button(card, "结果目录", "打开本次已保存结果的根目录。")
         for button in (self.probe_button, self.start_button, self.stop_button, self.open_button):
+            button.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
             actions.addWidget(button)
         actions.addStretch(1)
         form.addLayout(actions)
-        input_row.addWidget(card, 4)
+        input_row.addWidget(card, 0)
+        self._format_actions = actions
+        self._format_form = form
+        self.format_card.installEventFilter(self)
         card, form = create_capture_card(self.content, "保存位置")
         self.output_card = card
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -144,8 +149,34 @@ class ConversionPage(QWidget):
             self._append_message(*message)
         self.apply_snapshot(self.service.snapshot)
 
+    def refresh_layout_metrics(self):
+        """按当前字体和样式内容区约束单行按钮；仅来源卡接收剩余宽度。"""
+        self.format_card.ensurePolished()
+        width = 0
+        buttons = (self.probe_button, self.start_button, self.stop_button, self.open_button)
+        for button in buttons:
+            button.ensurePolished()
+            option = QStyleOptionButton()
+            button.initStyleOption(option)
+            contents = button.style().subElementRect(QStyle.SE_PushButtonContents, option, button)
+            text = button.fontMetrics().size(Qt.TextShowMnemonic, button.text())
+            required = max(button.sizeHint().width(), button.minimumSizeHint().width(),
+                           text.width() + option.rect.width() - contents.width())
+            if button.minimumWidth() != required:
+                button.setMinimumWidth(required)
+            width += required
+        width += (len(buttons) - 1) * self._format_actions.spacing()
+        # QFrame 的样式边框不在 QLayout.contentsMargins() 内，必须另外计入。
+        for margins in (self._format_actions.contentsMargins(), self._format_form.contentsMargins(),
+                        self.format_card.layout().contentsMargins(), self.format_card.contentsMargins()):
+            width += margins.left() + margins.right()
+        if self.format_card.minimumWidth() != width or self.format_card.maximumWidth() != width:
+            self.format_card.setFixedWidth(width)
+
     def eventFilter(self, watched, event):
         """文件 URL 拖放追加为路径，拒绝远程 URL；文件校验留在后台。"""
+        if watched is self.format_card and event.type() == QEvent.LayoutRequest:
+            self.refresh_layout_metrics()
         if watched is self.inputs.viewport() and event.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
             mime = event.mimeData()
             if mime.hasUrls():

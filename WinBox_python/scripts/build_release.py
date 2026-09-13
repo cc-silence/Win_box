@@ -7,7 +7,7 @@
     python scripts/build_release.py
 
 主要作用：
-- 清理旧的 build/ 和 dist/WinBox。
+- 保留增量 build/ 缓存，重新生成 dist/WinBox，支持 --clean。
 - 调用 WinBox.spec 生成发布包。
 - 把用户可编辑资源目录移到 WinBox.exe 同级。
 - 把 WinBoxScriptHost.exe 隐藏到 resources，避免用户误点。
@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 from datetime import datetime
 from pathlib import Path
 
@@ -132,7 +133,7 @@ def log(message: str) -> None:
     副作用：向 stdout 打印日志。
     """
 
-    print(f"[build] {message}", flush=True)
+    print(f"[{datetime.now():%H:%M:%S}] [build] {message}", flush=True)
 
 
 def remove_path(path: Path) -> None:
@@ -161,33 +162,19 @@ def clean_old_outputs() -> None:
     """清理旧的打包输出。
 
     返回值：无。
-    副作用：删除 build/、dist/WinBox 和 dist/WinBoxScriptHost.exe。
+    副作用：删除 dist/WinBox，保留构建缓存和宿主产物供 PyInstaller 校验复用。
     这样可以避免旧进程或旧文件混入新发布包。
     """
 
+    import psutil
+
+    package_root = str(PACKAGE_DIR.resolve()).casefold() + "\\"
+    for process in psutil.process_iter(["pid", "exe"]):
+        executable = process.info["exe"]
+        if executable and executable.casefold().startswith(package_root):
+            raise BuildError(f"Release is in use by PID {process.pid}: {executable}. Close it before packaging.")
     log("clean old build outputs")
-    remove_path(ROOT_DIR / "build")
     remove_path(PACKAGE_DIR)
-    remove_path(DIST_DIR / "WinBoxScriptHost.exe")
-
-
-def run_pyinstaller() -> None:
-    """调用 PyInstaller 执行打包。
-
-    返回值：无。
-    副作用：生成 build/ 和 dist/ 下的初始打包产物。
-    """
-
-    if not SPEC_FILE.is_file():
-        raise BuildError(f"缺少打包配置：{SPEC_FILE}")
-    log("run PyInstaller")
-    command = [sys.executable, "-m", "PyInstaller", str(SPEC_FILE.name), "--noconfirm", "--clean"]
-    try:
-        result = subprocess.run(command, cwd=ROOT_DIR, text=True, timeout=1800)
-    except subprocess.TimeoutExpired as exc:
-        raise BuildError("PyInstaller build exceeded 1800 seconds.") from exc
-    if result.returncode != 0:
-        raise BuildError(f"PyInstaller 打包失败，退出码：{result.returncode}")
 
 
 def move_directory(src: Path, dst: Path) -> None:
@@ -195,15 +182,14 @@ def move_directory(src: Path, dst: Path) -> None:
 
     参数：src 是源目录；dst 是目标目录。
     返回值：无。
-    副作用：会复制目录后删除源目录，用于把资源从 resources 移到 exe 同级。
+    副作用：同盘重命名目录，用于把资源从 resources 移到 exe 同级。
     """
 
     if not src.is_dir():
         raise BuildError(f"缺少资源目录：{src}")
     if dst.exists():
         shutil.rmtree(dst)
-    shutil.copytree(src, dst)
-    shutil.rmtree(src)
+    src.rename(dst)
 
 
 def postprocess_package() -> None:
@@ -222,19 +208,12 @@ def postprocess_package() -> None:
     for dirname in EDITABLE_RESOURCE_DIRS:
         move_directory(RESOURCES_DIR / dirname, PACKAGE_DIR / dirname)
 
-    # WinBoxScriptHost.exe 是 onefile 宿主，PyInstaller 会放到 dist/。
-    # 移到 resources 后仍可单独运行，同时不会在用户可见根目录误导用户。
-    host_candidates = [PACKAGE_DIR / "WinBoxScriptHost.exe", DIST_DIR / "WinBoxScriptHost.exe"]
+    # COLLECT 副本移入 resources；dist 原始宿主保留给 PyInstaller 的 EXE 缓存。
+    host_src = PACKAGE_DIR / "WinBoxScriptHost.exe"
     host_dst = RESOURCES_DIR / "WinBoxScriptHost.exe"
-    moved = False
-    for host_src in host_candidates:
-        if host_src.is_file():
-            if host_dst.exists():
-                host_dst.unlink()
-            shutil.move(str(host_src), str(host_dst))
-            moved = True
-    if not moved:
+    if not host_src.is_file():
         raise BuildError("缺少 WinBoxScriptHost.exe，无法执行 Python 用户脚本。")
+    host_src.replace(host_dst)
 
 
 def make_package_paths_portable() -> None:
@@ -320,6 +299,8 @@ def clean_package_runtime_state() -> None:
             openwrt["remember_password"] = False
             openwrt["trusted_host_fingerprints"] = {}
             openwrt["verified_bssids"] = []
+            for key in ("password", "private_key", "passphrase"):
+                openwrt.pop(key, None)
         # 独立状态缺失时会回退到旧字段，因此两处破解目标都必须清空。
         crack = capture_settings.get("crack")
         if isinstance(crack, dict):
@@ -327,8 +308,21 @@ def clean_package_runtime_state() -> None:
             crack.pop("groups", None)
             crack.pop("root_order", None)
             crack.pop("grouping_version", None)
-            crack["dictionaries"] = []
-            crack["dictionary_presets"] = [{"id": "default", "name": "默认", "dictionaries": []}]
+            presets = crack.get("dictionary_presets")
+            default = next((item for item in presets if isinstance(item, dict) and item.get("id") == "default"), {}) if isinstance(presets, list) and presets else {}
+            dictionaries = default.get("dictionaries", []) if presets else crack.get("dictionaries", [])
+            dictionaries = dictionaries if isinstance(dictionaries, list) else []
+            crack["dictionaries"] = dictionaries
+            # 最近选择目录属于本机状态；固定默认值避免坏令牌反复进入发布包。
+            crack["dictionary_dir"] = ""
+            crack["import_dir"] = ""
+            crack["import_folder_dir"] = ""
+            for section in ("handshake_conversion", "wordlist_tools"):
+                if isinstance(crack.get(section), dict):
+                    crack[section]["inputs"] = []
+                    if section == "wordlist_tools":
+                        crack[section]["target"] = ""
+            crack["dictionary_presets"] = [{"id": "default", "name": default.get("name", "默认"), "dictionaries": dictionaries}]
             crack["selected_dictionary_presets"] = ["default"]
             crack["editing_dictionary_preset"] = "default"
             crack["compute_mode"] = "gpu"
@@ -606,7 +600,7 @@ def verify_openwrt_package_repository() -> None:
             raise BuildError(f"OpenWrt 离线套装依赖闭包不完整：{manifest_path}")
 
 
-def verify_gui_smoke_test() -> None:
+def verify_gui_smoke_test(full=False) -> None:
     """验证最终 WinBox.exe 能加载 Qt 平台插件并构建主窗口。
 
     返回值无。副作用：短暂启动发布包的 --smoke-test 入口，不显示窗口、不启动
@@ -626,8 +620,7 @@ def verify_gui_smoke_test() -> None:
         [
             str(PACKAGE_DIR / "WinBox.exe"),
             "--smoke-test",
-            "--smoke-test-settings",
-            "--smoke-test-capture",
+            *(["--smoke-test-settings", "--smoke-test-capture"] if full else []),
         ],
         cwd=str(PACKAGE_DIR),
         capture_output=True,
@@ -642,20 +635,26 @@ def verify_gui_smoke_test() -> None:
         raise BuildError(f"发布包 GUI 冒烟测试失败（退出码：{result.returncode}）：\n{detail}")
 
 
-def verify_packaged_hashcat() -> None:
+def verify_packaged_hashcat(strict=False) -> None:
     """核验随包 hashcat 资源完整性和版本；只读文件，不执行 GPU 计算。"""
 
     source = ROOT_DIR / "bin" / "hashcat"
     packaged = PACKAGE_DIR / "bin" / "hashcat"
     verify_no_hashcat_cache(path.relative_to(PACKAGE_DIR) for path in PACKAGE_DIR.rglob("*"))
     checked = 0
+    expected = set()
     for path in source.rglob("*"):
         if not path.is_file() or is_hashcat_runtime_cache(path.relative_to(ROOT_DIR)):
             continue
         target = packaged / path.relative_to(source)
-        if not target.is_file() or hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(target.read_bytes()).digest():
+        expected.add(path.relative_to(source))
+        if not target.is_file() or path.stat().st_size != target.stat().st_size:
+            raise BuildError(f"Hashcat package resource missing or changed: {target}")
+        if strict and hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(target.read_bytes()).digest():
             raise BuildError(f"Hashcat package resource missing or changed: {target}")
         checked += 1
+    if expected != {path.relative_to(packaged) for path in packaged.rglob("*") if path.is_file()}:
+        raise BuildError("Hashcat package inventory differs from source.")
     for root in (source, packaged):
         try:
             result = subprocess.run(
@@ -671,7 +670,7 @@ def verify_packaged_hashcat() -> None:
             version = result.stdout.strip()
         elif result.stdout.strip() != version:
             raise BuildError("Packaged hashcat version differs from source.")
-    log(f"hashcat {version}: {checked} resource files verified (SHA256)")
+    log(f"hashcat {version}: {checked} resource files verified ({'SHA256' if strict else 'inventory/size'})")
 
 
 def verify_no_hashcat_cache(paths) -> None:
@@ -927,6 +926,9 @@ def verify_script_host_imports(host: Path) -> None:
 
     modules = _collect_script_imports()
     source = "\n".join(f"import {module}" for module in modules)
+    source += "\nfrom pathlib import Path\n"
+    source += f"for script in Path({str(PACKAGE_DIR / 'user_scripts')!r}).rglob('*.py'):\n"
+    source += "    compile(script.read_bytes(), str(script), 'exec')\n"
     source += "\nprint('{\\\"success\\\": true, \\\"self_test\\\": true}')\n"
     with tempfile.TemporaryDirectory(prefix="winbox-host-import-") as temp_dir:
         script = Path(temp_dir) / "verify_imports.py"
@@ -944,10 +946,13 @@ def verify_script_host_imports(host: Path) -> None:
     if result.returncode:
         output = (result.stderr or result.stdout or "").strip()
         raise BuildError(f"WinBoxScriptHost 缺少内置脚本依赖：\n{output}")
+    data = parse_json_object(result.stdout)
+    if data != {"success": True, "self_test": True}:
+        raise BuildError("Script host returned invalid self-test JSON.")
     log(f"script host imports ok: {len(modules)} modules")
 
 
-def verify_script_host() -> None:
+def verify_script_host(full=False) -> None:
     """验证隐藏脚本宿主可以执行内置 Python 检测脚本。
 
     返回值：无。
@@ -957,22 +962,8 @@ def verify_script_host() -> None:
     log("verify Python script host")
     host = RESOURCES_DIR / "WinBoxScriptHost.exe"
     verify_script_host_imports(host)
-    compile_failures = []
-    for script in (PACKAGE_DIR / "user_scripts").rglob("*.py"):
-        result = subprocess.run(
-            [str(host), "--winbox-compile-python-script", str(script)],
-            cwd=script.parent,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-        )
-        if result.returncode:
-            compile_failures.append(f"{script}\n{result.stderr or result.stdout}")
-    if compile_failures:
-        raise BuildError("以下 Python 用户脚本无法由 WinBoxScriptHost 编译：\n" + "\n".join(compile_failures))
+    if not full:
+        return
 
     for script in SCRIPT_CHECKS:
         if not script.is_file():
@@ -1048,11 +1039,11 @@ def package_size_mb() -> float:
     return total / 1024 / 1024
 
 
-def make_zip() -> Path:
+def make_zip(compresslevel=3) -> Path:
     """把 dist/WinBox 完整发布目录压缩为 ZIP。
 
     文件名沿用历史约定 ``WinBox_YYYYMMDD_HHmm.zip``（精确到分钟），例如
-    WinBox_20260910_1735.zip；同分钟重复构建会覆盖同名压缩包。
+    WinBox_20260910_1735.zip；同分钟重名时拒绝覆盖已有交付。
 
     返回值：生成的 ZIP 文件路径。
     副作用：在 dist/ 生成 WinBox_<时间戳>.zip。
@@ -1063,7 +1054,7 @@ def make_zip() -> Path:
     log(f"create delivery zip: {zip_path.name}")
     archive_root = APP_NAME
     count = 0
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(zip_path, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=compresslevel) as archive:
         for path in sorted(PACKAGE_DIR.rglob("*")):
             if not path.is_file():
                 continue
@@ -1090,14 +1081,20 @@ def verify_zip(zip_path: Path) -> None:
                 raise BuildError(f"交付 ZIP 校验失败：{bad}")
             names = archive.namelist()
             verify_no_hashcat_cache(names)
+            files = {f"{APP_NAME}/{p.relative_to(PACKAGE_DIR).as_posix()}": p.stat().st_size
+                     for p in PACKAGE_DIR.rglob("*") if p.is_file()}
+            entries = {info.filename: info.file_size for info in archive.infolist()}
+            if len(entries) != len(names) or entries != files:
+                raise BuildError("ZIP inventory or file sizes differ from release directory.")
             missing = []
-            for required in (PACKAGE_DIR / "WinBox.exe", PACKAGE_DIR / "config" / "capture_settings.json"):
-                if f"{APP_NAME}/{required.relative_to(PACKAGE_DIR).as_posix()}" not in names:
+            for required in REQUIRED_PATHS:
+                name = f"{APP_NAME}/{required.relative_to(PACKAGE_DIR).as_posix()}"
+                if name not in entries and not any(item.startswith(name + "/") for item in entries):
                     missing.append(required.name)
             if missing:
                 raise BuildError(f"交付 ZIP 缺少关键文件：{', '.join(sorted(set(missing)))}")
             verify_capture_history(zipfile.Path(archive, f"{APP_NAME}/config/"))
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
         raise BuildError(f"交付 ZIP 无法读取：{zip_path}\n{exc}") from exc
     log(f"zip ok: {zip_path.name}")
 
@@ -1109,33 +1106,11 @@ def main() -> int:
     副作用：生成 dist/WinBox 发布包和 dist/WinBox_<时间戳>.zip。
     """
 
-    try:
-        clean_old_outputs()
-        run_pyinstaller()
-        postprocess_package()
-        remove_packaged_hashcat_cache()
-        make_package_paths_portable()
-        clean_package_runtime_state()
-        remove_unused_qt_dlls()
-        verify_required_paths()
-        verify_packaged_hashcat()
-        verify_gui_smoke_test()
-        verify_packaged_ssh_dependencies()
-        verify_local_gpo_hidden_entry()
-        verify_config_script_references()
-        verify_config_resource_references()
-        verify_network_bat_curl_usage()
-        verify_script_host()
-        remove_path(ROOT_DIR / "build")
-        log(f"done: {PACKAGE_DIR}")
-        log(f"size: {package_size_mb():.1f} MB")
-        zip_path = make_zip()
-        verify_zip(zip_path)
-        log(f"delivery: {zip_path} ({zip_path.stat().st_size / 1024 / 1024:.1f} MB)")
-        return 0
-    except BuildError as exc:
-        print(f"[build:error] {exc}", file=sys.stderr)
-        return 1
+    if __package__:
+        from .release_pipeline import run
+    else:
+        from release_pipeline import run
+    return run(sys.modules[__name__])
 
 
 if __name__ == "__main__":

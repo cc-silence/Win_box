@@ -2,8 +2,8 @@
 # 亮色主题下将白色图标转为深灰色，暗色主题保持原样。
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QImage, QIcon, QPixmap, QPainter, QColor, QBrush
+from PySide6.QtCore import Qt, QSize, QPointF
+from PySide6.QtGui import QImage, QIcon, QPixmap, QPainter, QColor, QBrush, QPainterPath, QPen
 
 # 缓存：{"light": {resource_path: QIcon}, "dark": {resource_path: QIcon}}
 _icon_cache: dict[str, dict[str, QIcon]] = {}
@@ -105,6 +105,34 @@ def invert_icon_file(file_path: str) -> QIcon:
         return QIcon(file_path)
     img.invertPixels()
     return QIcon(QPixmap.fromImage(img))
+
+
+def get_visibility_icon(hidden: bool, color: QColor) -> QIcon:
+    """返回共用屏幕/斜线屏幕图标；多尺寸缓存适配表头与高 DPI 按钮。"""
+    key = f"visibility:{color.name(QColor.HexArgb)}"
+    icons = _icon_cache.setdefault(key, {})
+    state = str(bool(hidden))
+    if state not in icons:
+        icon = QIcon()
+        for size in (16, 18, 24, 32, 48, 64):
+            pixmap = QPixmap(size, size)
+            pixmap.fill(Qt.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.scale(size / 24, size / 24)
+            painter.setPen(QPen(color, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.setBrush(Qt.NoBrush)
+            outline = QPainterPath()
+            outline.addRoundedRect(2, 4, 20, 13, 1, 1)
+            painter.drawPath(outline)
+            painter.drawLine(QPointF(12, 17), QPointF(12, 21))
+            painter.drawLine(QPointF(8, 21), QPointF(16, 21))
+            if hidden:
+                painter.drawLine(QPointF(3, 3), QPointF(21, 21))
+            painter.end()
+            icon.addPixmap(pixmap)
+        icons[state] = icon
+    return icons[state]
 
 
 def clear_icon_cache():

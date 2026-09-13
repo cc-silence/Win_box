@@ -6,8 +6,8 @@
 主要作用：消除下载页和更新页之间信息面板的重复布局和样式代码。
 """
 
-from PySide6.QtCore import Qt, QSize, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QTextCharFormat, QTextCursor
+from PySide6.QtCore import Qt, QSize, QTimer, QSignalBlocker
+from PySide6.QtGui import QAction, QColor, QFont, QTextCharFormat, QTextCursor, QPalette
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from modules.dialog_theme import create_themed_menu
-from modules.icon_utils import get_theme_icon
+from modules.icon_utils import get_theme_icon, get_visibility_icon
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 
 
@@ -49,6 +49,7 @@ class InfoPanel(QFrame):
         self._info_font_delta = initial_font_delta
         self._floating_zoom_controls = bool(floating_zoom_controls)
         self._color_success_messages = bool(color_success_messages)
+        self._content_hidden = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -59,6 +60,7 @@ class InfoPanel(QFrame):
         self.info_box.setObjectName("downloadInfoBox")
         self.info_box.setAttribute(Qt.WA_StyledBackground, True)
         self.info_box.setReadOnly(True)
+        self._info_interaction_flags = self.info_box.textInteractionFlags()
         self.info_box.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self.info_box))
         # 抓包信息按窗口宽度自动换行，横向滚动条没有实际用途，因此不创建也不预留槽位。
         # 下载和更新页继续使用原有横向自动隐藏滚动条，避免改变既有日志布局。
@@ -86,6 +88,7 @@ class InfoPanel(QFrame):
             zoom_parent, ":/icons/images/icons/cil-zoom-in.png", zoom_in_tooltip,
             self._light_theme,
         )
+        self.visibility_btn = None
 
         if self._floating_zoom_controls:
             self.zoom_overlay = QFrame(self.info_box)
@@ -104,6 +107,15 @@ class InfoPanel(QFrame):
             self.zoom_in_btn.setIconSize(QSize(15, 15))
             zoom_row.addWidget(self.zoom_out_btn)
             zoom_row.addWidget(self.zoom_in_btn)
+            self.visibility_btn = QToolButton(self.zoom_overlay)
+            self.visibility_btn.setObjectName("downloadInfoZoomButton")
+            self.visibility_btn.setFixedSize(26, 26)
+            self.visibility_btn.setIconSize(QSize(18, 18))
+            self.visibility_btn.setCursor(Qt.PointingHandCursor)
+            self.visibility_btn.setCheckable(True)
+            self.visibility_btn.toggled.connect(self.set_content_hidden)
+            zoom_row.addWidget(self.visibility_btn)
+            self._refresh_visibility_icon()
             self.zoom_overlay.adjustSize()
             self.zoom_overlay.raise_()
             QTimer.singleShot(0, self._position_zoom_overlay)
@@ -128,7 +140,8 @@ class InfoPanel(QFrame):
 
     def _show_context_menu(self, pos):
         """信息框右键菜单：保留系统复制/全选，只追加清空信息窗口。"""
-
+        if self._content_hidden:
+            return
         standard = self.info_box.createStandardContextMenu()
         menu = create_themed_menu(self.info_box, self._light_theme)
         menu.addActions(standard.actions())
@@ -178,6 +191,30 @@ class InfoPanel(QFrame):
         """清空信息框内容。"""
         self.info_box.clear()
 
+    def set_content_hidden(self, hidden):
+        """仅遮住正文视口；文档继续接收消息，按钮与面板尺寸保持可用。"""
+        self._content_hidden = bool(hidden)
+        self.info_box.viewport().setVisible(not self._content_hidden)
+        self.info_box.setTextInteractionFlags(Qt.NoTextInteraction if self._content_hidden else self._info_interaction_flags)
+        if self._content_hidden:
+            cursor = self.info_box.textCursor()
+            cursor.clearSelection()
+            self.info_box.setTextCursor(cursor)
+            self.info_box.clearFocus()
+        if self.visibility_btn is not None:
+            with QSignalBlocker(self.visibility_btn):
+                self.visibility_btn.setChecked(self._content_hidden)
+        self._refresh_visibility_icon()
+
+    def _refresh_visibility_icon(self):
+        """主题及隐藏状态变化时同步图标、悬停提示与可访问名称。"""
+        if self.visibility_btn is None:
+            return
+        self.visibility_btn.setIcon(get_visibility_icon(self._content_hidden, self.info_box.palette().color(QPalette.Text)))
+        action = "显示信息窗口正文" if self._content_hidden else "临时隐藏信息窗口正文（继续记录）"
+        self.visibility_btn.setToolTip(action)
+        self.visibility_btn.setAccessibleName(action)
+
     def _change_font_size(self, delta):
         """内部处理文字缩放，由缩放按钮触发。"""
         self._info_font_delta = max(-3, min(8, self._info_font_delta + delta))
@@ -208,6 +245,7 @@ class InfoPanel(QFrame):
             icon_path = btn.property("iconPath")
             if icon_path:
                 btn.setIcon(get_theme_icon(icon_path, self._light_theme))
+        self._refresh_visibility_icon()
 
     def _position_zoom_overlay(self):
         """将缩放小面板悬浮在信息框右下角，不占用文本布局高度。"""

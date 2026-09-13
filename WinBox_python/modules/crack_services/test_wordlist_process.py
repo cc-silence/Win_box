@@ -20,6 +20,13 @@ def _unresponsive_child(request, cancel, pipe):
     threading.Event().wait(30)
 
 
+def _interrupted_probe(request, cancel, progress):
+    """模拟来源预检使用标准 InterruptedError 响应停止。"""
+    if not cancel.wait(2):
+        raise TimeoutError("Test cancellation not delivered")
+    raise InterruptedError("Probe cancelled")
+
+
 def _orphan_coordinator(request, ready):
     """把自有 worker PID 交给测试后等待，模拟应用突然退出。"""
     def progress(_):
@@ -65,6 +72,11 @@ class WordlistProcessTests(unittest.TestCase):
             run_isolated(self.request(), self.cancel, progress)
         self.assertLess(time.monotonic() - started, 8)
         self.assertFalse(list((self.root / "out").glob(".wordlist-*")))
+
+    def test_cancelled_preflight_is_not_reported_as_worker_failure(self):
+        with self.assertRaises(WordlistCancelled):
+            run_isolated(self.request(), self.cancel, lambda _: self.cancel.set(), _interrupted_probe)
+        self.assertFalse((self.root / "out").exists())
 
     def test_timeout_error_and_callback_failure_reap_child(self):
         with self.assertRaises((TimeoutError, RuntimeError)):

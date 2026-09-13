@@ -23,7 +23,7 @@ class CrackPage(QWidget):
     navigationChanged = Signal(str)
     deleteTargets = Signal(object)
     retryTargets = Signal(object)
-    clearFinished = Signal()
+    clearFinished = Signal(str)
     exportTargets = Signal(object)
 
     def __init__(self, service, settings, info_panel=None, parent=None,
@@ -37,6 +37,9 @@ class CrackPage(QWidget):
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("crackCaptureTabs")
         self.work_page = CrackWorkPage(service, info_panel, self.tabs)
+        self.work_page.targets._preset_names = {p["id"]: p["name"] for p in settings.get("dictionary_presets", ()) or ()}
+        self.work_page._rendered_targets = None
+        self.work_page.apply_snapshot(service.snapshot)
         self.work_page.tools.load_settings(settings)
         self.work_page.restore_splitter_sizes(settings.get("info_splitter_sizes"))
         self.work_page.targets.set_masked(
@@ -46,7 +49,12 @@ class CrackPage(QWidget):
         self.settings_page = CrackSettingsPage(service, settings, settings_info_panel, self.tabs)
         self.work_page.targets.filesDropped.connect(self._import_dropped_files)
         self.work_page.targets.groupAction.connect(self._group_action)
+        self.work_page.targets.selectionGroupRequested.connect(
+            lambda identities: self._group_action("from_selection", "", identities))
+        self.work_page.targets.groupDeleteRequested.connect(self._delete_groups)
+        self.work_page.targets.clearHistoryRequested.connect(self._clear_history)
         service.importPrepared.connect(self._import_prepared)
+        service.importDirectoriesChanged.connect(self._import_directories)
         self.tabs.addTab(self.work_page, "跑包")
         self.tabs.addTab(self.settings_page, "设置")
         self.dictionary_page = DictionarySettingsPage(service, settings, self.tabs)
@@ -80,38 +88,89 @@ class CrackPage(QWidget):
         """所有导入入口共用后台识别结果，主线程只确认缺失名称。"""
         from modules.crack_services.hash_import import is_capture_file
         from .ssid_dialog import SsidConfirmDialog
+        from modules.common_widgets.common_dialogs import ConfirmDialog, MessageDialog
+        from modules.crack_services.capture_import_warning import CaptureImportWarning
         entries, _groups, suggestions, _notes, diagnostics, _settings = prepared
+        uncertain = [path for path, _group in entries if isinstance(diagnostics.get(path), CaptureImportWarning)]
+        approved = ()
+        if uncertain:
+            message = "以下文件有握手数据，但未找到通过严格校验的组合，可能跑不出有效密码。\n\n"
+            message += "\n\n".join(f"{path}\n{diagnostics[path]}" for path in uncertain)
+            dialog = ConfirmDialog("是否仍要导入", message, self, yes_text="仍要导入", no_text="跳过这些文件")
+            if dialog.exec() == dialog.Accepted:
+                approved = tuple(uncertain)
+        rejected = [path for path, _group in entries if is_capture_file(path) and suggestions.get(path) is None]
+        if rejected:
+            MessageDialog("部分文件无法导入", "以下文件未能生成有效输入；缺少必要数据或无法解析时，强制导入也不能运行。\n\n"
+                          + "\n\n".join(f"{path}\n{diagnostics.get(path, '无法解析。')}" for path in rejected), self).exec()
         missing = [path for path, _group in entries
-                   if is_capture_file(path) and suggestions.get(path) == ""]
+                   if is_capture_file(path) and suggestions.get(path) == ""
+                   and (path not in uncertain or path in approved)]
         values, accepted = {}, True
         if missing:
-            dialog = SsidConfirmDialog(missing, self, diagnostics=diagnostics)
+            dialog = SsidConfirmDialog(missing, self, diagnostics={p: str(reason) for p, reason in diagnostics.items()})
             accepted = dialog.exec() == dialog.Accepted
             if accepted:
                 values = dialog.ssid_map()
-        self.service.finish_import_preparation(prepared, values, accepted)
+        self.service.finish_import_preparation(prepared, values, accepted, unverified_paths=approved)
 
-    def _group_action(self, action, group_id):
+    def _import_directories(self, directories):
+        """成功提交后保存文件和文件夹各自的位置；取消不触发。"""
+        self.settings.update(directories)
+        self.settingsChanged.emit()
+
+    def _group_action(self, action, group_id, target_ids=()):
         """分组菜单使用统一主题弹窗；删除仅移除名单引用。"""
         from modules.common_widgets.common_dialogs import ConfirmDialog
         from .group_dialog import GroupNameDialog
         group = next((g for g in self.service.snapshot.groups if g.group_id == group_id), None)
+        if action == "delete":
+            self._delete_groups((group_id,), ())
+            return
         if self.service.is_busy:
             return
         if action == "start":
             self.service.start_group_async(group_id, self.collect_settings())
-        elif action == "delete" and group:
-            count = sum(t.group_id == group_id for t in self.service.snapshot.targets)
-            if ConfirmDialog("删除分组", f"删除 {group.name} 及其 {count} 个目标？\n原始包、结果及检查点文件均保留。",
-                             self).exec() == ConfirmDialog.Accepted:
-                self.service.delete_group(group_id)
-        elif action in {"add", "rename"}:
+        elif action in {"add", "rename", "from_selection"}:
+            target_ids = tuple(dict.fromkeys(target_ids))
+            if action == "from_selection" and not target_ids:
+                return
             dialog = GroupNameDialog(group.name if action == "rename" and group else "新建分组", self)
-            if dialog.exec() == dialog.Accepted:
+            if dialog.exec() == dialog.Accepted and dialog.edit.text().strip():
                 if action == "add":
                     self.service.add_group(dialog.edit.text())
+                elif action == "from_selection":
+                    self.service.create_group_from_selection(target_ids, dialog.edit.text())
                 elif group:
                     self.service.rename_group(group_id, dialog.edit.text())
+
+    def _delete_groups(self, group_ids, target_ids=()):
+        """一次确认并删除冻结的分组与信号范围，后台清理不阻塞下一次删除。"""
+        from modules.common_widgets.common_dialogs import ConfirmDialog
+        if self.service.is_busy and not self.service.target_cleanup_only:
+            self.service.messageGenerated.emit("当前任务尚未结束，请停止后再删除分组。", "warning")
+            return
+        groups = tuple(g.group_id for g in self.service.snapshot.groups if g.group_id in group_ids)
+        wanted = tuple(t.target_id for t in self.service.snapshot.targets
+                       if t.group_id in groups or t.target_id in target_ids)
+        if not groups and not wanted:
+            return
+        dialog = ConfirmDialog("删除分组", f"删除 {len(groups)} 个分组及 {len(wanted)} 个信号？\n"
+            "原始包和结果文件保留；独占工作副本及检查点会在后台清理。", self)
+        if dialog.exec() == dialog.Accepted:
+            if not self.service.delete_groups(groups, wanted):
+                self.service.messageGenerated.emit("分组删除未执行：任务状态已变化，请等当前导入或运行结束后再删除。", "warning")
+
+    def _clear_history(self, identities):
+        """确认冻结的目标范围后清除完成历史，不删除密码或来源文件。"""
+        from modules.common_widgets.common_dialogs import ConfirmDialog
+        if self.service.is_busy:
+            return
+        wanted = tuple(t.target_id for t in self.service.snapshot.targets if t.target_id in identities)
+        if wanted and ConfirmDialog("清除已跑预设记录",
+                f"清除选中 {len(wanted)} 个信号的预设与字典完成记录？\n下次运行将重新计算，密码和文件保留。",
+                self).exec() == ConfirmDialog.Accepted:
+            self.service.clear_preset_history(wanted)
 
     def _tab_changed(self, index):
         """保存内部标签的最后位置，不触发后台动作。"""
@@ -126,6 +185,15 @@ class CrackPage(QWidget):
         data.update(self.settings_page.collect_settings())
         data.update(self.dictionary_page.collect_settings())
         self.work_page.tools.sync_presets(data["dictionary_presets"])
+        self.work_page.targets._preset_names = {p["id"]: p["name"] for p in data["dictionary_presets"]}
+        from PySide6.QtCore import QSignalBlocker
+        with QSignalBlocker(self.work_page.targets):
+            for target in self.work_page.targets._targets:
+                text = "、".join(self.work_page.targets._preset_names.get(identity, identity)
+                                for identity in target.completed_preset_ids) or "—"
+                item = self.work_page.targets._items[target.target_id]
+                item.setText(6, text)
+                item.setToolTip(6, text)
         data.update(self.work_page.tools.collect_settings())
         data.update(self.work_page.targets.mask_state())
         data["targets"] = self.service.saved_targets_snapshot()
@@ -143,6 +211,7 @@ class CrackPage(QWidget):
         self.conversion_page.dispose()
         for signal, slot in ((self.service.snapshotChanged, self.work_page.apply_snapshot),
                              (self.service.importPrepared, self._import_prepared),
+                             (self.service.importDirectoriesChanged, self._import_directories),
                              (self.service.devicesChanged, self.settings_page._apply_devices),
                              (self.service.snapshotChanged, self.settings_page._apply_busy_state)):
             try:

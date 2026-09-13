@@ -106,6 +106,25 @@ class WordlistToolsUiTests(unittest.TestCase):
             tools.open_button.click()
             self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), Path(directories[-1]))
 
+    def test_duplicate_file_summary_and_empty_output_replay(self):
+        self.b.write_bytes(self.a.read_bytes())
+        self.service.set_preferences(dict(inputs=[str(self.a), str(self.b)], operation="auto",
+                                          output_dir=str(self.root / "out")))
+        page = self.page()
+        page.tools_page.start_button.click()
+        self.wait_for(lambda: not self.owner.has_activity)
+        snapshot = self.service.snapshot
+        self.assertEqual(snapshot["state"], "completed", snapshot)
+        result = snapshot["result"]
+        self.assertEqual(result["duplicate_files"], 1)
+        self.assertEqual(result["input_lines"], 8)
+        self.assertEqual(Path(result["files"][1]).read_bytes(), b"")
+        rebuilt = self.page().tools_page
+        text = rebuilt.info_panel.info_box.toPlainText()
+        self.assertIn("跳过1个完全相同文件", text)
+        self.assertIn("输入行数包含被跳过来源", text)
+        self.assertIn("保留空输出", text)
+
     def test_compare_single_target_selection_config_and_real_execution(self):
         page = self.page()
         tools = page.tools_page
@@ -121,7 +140,8 @@ class WordlistToolsUiTests(unittest.TestCase):
         self.assertEqual(self.manager.load()["crack"]["wordlist_tools"], saved)
         self.assertFalse(tools.target_card.isHidden())
         self.app.processEvents()
-        self.assertLess(tools.input_card.geometry().bottom(), tools.target_card.y())
+        self.assertIs(tools.target_card.parentWidget(), tools.options_card.parentWidget())
+        self.assertLess(tools.target_card.geometry().bottom(), tools.options_card.y())
         self.assertFalse(tools.output_dir.isHidden())
         chosen = self.root / "selected-output"
         chosen.mkdir()
@@ -260,6 +280,9 @@ class WordlistToolsUiTests(unittest.TestCase):
     def test_real_process_keeps_qt_event_loop_responsive(self):
         self.page()
         self.a.write_bytes(b"".join(f"row-{index:08d}\n".encode() for index in range(200000)))
+        self.b.write_bytes(self.a.read_bytes())
+        self.service.set_preferences(dict(inputs=[str(self.a), str(self.b)], operation="auto",
+                                          output_dir=str(self.root / "out")))
         loop, heartbeat, watchdog = QEventLoop(), QTimer(), QTimer()
         stamps = []
         heartbeat.setInterval(10)
@@ -281,13 +304,14 @@ class WordlistToolsUiTests(unittest.TestCase):
             self.service.activityChanged.disconnect(activity)
         self.assertFalse(self.service.is_busy)
         self.assertEqual(self.service.snapshot["state"], "completed", self.service.snapshot)
+        self.assertEqual(self.service.snapshot["result"]["duplicate_files"], 1)
         self.assertGreater(len(stamps), 10)
         maximum = max(b - a for a, b in zip(stamps, stamps[1:]))
         print(f"Qt heartbeat: {len(stamps)} events, max gap {maximum:.3f}s")
         self.assertLess(maximum, 0.5)
 
     def test_wordlist_panels_side_by_side_theme_width_and_modes(self):
-        """两主题窄宽窗口中双卡顶齐，表单不重叠且底部动作不随滚动。"""
+        """两主题窄宽窗口中两列上下齐，表单不重叠且底部动作不随滚动。"""
         page = self.page()
         tools = page.tools_page
         styles = CapturePageStyleManager(SimpleNamespace(scale_manager=None))
@@ -305,13 +329,19 @@ class WordlistToolsUiTests(unittest.TestCase):
                             self.app.processEvents()
                         origin = tools.input_card.rect().topLeft()
                         left = tools.input_card.mapTo(tools.content, origin)
-                        right = tools.options_card.mapTo(tools.content, origin)
+                        top_card = tools.target_card if mode == "compare" else tools.options_card
+                        right = top_card.mapTo(tools.content, origin)
                         self.assertEqual(left.y(), right.y())
+                        self.assertEqual(tools.input_card.mapTo(tools.content, tools.input_card.rect().bottomRight()).y(),
+                                         tools.options_card.mapTo(tools.content, tools.options_card.rect().bottomRight()).y())
                         self.assertLess(left.x() + tools.input_card.width(), right.x())
+                        if width == 1100:
+                            self.assertLessEqual(abs(tools.input_card.width() - tools.options_card.parentWidget().width()), 1)
                         self.assertEqual(tools.target_card.isVisible(), mode == "compare")
                         if mode == "compare":
-                            self.assertLess(tools.input_card.geometry().bottom(), tools.target_card.y())
-                            self.assertEqual(tools.input_card.x(), tools.target_card.x())
+                            self.assertIs(tools.target_card.parentWidget(), tools.options_card.parentWidget())
+                            self.assertLess(tools.target_card.geometry().bottom(), tools.options_card.y())
+                            self.assertEqual(tools.options_card.x(), tools.target_card.x())
                         self.assertTrue(tools.output_dir.isVisible())
                         for control in (tools.performance, tools.memory_mb, tools.split_mode,
                                         tools.split_parts, tools.split_size_mb, tools.output_dir):
@@ -345,19 +375,60 @@ class WordlistToolsUiTests(unittest.TestCase):
         self.assertTrue(tools.split_size_mb.isVisible())
         self.assertFalse(tools.split_parts.isVisible())
 
+    def test_default_cards_ten_pixels_shorter_and_expand_with_window_state(self):
+        """两卡默认各缩短十像素；最大化/全屏随布局增高且不保存临时尺寸。"""
+        page = self.page()
+        tools = page.tools_page
+        styles = CapturePageStyleManager(SimpleNamespace(scale_manager=None))
+        self.assertEqual(tools.input_panel.panel_height, 210)
+        for light in (False, True):
+            page.setStyleSheet(styles._capture_stylesheet(light))
+            page.showNormal()
+            page.resize(1400, 700)
+            tools.input_panel.set_panel_height(220)
+            for _ in range(3):
+                self.app.processEvents()
+            old = (tools.input_card.height(), tools.options_card.height())
+            tools.input_panel.set_panel_height(210)
+            for _ in range(3):
+                self.app.processEvents()
+            normal = (tools.input_card.height(), tools.options_card.height())
+            self.assertEqual(normal, tuple(height - 10 for height in old))
+            saved = tools.collect_preferences()
+            for expand in (page.showMaximized, page.showFullScreen):
+                expand()
+                page.resize(1600, 1000)
+                for _ in range(3):
+                    self.app.processEvents()
+                self.assertIsNone(tools.input_panel.panel_height)
+                self.assertGreater(tools.inputs.height(), 210)
+                self.assertGreater(tools.input_card.height(), normal[0])
+                self.assertGreater(tools.options_card.height(), normal[1])
+                self.assertEqual(tools.input_card.height(), tools.options_card.height())
+                tools._save_preferences()
+                self.assertEqual(tools.collect_preferences(), saved)
+                self.assertEqual(self.manager.load()["crack"]["wordlist_tools"]["input_table_height"], 210)
+                page.showNormal()
+                page.resize(1400, 700)
+                for _ in range(3):
+                    self.app.processEvents()
+                self.assertEqual(tools.input_panel.panel_height, 210)
+                self.assertEqual(tools.inputs.height(), 210)
+                self.assertEqual((tools.input_card.height(), tools.options_card.height()), normal)
+
     def test_wordlist_layout_preserves_dragged_height_on_rebuild(self):
         """真实手柄拖动保存显式高度，切换模式及重建均保留。"""
         from PySide6.QtCore import QPoint
         from PySide6.QtTest import QTest
         tools = self.page().tools_page
-        self.assertEqual(tools.input_panel.panel_height, 240)
+        self.assertEqual(tools.input_panel.panel_height, 210)
         handle = tools.input_panel.handle
         start = handle.rect().center()
         QTest.mousePress(handle, Qt.LeftButton, pos=start)
         QTest.mouseMove(handle, start + QPoint(0, 60))
         QTest.mouseRelease(handle, Qt.LeftButton, pos=start + QPoint(0, 60))
         height = tools.input_panel.panel_height
-        self.assertGreater(height, 240)
+        self.assertGreater(height, 210)
         self.assertEqual(self.service.preferences["input_table_height"], height)
         for mode in ("compare", "split", "auto"):
             tools.operation.setCurrentIndex(tools.operation.findData(mode))
@@ -368,6 +439,48 @@ class WordlistToolsUiTests(unittest.TestCase):
         rebuilt = self.page().tools_page
         self.assertEqual(rebuilt.collect_preferences(), saved)
         self.assertEqual(rebuilt.inputs.height(), height)
+
+    def test_wordlist_drag_resizes_both_columns_in_all_modes(self):
+        """真实拖动期间两列同步伸缩；隐藏页保存不采集瞬时几何。"""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        page = self.page()
+        tools = page.tools_page
+        for index in range(tools.operation.count()):
+            tools.operation.setCurrentIndex(index)
+            for _ in range(3):
+                self.app.processEvents()
+            before = tools.collect_preferences()
+            for dy in (180, -180):
+                with self.subTest(mode=tools.operation.currentData(), dy=dy):
+                    left_height = tools.input_card.height()
+                    right_height = tools.options_card.parentWidget().height()
+                    field_top = tools.performance.mapTo(tools.options_card, QPoint()).y()
+                    handle = tools.input_panel.handle
+                    start = handle.rect().center()
+                    QTest.mousePress(handle, Qt.LeftButton, pos=start)
+                    QTest.mouseMove(handle, start + QPoint(0, dy))
+                    for _ in range(3):
+                        self.app.processEvents()
+                    delta = tools.input_card.height() - left_height
+                    self.assertGreater(delta * dy, 0)
+                    self.assertEqual(tools.options_card.parentWidget().height() - right_height, delta)
+                    self.assertEqual(tools.performance.mapTo(tools.options_card, QPoint()).y(), field_top)
+                    top_card = tools.target_card if tools.operation.currentData() == "compare" else tools.options_card
+                    self.assertEqual(tools.input_card.mapTo(tools.content, QPoint()).y(),
+                                     top_card.mapTo(tools.content, QPoint()).y())
+                    self.assertEqual(tools.input_card.geometry().bottom(),
+                                     tools.options_card.mapTo(tools.content, tools.options_card.rect().bottomRight()).y())
+                    QTest.mouseRelease(handle, Qt.LeftButton, pos=handle.rect().center())
+                    self.assertEqual(self.service.preferences["input_table_height"], tools.input_panel.panel_height)
+            self.assertEqual(tools.collect_preferences(), before)
+        saved = tools.collect_preferences()
+        page.tabs.setCurrentWidget(page.work_page)
+        page.resize(1100, 760)
+        self.app.processEvents()
+        tools._save_preferences()
+        self.assertEqual(tools.collect_preferences(), saved)
+        self.assertEqual(self.manager.load()["crack"]["wordlist_tools"]["input_table_height"], saved["input_table_height"])
 
     def test_portable_lists_without_32_cap_and_rebuild(self):
         paths = [str(BASE_DIR / "bin" / f"dictionary-{index}.txt") for index in range(45)]

@@ -61,7 +61,7 @@ class CrackWorkPage(QWidget):
     actionRequested = Signal(str)
     deleteTargets = Signal(object)
     retryTargets = Signal(object)
-    clearFinished = Signal()
+    clearFinished = Signal(str)
     exportTargets = Signal(object)
     splitterChanged = Signal()
 
@@ -105,8 +105,11 @@ class CrackWorkPage(QWidget):
         self.guess_label.setObjectName("captureDescription")
         self.guess_label.setTextFormat(Qt.PlainText)
         self.guess_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.progress.setMaximumWidth(360)
-        self.status_grid.layout().addWidget(self.progress, 2, 0, 1, 6)
+        progress_row = QWidget(self.status_grid)
+        progress_layout = QHBoxLayout(progress_row)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        progress_layout.addWidget(self.progress, 1)
+        self.status_grid.layout().addWidget(progress_row, 2, 0, 1, 6)
         self.status_grid.layout().addWidget(self._field_label("正在尝试", self.status_grid), 2, 6)
         self.status_grid.layout().addWidget(self.guess_label, 2, 7)
         self.device_grid = QWidget(upper_panel)
@@ -154,6 +157,7 @@ class CrackWorkPage(QWidget):
         self.targets.clearFinishedRequested.connect(self.clearFinished)
         self.targets.exportRequested.connect(self.exportTargets)
         self.targets.checkedChanged.connect(service.set_target_selected)
+        self.targets.dropRejected.connect(lambda message: service.messageGenerated.emit(message, "warning"))
         self.targets.currentItemChanged.connect(self._select_target)
         self.targets.groupChecked.connect(service.set_group_selected)
         self.targets.passwordStatusSelected.connect(service.select_password_status)
@@ -241,6 +245,7 @@ class CrackWorkPage(QWidget):
                 for target in snapshot.targets
             }
         busy = self.service.is_busy
+        self.targets._maintenance_only = self.service.target_cleanup_only
         if (table_targets != self._rendered_targets or busy != self._rendered_busy or snapshot.groups != self._rendered_groups
                 or snapshot.root_order != self._rendered_root_order):
             self.targets.set_targets(table_targets, self._secrets, busy, snapshot.groups, snapshot.root_order)
@@ -271,6 +276,7 @@ class CrackWorkPage(QWidget):
                                   if shown.progress.total > 0 else "—")
         guess = shown.progress.guess or ""
         self.guess_label.setText(guess or "—")
+        self.guess_label.setToolTip(guess or "—")
         for key, label in self._device_values.items():
             label.ensurePolished()
             if key == "hw":

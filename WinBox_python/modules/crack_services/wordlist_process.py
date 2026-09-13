@@ -57,8 +57,11 @@ def _child(request, cancel, pipe, operation=None):
         result = (operation or run_wordlist_operation)(request, cancel, lambda value: send("progress", value))
         result.update(worker_pid=os.getpid(), priority_class=priority)
         send("result", result)
-    except WordlistCancelled:
-        send("cancelled", "字典任务已取消，协作清理完成。")
+    except InterruptedError as exc:
+        if cancel.is_set() or isinstance(exc, WordlistCancelled):
+            send("cancelled", "字典任务已取消，协作清理完成。")
+        else:
+            send("error", traceback.format_exc())
     except Exception:
         send("error", traceback.format_exc())
     finally:

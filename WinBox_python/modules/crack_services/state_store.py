@@ -129,6 +129,10 @@ class CrackStateStore:
             seen.add(target["target_id"])
             if "final_password" in target and not isinstance(target["final_password"], str):
                 raise ValueError("目标最终密码记录损坏，请恢复备份。")
+            history = target.get("completed_preset_ids", [])
+            if (not isinstance(history, list) or any(not isinstance(identity, str) or not identity for identity in history)
+                    or len(set(history)) != len(history)):
+                raise ValueError("目标预设完成记录损坏，请恢复备份。")
         if "root_order" in data:
             roots = data["root_order"]
             expected = ids | {t["target_id"] for t in targets if not t["group_id"]}

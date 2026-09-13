@@ -9,9 +9,10 @@ class ResizableListPanel(QWidget):
 
     heightChanged = Signal(int)
 
-    def __init__(self, view, parent=None, *, height=240):
+    def __init__(self, view, parent=None, *, height=240, minimum_height=240):
         super().__init__(parent)
         self.view = view
+        self.minimum_panel_height = max(1, min(2000, int(minimum_height)))
         self.setObjectName("resizableListPanel")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         layout = QVBoxLayout(self)
@@ -28,12 +29,12 @@ class ResizableListPanel(QWidget):
         return self._panel_height
 
     def set_panel_height(self, height):
-        """静默回显 240..2000；None 按布局填充且不保存瞬时几何。"""
+        """按本实例最小高度到 2000 静默回显；None 随布局填充。"""
         if height is None:
             self._panel_height = None
-            self.view.setMinimumHeight(240)
+            self.view.setMinimumHeight(self.minimum_panel_height)
             self.view.setMaximumHeight(16777215)
-            self.setMinimumHeight(240 + self.handle.height())
+            self.setMinimumHeight(self.minimum_panel_height + self.handle.height())
             self.setMaximumHeight(16777215)
             self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
             return
@@ -41,7 +42,7 @@ class ResizableListPanel(QWidget):
             height = int(height)
         except (TypeError, ValueError, OverflowError):
             height = 240
-        self._panel_height = max(240, min(2000, height))
+        self._panel_height = max(self.minimum_panel_height, min(2000, height))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.view.setFixedHeight(self._panel_height)
         self.setFixedHeight(self._panel_height + self.handle.height())

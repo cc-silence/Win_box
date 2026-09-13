@@ -1,6 +1,7 @@
 """字典后端定向测试：合成字节、强制分区、资源边界与失败清理。"""
 
 from dataclasses import fields, replace
+from contextlib import contextmanager
 import errno
 import os
 from pathlib import Path
@@ -64,7 +65,9 @@ class WordlistOperationsTests(unittest.TestCase):
         request = self.request()
         first, second = self.run_request(request), self.run_request(request)
         self.assertEqual(set(first), {"output_dir", "files", "input_lines", "output_lines",
-                                     "removed_lines", "elapsed_seconds", "input_bytes"})
+                                     "removed_lines", "elapsed_seconds", "input_bytes",
+                                     "duplicate_files", "skipped_input_bytes", "hashed_input_bytes",
+                                     "verified_input_bytes"})
         self.assertNotEqual(first["output_dir"], second["output_dir"])
         self.assertEqual((first["input_lines"], first["output_lines"], first["removed_lines"]), (3, 2, 1))
         self.assertEqual(first["input_bytes"], 12)
@@ -153,6 +156,178 @@ class WordlistOperationsTests(unittest.TestCase):
         with patch.object(engine, "_bucket", return_value=0):
             result = self.run_request(self.request(inputs=(source,)))
         self.assertEqual(set(self.records(result)), {b"a", b"b", b"c"})
+
+    def test_file_duplicates_skip_parsing_and_keep_auto_priority_and_statistics(self):
+        paths = tuple(self.source(str(i), raw) for i, raw in enumerate(
+            (b"x\nx\n", b"x\ny\nx\n", b"x\nx\n", b"x\ny\nx\n")))
+        original = engine._records
+        for mode in ("merge", "auto"):
+            with patch.object(engine, "_records", wraps=original) as parser:
+                result = self.run_request(self.request(mode, paths))
+            self.assertEqual(parser.call_count, 2)
+            self.assertEqual({str(call.args[0][0]) for call in parser.call_args_list}, set(paths[:2]))
+            self.assertEqual((result["input_lines"], result["input_bytes"], result["removed_lines"]), (10, 20, 8))
+            self.assertEqual((result["duplicate_files"], result["skipped_input_bytes"],
+                              result["hashed_input_bytes"], result["verified_input_bytes"]), (2, 10, 20, 20))
+            if mode == "auto":
+                self.assertEqual([set(self.records({"files": [p]})) for p in result["files"]],
+                                 [set(), {b"x", b"y"}, set(), set()])
+                self.assertTrue(all(Path(p).name.startswith(f"{i:04d}-")
+                                    for i, p in enumerate(result["files"], 1)))
+
+    def test_file_hash_candidates_and_collision_buckets(self):
+        from . import wordlist_sources
+        paths = tuple(self.source(str(i), raw) for i, raw in enumerate(
+            (b"a\n", b"b\n", b"b\n", b"a\n", b"unique-size\n")))
+        fake = SimpleNamespace(update=lambda block: None, digest=lambda: b"collision")
+        with patch.object(wordlist_sources.hashlib, "sha256", return_value=fake) as digest:
+            result = self.run_request(self.request("auto", paths))
+        self.assertEqual(digest.call_count, 4)
+        self.assertEqual(result["duplicate_files"], 2)
+        self.assertEqual([set(self.records({"files": [p]})) for p in result["files"]],
+                         [{b"a"}, {b"b"}, set(), set(), {b"unique-size"}])
+        with patch.object(wordlist_sources.hashlib, "sha256", wraps=wordlist_sources.hashlib.sha256) as digest:
+            result = self.run_request(self.request(inputs=paths[:2]))
+        self.assertEqual(digest.call_count, 2)
+        self.assertEqual(result["duplicate_files"], 0)
+        self.assertEqual(result["verified_input_bytes"], 0)
+        with patch.object(wordlist_sources.hashlib, "sha256", side_effect=AssertionError("singleton hashed")):
+            self.run_request(self.request(inputs=(paths[0], paths[-1])))
+
+    def test_file_duplicates_unicode_binary_empty_and_invalid_encoding(self):
+        import codecs
+        cases = [b"", b"\n\n", b"\x00\xff\nlast\r", codecs.BOM_UTF8,
+                 codecs.BOM_UTF8 + "\u4e2d\r\n\nlast\r".encode()]
+        for bom, encoding in ((codecs.BOM_UTF16_LE, "utf-16-le"),
+                              (codecs.BOM_UTF16_BE, "utf-16-be"),
+                              (codecs.BOM_UTF32_LE, "utf-32-le"),
+                              (codecs.BOM_UTF32_BE, "utf-32-be")):
+            cases.append(bom + "\u4e2d\r\n\nlast\r".encode(encoding))
+        for raw in cases:
+            paths = tuple(self.source(str(i), raw) for i in range(3))
+            baseline = self.run_request(self.request(inputs=paths[:1]))
+            for mode in ("merge", "auto"):
+                result = self.run_request(self.request(mode, paths))
+                self.assertEqual(result["input_lines"], baseline["input_lines"] * 3)
+                self.assertEqual(result["input_bytes"], len(raw) * 3)
+                self.assertEqual(result["duplicate_files"], 2)
+                self.assertEqual(set(self.records(result)), set(self.records(baseline)))
+                if mode == "auto":
+                    self.assertEqual([Path(p).read_bytes() for p in result["files"][1:]], [b"", b""])
+        self.output = self.root / "invalid-results"
+        paths = tuple(self.source(str(i), codecs.BOM_UTF16_LE + b"x") for i in range(2))
+        for mode in ("merge", "auto"):
+            with self.assertRaisesRegex(ValueError, "编码无效"):
+                self.run_request(self.request(mode, paths))
+            self.assert_clean()
+
+    def test_file_prepass_not_used_by_other_modes(self):
+        from . import wordlist_sources
+        paths = tuple(self.source(str(i), b"a\na\n") for i in range(2))
+        target = self.source("target", b"a\nb\nb\n")
+        with patch.object(wordlist_sources, "unique_sources", side_effect=AssertionError("unexpected prepass")):
+            merged = self.run_request(self.request("concatenate", paths))
+            self.assertEqual(Path(merged["files"][0]).read_bytes(), b"a\na\na\na\n")
+            self.run_request(self.request("split", paths))
+            compared = self.run_request(self.request("compare", paths, target=target))
+            self.assertEqual(Path(compared["files"][0]).read_bytes(), b"b\nb\n")
+
+    def test_file_hash_cancel_timeout_and_mutation_cleanup(self):
+        from . import wordlist_sources
+        raw = b"a\n" * engine._CHUNK
+        paths = tuple(self.source(str(i), raw) for i in range(2))
+        real_sha = wordlist_sources.hashlib.sha256
+        for failure in ("cancel", "timeout", "mutation"):
+            self.event.clear()
+            clock = [100.0]
+            changed = []
+            def factory():
+                digest = real_sha()
+                def update(block):
+                    digest.update(block)
+                    if failure == "cancel":
+                        self.event.set()
+                    elif failure == "timeout":
+                        clock[0] += 2
+                    elif not changed:
+                        changed.append(True)
+                        with Path(paths[0]).open("ab") as stream:
+                            stream.write(b"changed\n")
+                return SimpleNamespace(update=update, digest=digest.digest)
+            expected = {"cancel": WordlistCancelled, "timeout": TimeoutError, "mutation": ValueError}[failure]
+            with patch.object(wordlist_sources.hashlib, "sha256", side_effect=factory), \
+                    patch.object(engine.time, "monotonic", side_effect=lambda: clock[0]), self.assertRaises(expected):
+                self.run_request(self.request(inputs=paths, timeout_seconds=1))
+            self.assert_clean()
+
+    def test_skipped_source_still_validated_before_publication(self):
+        paths = tuple(self.source(str(i), b"same\n") for i in range(2))
+        def change(payload):
+            if payload["phase"] == "完成":
+                Path(paths[1]).write_bytes(b"changed\n")
+        with self.assertRaisesRegex(ValueError, "变化"):
+            self.run_request(self.request(inputs=paths), change)
+        self.assert_clean()
+
+    def test_file_prepass_read_errors_and_comparison_interruptions_clean(self):
+        raw = b"a\n" * engine._CHUNK
+        original = engine._source
+        for phase in ("hash", "compare"):
+            failures = ("read",) if phase == "hash" else ("read", "cancel", "timeout", "mutation")
+            for failure in failures:
+                with self.subTest(phase=phase, failure=failure):
+                    paths = tuple(self.source(str(i), raw) for i in range(2))
+                    self.event.clear()
+                    clock, opens, reads = [100.0], [0], []
+                    @contextmanager
+                    def source(item):
+                        with original(item) as stream:
+                            opens[0] += 1
+                            active = opens[0] == (1 if phase == "hash" else 3)
+                            def read(size):
+                                self.assertLessEqual(size, engine._CHUNK)
+                                if active and not reads:
+                                    reads.append(size)
+                                    if failure == "read":
+                                        raise OSError(errno.EIO, "synthetic source read error")
+                                    if failure == "cancel":
+                                        self.event.set()
+                                    elif failure == "timeout":
+                                        clock[0] += 2
+                                    else:
+                                        with Path(paths[1]).open("ab") as changed:
+                                            changed.write(b"changed\n")
+                                return stream.read(size)
+                            yield SimpleNamespace(read=read)
+                    expected = {"read": OSError, "cancel": WordlistCancelled,
+                                "timeout": TimeoutError, "mutation": ValueError}[failure]
+                    with patch.object(engine, "_source", source), \
+                            patch.object(engine.time, "monotonic", side_effect=lambda: clock[0]), \
+                            self.assertRaises(expected):
+                        self.run_request(self.request(inputs=paths, timeout_seconds=1))
+                    self.assertEqual(reads, [engine._CHUNK])
+                    self.assert_clean()
+
+    def test_file_hash_start_rejects_changed_candidate(self):
+        from . import wordlist_sources
+        paths = tuple(self.source(str(i), b"same\n") for i in range(2))
+        original = wordlist_sources.hashlib.sha256
+        def digest():
+            Path(paths[0]).write_bytes(b"changed\n")
+            return original()
+        with patch.object(wordlist_sources.hashlib, "sha256", side_effect=digest), \
+                self.assertRaisesRegex(ValueError, "变化"):
+            self.run_request(self.request(inputs=paths))
+        self.assert_clean()
+
+    def test_file_prepass_has_no_cross_job_cache(self):
+        paths = tuple(self.source(str(i), b"a\n") for i in range(2))
+        first = self.run_request(self.request(inputs=paths))
+        Path(paths[1]).write_bytes(b"b\n")
+        second = self.run_request(self.request(inputs=paths))
+        self.assertEqual(first["duplicate_files"], 1)
+        self.assertEqual(second["duplicate_files"], 0)
+        self.assertEqual(set(self.records(second)), {b"a", b"b"})
 
     def test_repeated_dedup_preserves_literal_cr_and_relocated_boms(self):
         cases = ((b"x\nx\r", {b"x", b"x\r"}),

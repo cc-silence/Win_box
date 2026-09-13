@@ -1,9 +1,11 @@
 """目标树真实手势、名称输入和主题像素的定向回归。"""
 
 import unittest
+import time
+from threading import Event
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from modules.crack_services import test_ungrouped_targets as fixtures
 from modules.common_widgets.test_checkbox_paint import move
@@ -54,7 +56,7 @@ class TargetInteractionTests(unittest.TestCase):
             QTest.mouseRelease(tree.viewport(), Qt.LeftButton, Qt.NoModifier, self.point("2"))
         self.assertEqual([t.selected for t in self.service.snapshot.targets], checks)
         self.assertFalse(tree.checkbox_paint.active)
-        self.assertEqual(len(tree.selectionModel().selectedIndexes()), 6 * len(tree.selectedItems()))
+        self.assertEqual(len(tree.selectionModel().selectedIndexes()), tree.columnCount() * len(tree.selectedItems()))
 
     def test_group_and_leaf_checks_preserve_row_selection(self):
         tree = self.tree
@@ -210,21 +212,154 @@ class TargetInteractionTests(unittest.TestCase):
                 dialog.close()
                 dialog.deleteLater()
 
-    def test_row_menu_all_none_does_not_persist_checks(self):
+    def test_row_keyboard_all_clear_selection_does_not_persist_checks(self):
         before = self.service.snapshot
-        for label, count in (("全选", 8), ("取消全选", 0)):
+        QTest.keyClick(self.tree, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(len(self.tree.selectedItems()), 8)
+        self.assertEqual(self.service.snapshot, before)
+        self.tree.clearSelection()
+        self.assertEqual(len(self.tree.selectedItems()), 0)
+        self.assertEqual(self.service.snapshot, before)
+
+    def test_group_delete_menu_and_delete_key_include_all_selected_groups(self):
+        emitted = []
+        self.tree.groupDeleteRequested.connect(lambda groups, targets: emitted.append((groups, targets)))
+        self.tree.clearSelection()
+        for identity in ("g", "empty"):
+            self.tree._items[identity].setSelected(True)
+        def factory(parent, _light):
+            menu = QMenu(parent)
+            menu.exec = lambda _point: next(a for a in menu.actions() if a.text() == "删除分组及组内目标")
+            return menu
+        with patch("modules.dialog_theme.create_themed_menu", factory):
+            self.tree._open_menu(self.point("g", 0))
+        self.assertEqual(set(emitted[-1][0]), {"g", "empty"})
+        QTest.keyClick(self.tree, Qt.Key_Delete)
+        self.assertEqual(len(emitted), 2)
+        self.assertEqual(set(emitted[-1][0]), {"g", "empty"})
+
+    def test_group_delete_confirmation_freezes_groups_and_extra_rows(self):
+        from .crack_page import CrackPage
+        service = SimpleNamespace(is_busy=False, snapshot=self.service.snapshot,
+                                  delete_groups=Mock(return_value=True))
+        host = SimpleNamespace(service=service)
+        expected = tuple(t.target_id for t in service.snapshot.targets
+                         if t.group_id == "g" or t.target_id == "0")
+        with patch("modules.common_widgets.common_dialogs.ConfirmDialog") as dialog:
+            dialog.Accepted = 1
+            dialog.return_value.Accepted = 1
+            dialog.return_value.exec.return_value = 0
+            CrackPage._delete_groups(host, ("g", "empty"), ("0",))
+            service.delete_groups.assert_not_called()
+            dialog.return_value.exec.return_value = 1
+            CrackPage._delete_groups(host, ("g", "empty"), ("0",))
+            service.delete_groups.assert_called_once_with(("g", "empty"), expected)
+
+    def test_collapsed_groups_accept_local_drop_without_reading_filesystem(self):
+        from pathlib import Path
+        from PySide6.QtCore import QMimeData, QUrl
+        from PySide6.QtGui import QDropEvent
+        for identity in ("g", "empty"):
+            self.tree._items[identity].setExpanded(False)
+        self.app.processEvents()
+        received = []
+        self.tree.filesDropped.connect(received.append)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(self.root / "folder"))])
+        point = QPoint(150, self.tree.viewport().height() - 10)
+        with patch.object(Path, "is_dir", side_effect=AssertionError("Drop hit testing must not access disk")):
+            enter = QDragEnterEvent(point, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            QApplication.sendEvent(self.tree.viewport(), enter)
+            self.assertTrue(enter.isAccepted())
+            drop = QDropEvent(QPointF(point), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            QApplication.sendEvent(self.tree.viewport(), drop)
+            self.assertTrue(drop.isAccepted())
+        self.assertEqual([tuple(Path(p) for p in paths) for paths in received], [(self.root / "folder",)])
+
+    def test_check_menu_group_batches_once_without_changing_row_selection(self):
+        self.tree._items["0"].setSelected(True)
+        rows = self.tree.selected_target_ids()
+        labels = ("勾选所有未跑出密码的信号", "勾选所有未跑完和待跑的信号")
+        for label, expected in ((labels[1], {"1", "2"}),
+                                (labels[0], {"1", "2", "3", "4"})):
             def factory(parent, _light):
                 menu = QMenu(parent)
                 def choose(_point):
-                    action = next(a for a in menu.actions() if a.text() == label)
+                    actions = menu.actions()
+                    positions = [next(i for i, a in enumerate(actions) if a.text() == text) for text in labels]
+                    self.assertEqual(positions, list(range(positions[0], positions[0] + 2)))
+                    action = next(a for a in actions if a.text() == label)
                     action.trigger()
                     return action
                 menu.exec = choose
                 return menu
-            with patch("modules.dialog_theme.create_themed_menu", factory):
-                self.tree._open_menu(self.point("g", 0))
-            self.assertEqual(len(self.tree.selectedItems()), count)
+            with patch("modules.dialog_theme.create_themed_menu", factory), \
+                    patch.object(self.service, "_persist_targets", wraps=self.service._persist_targets) as save:
+                self.tree._open_menu(self.point("0"))
+                self.assertEqual(save.call_count, 1)
+            self.assertEqual({t.target_id for t in self.service.snapshot.targets if t.selected}, expected)
+            self.assertEqual(self.tree.selected_target_ids(), rows)
+
+    def test_password_status_selection_highlights_rows_without_changing_checks(self):
+        before = self.service.snapshot
+        for cracked, expected in ((True, {"0", "5"}), (False, {"1", "2", "3", "4"})):
+            self.tree._select_password_status(cracked)
+            self.assertEqual(set(self.tree.selected_target_ids()), expected)
             self.assertEqual(self.service.snapshot, before)
+
+    def test_clear_finished_categories_require_confirmation(self):
+        from modules.main_pages.packet_capture_page import PacketCapturePage
+        service = SimpleNamespace(is_busy=False, snapshot=self.service.snapshot,
+                                  clear_finished=Mock(return_value=1))
+        host = SimpleNamespace(crack_service=service, _save_crack_settings=Mock(), crack_info_panel=Mock())
+        with patch("modules.main_pages.packet_capture_page.ConfirmDialog") as dialog:
+            dialog.Accepted = 1
+            for status in ("cracked", "exhausted"):
+                dialog.return_value.exec.return_value = 0
+                PacketCapturePage._clear_finished_crack_targets(host, status)
+                service.clear_finished.assert_not_called()
+                dialog.return_value.exec.return_value = 1
+                PacketCapturePage._clear_finished_crack_targets(host, status)
+                service.clear_finished.assert_called_once_with(status)
+                service.clear_finished.reset_mock()
+
+    def test_maintenance_completion_unlocks_new_group_without_folding(self):
+        release = Event()
+        try:
+            self.service.cache_maintenance.start(lambda _cancel: release.wait(2))
+            self.assertTrue(self.tree._busy)
+            release.set()
+            deadline = time.monotonic() + 3
+            while self.service.cache_maintenance.active and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.001)
+            self.assertFalse(self.service.cache_maintenance.active)
+            self.assertFalse(self.tree._busy)
+            group = self.tree._items["g"]
+            expanded = group.isExpanded()
+            desired = group.checkState(0) != Qt.Checked
+            point = self.tree.checkbox_paint.indicator_rect(self.tree.indexFromItem(group, 0)).center()
+            QTest.mouseClick(self.tree.viewport(), Qt.LeftButton, Qt.NoModifier, point)
+            self.assertEqual(group.isExpanded(), expanded)
+            self.assertTrue(all(t.selected == desired for t in self.service.snapshot.targets if t.group_id == "g"))
+        finally:
+            release.set()
+
+    def test_reset_completed_button_below_presets_preserves_history_and_other_states(self):
+        from modules.main_pages.packet_capture_page import PacketCapturePage
+        before = tuple(replace(t, completed_preset_ids=("preset-one",)) for t in self.service.snapshot.targets)
+        self.service._commit_structure(before)
+        tools = self.work.tools
+        tools.actionRequested.connect(lambda action: PacketCapturePage._handle_crack_action(
+            SimpleNamespace(crack_service=self.service), action))
+        tools.reset_button.click()
+        for old, target in zip(before, self.service.snapshot.targets):
+            self.assertEqual(target.status, "pending" if old.status == "exhausted" else old.status)
+            self.assertEqual(target.completed_preset_ids, old.completed_preset_ids)
+            self.assertEqual(target.attempt, old.attempt)
+        self.assertEqual(tools.reset_button.text(), "清除已跑完信号状态")
+        layout = tools.layout()
+        self.assertEqual(layout.indexOf(tools.reset_button), layout.indexOf(tools.preset_combo.parentWidget()) + 1)
 
 
 if __name__ == "__main__":

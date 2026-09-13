@@ -86,6 +86,22 @@ class ReleaseCaptureStateTests(unittest.TestCase):
         with self.assertRaises(build_release.BuildError):
             build_release.verify_capture_history(self.config)
 
+    def test_default_preset_dictionary_references_are_preserved(self):
+        defaults = [{"path": "{APP_DIR}\\bin\\dictionary.txt", "enabled": True},
+                    {"path": "D:\\wordlists", "enabled": False, "excluded_paths": ["D:\\wordlists\\skip.txt"]}]
+        settings = {"crack": {"dictionary_presets": [
+            {"id": "default", "name": "默认", "dictionaries": defaults},
+            {"id": "other", "name": "Other", "dictionaries": [{"path": "private"}]}],
+            "targets": [{"final_password": "private"}]}}
+        self.manager.path.write_text(json.dumps(settings), encoding="utf-8")
+        with patch.object(build_release, "PACKAGE_DIR", self.root):
+            build_release.clean_package_runtime_state()
+        saved = json.loads(self.manager.path.read_text(encoding="utf-8"))["crack"]
+        self.assertEqual(saved["dictionary_presets"], [{"id": "default", "name": "默认", "dictionaries": defaults}])
+        self.assertEqual(saved["dictionaries"], defaults)
+        self.assertEqual(saved["targets"], [])
+        build_release.verify_capture_history(self.config)
+
 
 if __name__ == "__main__":
     unittest.main()

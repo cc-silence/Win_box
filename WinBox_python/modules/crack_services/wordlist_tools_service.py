@@ -97,6 +97,11 @@ class WordlistToolsService(QObject):
         return self._worker is not None or self._owner.maintenance_active
 
     @property
+    def has_running_task(self):
+        """区别真实文件任务和由所有者维护引起的暂时禁用。"""
+        return self._worker is not None
+
+    @property
     def snapshot(self):
         return copy.deepcopy(self._snapshot)
 
@@ -238,6 +243,10 @@ class WordlistToolsService(QObject):
         if worker.result:
             result = worker.result
             self.log(f"读取目标/输入 {result['input_lines']} 行，保留 {result['output_lines']} 行，移除 {result['removed_lines']} 行；耗时 {result['elapsed_seconds']:.2f} 秒。", "success")
+            if "duplicate_files" in result:
+                self.log(f"文件去重：跳过{result['duplicate_files']}个完全相同文件，减少密码解析 {result['skipped_input_bytes']} 字节；"
+                         f"哈希读取 {result['hashed_input_bytes']} 字节，逐块核对读取 {result['verified_input_bytes']} 字节。"
+                         "输入行数包含被跳过来源，移除行数包含文件重复和密码重复；自动去重仍为重复来源保留空输出。", "success")
             for path in result["files"][:8]:
                 self.log(f"结果文件：{path}", "success")
             if len(result["files"]) > 8:

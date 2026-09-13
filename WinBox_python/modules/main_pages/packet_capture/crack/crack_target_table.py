@@ -1,6 +1,6 @@
 """跑包目标列表：导入的握手文件、状态与最终密码。"""
 
-from PySide6.QtCore import Qt, Signal, QSignalBlocker, QItemSelectionModel, QRect, QPoint, QEvent
+from PySide6.QtCore import Qt, Signal, QSignalBlocker, QItemSelectionModel, QRect, QPoint, QEvent, QSize
 from PySide6.QtGui import QPalette, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -17,7 +17,7 @@ from modules.common_widgets.floating_feedback import FloatingFeedback
 from modules.common_widgets.checkbox_paint import CheckboxPaintController
 from modules.capture_services.privacy_mask import mask_text
 from modules.icon_utils import get_theme_icon
-from ..openwrt.privacy_header_view import EYE_COLOR_DARK, EYE_COLOR_LIGHT, PrivacyHeaderView
+from ..openwrt.privacy_header_view import EYE_COLOR_DARK, EYE_COLOR_LIGHT, EYE_MARGIN, EYE_SIZE, PrivacyHeaderView
 
 
 _STATUS_TEXT = {
@@ -60,6 +60,25 @@ class ActiveTargetDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         option = QStyleOptionViewItem(option)
         option.state &= ~QStyle.State_HasFocus
+        if index.data(_GROUP_ROLE):
+            self.initStyleOption(option, index)
+            view = self.parent()
+            arrow = view.group_arrow_rect(index)
+            background = QStyleOptionViewItem(option)
+            background.features &= ~(QStyleOptionViewItem.HasDisplay | QStyleOptionViewItem.HasDecoration)
+            background.text = ""
+            view.style().drawControl(QStyle.CE_ItemViewItem, background, painter, view)
+            branch = QStyleOption()
+            branch.initFrom(view)
+            branch.rect = arrow
+            branch.palette.setColor(QPalette.ButtonText, option.palette.color(QPalette.Text))
+            if index.model().hasChildren(index):
+                view.style().drawPrimitive(QStyle.PE_IndicatorArrowDown if view.isExpanded(index)
+                                          else QStyle.PE_IndicatorArrowRight, branch, painter, view)
+            option.features &= ~QStyleOptionViewItem.HasCheckIndicator
+            option.rect = view.group_content_rect(index)
+            view.style().drawControl(QStyle.CE_ItemViewItem, option, painter, view)
+            return
         sequence = index.column() == 0 and not index.data(_GROUP_ROLE)
         child_status = index.column() == 1 and index.parent().isValid()
         if not sequence and not child_status and not index.data(Qt.UserRole + 1):
@@ -102,7 +121,8 @@ class CrackTargetTable(QTreeWidget):
 
     deleteRequested = Signal(object)
     retryRequested = Signal(object)
-    clearFinishedRequested = Signal()
+    clearFinishedRequested = Signal(str)
+    clearHistoryRequested = Signal(object)
     exportRequested = Signal(object)
     maskingChanged = Signal()
     privacyDisplayChanged = Signal()
@@ -112,11 +132,14 @@ class CrackTargetTable(QTreeWidget):
     passwordStatusSelected = Signal(bool)
     groupExpanded = Signal(str, bool)
     groupAction = Signal(str, str)
+    selectionGroupRequested = Signal(object)
+    groupDeleteRequested = Signal(object, object)
+    dropRejected = Signal(str)
     targetsMoved = Signal(object, str, str)
     groupsMoved = Signal(object, str)
     sortRequested = Signal(int, bool, object)
 
-    HEADERS = ("序号", "状态", "信号", "路由器MAC", "最终密码", "命中字典")
+    HEADERS = ("序号", "状态", "信号", "路由器MAC", "最终密码", "命中字典", "已跑字典预设")
 
     def __init__(self, parent=None, *, commit_checks=None):
         super().__init__(parent)
@@ -132,7 +155,8 @@ class CrackTargetTable(QTreeWidget):
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragDrop)
         self.setDefaultDropAction(Qt.MoveAction)
-        self.setUniformRowHeights(True)
+        self.setUniformRowHeights(False)
+        self.setRootIsDecorated(False)
         self.setTreePosition(0)
         self.setIndentation(12)
         self.setDropIndicatorShown(False)
@@ -143,7 +167,9 @@ class CrackTargetTable(QTreeWidget):
         self._groups = ()
         self._root_order = ()
         self._passwords = {}
+        self._preset_names = {}
         self._busy = False
+        self._maintenance_only = False
         self._commit_checks = commit_checks
         self._paint_changes = {}
         self._pending_snapshot = None
@@ -158,8 +184,9 @@ class CrackTargetTable(QTreeWidget):
         header = self.header()
         header.sectionClicked.connect(self._sort_clicked)
         header.setSectionResizeMode(QHeaderView.Interactive)
+        header.setSectionResizeMode(3, QHeaderView.Fixed)
         header.setStretchLastSection(True)
-        for index, width in enumerate((52, 112, 150, 220, 150)):
+        for index, width in ((0, 52), (1, 112), (2, 150), (4, 150)):
             self.setColumnWidth(index, width)
         self.itemClicked.connect(self._copy_password_on_click)
         self.itemChanged.connect(self._checked_changed)
@@ -187,11 +214,12 @@ class CrackTargetTable(QTreeWidget):
         self.verticalScrollBar().valueChanged.connect(self._update_selection_band)
         self.horizontalScrollBar().valueChanged.connect(self._update_selection_band)
         self._status_minimum_width = 112
-        header.sectionResized.connect(self._keep_status_width)
-        self._update_status_width()
+        self._mac_width = 0
+        header.sectionResized.connect(self._keep_column_widths)
+        self._update_column_widths()
 
-    def _update_status_width(self):
-        """为最长状态、勾选框及组内引导线留宽；字号变化后重新计算。"""
+    def _update_column_widths(self):
+        """按当前字体和样式约束状态列，并为完整 MAC 固定留宽。"""
         option = QStyleOptionViewItem()
         option.initFrom(self)
         option.rect = QRect(0, 0, 1000, 40)
@@ -199,19 +227,35 @@ class CrackTargetTable(QTreeWidget):
         indicator = self.style().subElementRect(QStyle.SE_ItemViewItemCheckIndicator, option, self)
         text_width = max(self.fontMetrics().horizontalAdvance(text) for text in _STATUS_TEXT.values())
         self._status_minimum_width = max(112, text_width + indicator.width() + 16 + 16)
-        self._keep_status_width(1, self.columnWidth(1), self.columnWidth(1))
+        self._keep_column_widths(1, self.columnWidth(1), self.columnWidth(1))
+        self.initViewItemOption(option)
+        option.features = QStyleOptionViewItem.HasDisplay
+        metrics = self.fontMetrics()
+        widest = max("0123456789ABCDEF", key=metrics.horizontalAdvance)
+        option.text = ":".join([widest * 2] * 6)
+        text_width = max(metrics.horizontalAdvance("AA:BB:CC:DD:EE:FF"),
+                         metrics.horizontalAdvance(option.text))
+        content_width = self.style().sizeFromContents(
+            QStyle.CT_ItemViewItem, option, QSize(text_width, metrics.height()), self).width()
+        # 原生标题居中绘制，眼睛槽需两侧等量留白以免与文字重叠。
+        header_width = self.header().sectionSizeHint(3) + 2 * (EYE_SIZE + EYE_MARGIN)
+        self._mac_width = max(content_width, header_width)
+        self.header().resizeSection(3, self._mac_width)
 
-    def _keep_status_width(self, column, _old, width):
-        """仅约束状态列，其他列和用户已加宽的尺寸保持原样。"""
+    def _keep_column_widths(self, column, _old, width):
+        """保留状态最小宽度，MAC 不接受外部列宽覆盖，其余列保持原样。"""
         if column == 1 and width < self._status_minimum_width:
             with QSignalBlocker(self.header()):
                 self.setColumnWidth(1, self._status_minimum_width)
+        elif column == 3 and self._mac_width and width != self._mac_width:
+            with QSignalBlocker(self.header()):
+                self.header().resizeSection(3, self._mac_width)
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if hasattr(self, "_status_minimum_width") and event.type() in (
                 QEvent.FontChange, QEvent.ApplicationFontChange, QEvent.StyleChange):
-            self._update_status_width()
+            self._update_column_widths()
 
     def _cancel_selection_band(self, *_args):
         """仅结束行范围反馈，不改变行选择或勾选状态。"""
@@ -231,7 +275,7 @@ class CrackTargetTable(QTreeWidget):
         self._selection_band.setGeometry(QRect(start, end).normalized())
 
     def eventFilter(self, watched, event):
-        if event.type() in (QEvent.Hide, QEvent.UngrabMouse,
+        if event.type() in (QEvent.Hide, QEvent.UngrabMouse, QEvent.Leave,
                             QEvent.WindowDeactivate, QEvent.EnabledChange):
             self._cancel_selection_band()
         elif event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
@@ -244,6 +288,11 @@ class CrackTargetTable(QTreeWidget):
         """未选行及修饰键手势交给 Qt 范围选择，已选行保留原生移动。"""
         if event.button() == Qt.LeftButton:
             self._cancel_selection_band()
+            index = self.indexAt(event.position().toPoint())
+            if index.data(_GROUP_ROLE) and self.group_arrow_rect(index).contains(event.position().toPoint()):
+                self.setExpanded(index, not self.isExpanded(index))
+                event.accept()
+                return
             item = self.itemAt(event.position().toPoint())
             self.setDragEnabled(bool(item and item.isSelected() and not self._busy
                                      and not event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)))
@@ -281,22 +330,35 @@ class CrackTargetTable(QTreeWidget):
             painter.fillRect(option.rect, self._active_palette.palette().brush(QPalette.Window))
         super().drawRow(painter, option, index)
 
-    def drawBranches(self, painter, rect, index):
-        """保留原生展开命中区，箭头前景跟随主题文字色。"""
-        if index.data(Qt.UserRole + 1):
-            painter.fillRect(rect, self._active_palette.palette().brush(QPalette.Window))
+    def group_arrow_rect(self, index):
+        """展开绘制与点击共用实际主题复选框之后的矩形。"""
+        check = self.checkbox_paint.indicator_rect(index)
+        option = QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        self.itemDelegate().initStyleOption(option, index)
+        option.features &= ~QStyleOptionViewItem.HasCheckIndicator
+        option.rect = self.group_content_rect(index)
+        icon = self.style().subElementRect(QStyle.SE_ItemViewItemDecoration, option, self)
+        center = (check.right() + icon.left()) // 2
+        return QRect(center - 5, (check.center().y() + icon.center().y()) // 2 - 5, 11, 11)
+
+    def group_content_rect(self, index):
+        """固定预留箭头槽，再由样式计算图标位置，使两侧空隙一致。"""
+        rect = self.visualRect(index)
+        rect.setLeft(self.checkbox_paint.indicator_rect(index).right() + 18)
+        return rect
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Delete:
+            if (not self._busy or self._maintenance_only) and not self.checkbox_paint.active:
+                groups = tuple(item.data(0, Qt.UserRole) for item in self.selectedItems() if item.data(0, _GROUP_ROLE))
+                if groups:
+                    self.groupDeleteRequested.emit(groups, self.selected_target_ids())
+                else:
+                    self.deleteRequested.emit(self.selected_target_ids())
+            event.accept()
             return
-        super().drawBranches(painter, rect, index)
-        if index.data(_GROUP_ROLE) and self.model().hasChildren(index):
-            option = QStyleOption()
-            option.initFrom(self)
-            option.state &= ~QStyle.State_HasFocus
-            option.rect = QRect(rect.right() - self.indentation() + 1, rect.top(),
-                                self.indentation(), rect.height())
-            option.rect = QRect(option.rect.center().x() - 4, rect.center().y() - 4, 9, 9)
-            option.palette.setColor(QPalette.ButtonText, self.palette().color(QPalette.Text))
-            arrow = QStyle.PE_IndicatorArrowDown if self.isExpanded(index) else QStyle.PE_IndicatorArrowRight
-            self.style().drawPrimitive(arrow, option, painter, self)
+        super().keyPressEvent(event)
 
     def _drop_location(self, point):
         """叶节点只允许前后插入，组中央表示追加组内。"""
@@ -358,24 +420,26 @@ class CrackTargetTable(QTreeWidget):
 
     def _drop_paths(self, event):
         """只接收外部本地文件 URL，正文校验留给现有后台导入。"""
-        from pathlib import Path
-        if self._busy or event.source() is self or not event.mimeData().hasUrls():
+        if (self._busy and not self._maintenance_only) or event.source() is self or not event.mimeData().hasUrls():
             return ()
         urls = event.mimeData().urls()
         if not urls or any(not url.isLocalFile() or url.host() for url in urls):
             return ()
-        paths = tuple(url.toLocalFile() for url in urls)
-        from modules.crack_services.hash_import import is_supported_file
-        return paths if all(Path(path).is_dir() or is_supported_file(path) for path in paths) else ()
+        # 拖动期间不访问磁盘；文件夹、权限和格式都交给后台逐项报告。
+        return tuple(url.toLocalFile() for url in urls)
 
     def dragEnterEvent(self, event):
         if event.source() is self and not self._busy:
             return super().dragEnterEvent(event)
+        if event.source() is not self and event.mimeData().hasUrls():
+            self.checkbox_paint.cancel()
         if self._drop_paths(event):
             event.setDropAction(Qt.CopyAction)
             event.accept()
         else:
             event.ignore()
+            if event.type() == QEvent.DragEnter:
+                self.dropRejected.emit("当前无法导入，请等待正在运行的任务结束，并拖入本地文件或文件夹。")
 
     def dragMoveEvent(self, event):
         if event.source() is self and not self._busy:
@@ -548,6 +612,7 @@ class CrackTargetTable(QTreeWidget):
             item.setSelected(identity in selected)
         if current in self._items:
             self.setCurrentItem(self._items[current], current_column, QItemSelectionModel.NoUpdate)
+        self.doItemsLayout()
 
     def _fill_row(self, row, target, password):
         values = (
@@ -557,6 +622,7 @@ class CrackTargetTable(QTreeWidget):
             target.bssid or "—",
             password if password else "未找到密码" if target.status == "exhausted" else _NO_PASSWORD,
             target.found_dictionary or _NO_PASSWORD,
+            "、".join(self._preset_names.get(identity, identity) for identity in target.completed_preset_ids) or _NO_PASSWORD,
         )
         for column, text in enumerate(values):
             if column in self._masked:
@@ -630,72 +696,120 @@ class CrackTargetTable(QTreeWidget):
 
         if self.checkbox_paint.active:
             return
+        item = self.itemAt(position)
+        if item is not None and not item.isSelected():
+            self.clearSelection()
+            item.setSelected(True)
         indexes = self.selected_target_ids()
         menu = create_themed_menu(self, detect_light_theme(self))
-        for text, callback in (("全选", self.selectAll), ("取消全选", self.clearSelection)):
+        for checked, text in ((True, "勾选选中的信号"), (False, "取消勾选选中的信号")):
             action = menu.addAction(text)
-            action.setToolTip("只改变行高亮，不改变复选框勾选。")
-            action.triggered.connect(callback)
+            action.setEnabled(bool(indexes) and item is not None and not self._busy)
+            action.setToolTip("只修改高亮信号的复选框，不包含分组标题或未选中的信号。")
+            action.triggered.connect(lambda _checked=False, value=checked: self._check_selected(value))
         menu.addSeparator()
         for cracked, text in ((False, "选择所有未跑出密码的信号"), (True, "选择所有已经跑出密码的信号")):
             action = menu.addAction(text)
             action.setEnabled(not self._busy)
             action.triggered.connect(lambda _checked=False, value=cracked: self._select_password_status(value))
         menu.addSeparator()
-        item = self.itemAt(position)
+        check_action = menu.addAction("勾选所有未跑出密码的信号")
+        check_action.setToolTip("勾选所有未跑出密码的信号，并取消其他信号的勾选。")
+        check_action.setEnabled(not self._busy)
+        check_action.triggered.connect(lambda: self.passwordStatusSelected.emit(False) if not self._busy else None)
+        entry = menu.addAction("勾选所有未跑完和待跑的信号")
+        entry.setEnabled(not self._busy)
+        entry.setToolTip("只修改复选框，不改变行高亮；其他状态的信号取消勾选。")
+        entry.triggered.connect(lambda: self._check_statuses(("pending", "interrupted")))
+        menu.addSeparator()
+        create_action = menu.addAction("以选中的信号新建分组")
+        create_action.setEnabled(bool(indexes) and item is not None and not self._busy)
+        create_action.triggered.connect(lambda: self.selectionGroupRequested.emit(self.selected_target_ids())
+                                       if not self._busy and self.selected_target_ids() else None)
         if item is None or item.data(0, _GROUP_ROLE):
             group_id = item.data(0, Qt.UserRole) if item else ""
+            selected_groups = tuple(node.data(0, Qt.UserRole) for node in self.selectedItems()
+                                    if node.data(0, _GROUP_ROLE))
+            selected_targets = self.selected_target_ids()
+            if item is not None and not item.isSelected():
+                selected_groups, selected_targets = (group_id,), ()
             actions = {}
-            for action, text in (("add", "新建分组"), ("rename", "重命名"), ("start", "开始组内全部待跑目标"),
-                                 ("fold", "折叠 / 展开"), ("delete", "删除分组及组内目标")):
-                if item is None and action != "add":
+            for action, text in (("start", "开始组内全部待跑目标"), ("add", "新建分组"),
+                                 ("rename", "重命名分组"), ("fold", "折叠 / 展开"),
+                                 ("delete", "删除分组及组内目标")):
+                if item is None and action != "add" and not (action == "delete" and selected_groups):
                     continue
+                if action == "delete":
+                    menu.addSeparator()
                 entry = menu.addAction(text)
-                entry.setEnabled(not self._busy or action == "fold")
+                if action == "start":
+                    menu.insertAction(create_action, entry)
+                    menu.insertSeparator(create_action)
+                entry.setEnabled(not self._busy or action == "fold" or (action == "delete" and self._maintenance_only))
                 actions[entry] = action
             chosen = menu.exec(self.viewport().mapToGlobal(position))
-            if chosen in actions:
+            if chosen in actions and chosen.isEnabled():
                 if actions[chosen] == "fold":
                     current = self._items.get(group_id)
                     if current is not None:
                         current.setExpanded(not current.isExpanded())
-                else:
+                elif actions[chosen] == "delete" and (not self._busy or self._maintenance_only):
+                    self.groupDeleteRequested.emit(selected_groups or (group_id,), selected_targets)
+                elif not self._busy:
                     self.groupAction.emit(actions[chosen], group_id)
             return
-        if not item.isSelected():
-            self.clearSelection()
-            item.setSelected(True)
-            indexes = self.selected_target_ids()
-        delete_action = menu.addAction(f"删除选中（{len(indexes)}）") if indexes else None
-        retry_action = menu.addAction(f"重新跑选中（{len(indexes)}）") if indexes else None
-        export_action = menu.addAction(f"导出包（{len(indexes)}）…") if indexes else None
-        move_menu = menu.addMenu("移动到")
+        move_menu = menu.addMenu("移动到分组")
         move_menu.setEnabled(not self._busy)
         destinations = [("", "未分组"), *((g.group_id, g.name) for g in self._groups)]
         moves = {move_menu.addAction(name): group_id for group_id, name in destinations}
         menu.addSeparator()
-        clear_action = menu.addAction("清空已跑出/已跑完")
-        for action in (delete_action, retry_action, clear_action):
+        export_action = menu.addAction(f"导出包（{len(indexes)}）…")
+        menu.addSeparator()
+        retry_action = menu.addAction(f"清除选中信号的状态（{len(indexes)}）")
+        history_action = menu.addAction(f"清除已跑字典预设记录（{len(indexes)}）")
+        menu.addSeparator()
+        clear_actions = {menu.addAction(text): status for status, text in
+                         (("cracked", "移除所有已跑出信号"), ("exhausted", "移除所有已跑完信号"))}
+        delete_action = menu.addAction(f"删除选中（{len(indexes)}）")
+        for action in (delete_action, retry_action, history_action, *clear_actions):
             if action:
-                action.setEnabled(not self._busy)
+                action.setEnabled(not self._busy or (action is delete_action and self._maintenance_only))
         chosen = menu.exec(self.viewport().mapToGlobal(position))
-        if chosen is None:
+        if chosen is None or not chosen.isEnabled():
             return
-        if chosen == delete_action:
+        if chosen == delete_action and (not self._busy or self._maintenance_only):
             self.deleteRequested.emit(indexes)
-        elif chosen == retry_action:
+        elif chosen == retry_action and not self._busy:
             self.retryRequested.emit(indexes)
+        elif chosen == history_action and not self._busy:
+            self.clearHistoryRequested.emit(indexes)
         elif chosen == export_action:
             self.exportRequested.emit(indexes)
-        elif chosen == clear_action:
-            self.clearFinishedRequested.emit()
+        elif chosen in clear_actions and not self._busy:
+            self.clearFinishedRequested.emit(clear_actions[chosen])
         elif chosen in moves and not self._busy:
             self.targetsMoved.emit(indexes, moves[chosen], "")
+
+    def _check_selected(self, checked):
+        """仅提交高亮叶节点的勾选值，复用批量保存及失败回放。"""
+        if self._busy or self.checkbox_paint.active:
+            return
+        self._paint_changes = {identity: bool(checked) for identity in self.selected_target_ids()}
+        self._paint_finished()
 
     def _select_password_status(self, cracked):
         """菜单期间也复核忙碌状态，禁止与涂选手势交错提交。"""
         if not self._busy and not self.checkbox_paint.active:
-            self.passwordStatusSelected.emit(cracked)
+            self.clearSelection()
+            for target in self._targets:
+                self._items[target.target_id].setSelected((target.status == "cracked") == bool(cracked))
+
+    def _check_statuses(self, statuses):
+        """勾选菜单复用涂选的批量提交入口，不改变行选择和计算记录。"""
+        if self._busy or self.checkbox_paint.active:
+            return
+        self._paint_changes = {target.target_id: target.status in statuses for target in self._targets}
+        self._paint_finished()
 
 
 __all__ = ["CrackTargetTable"]

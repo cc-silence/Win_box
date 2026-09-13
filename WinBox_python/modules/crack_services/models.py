@@ -50,6 +50,7 @@ class CrackTarget:
     target_id: str = field(default_factory=lambda: uuid4().hex)
     group_id: str = ""
     ssid_hex: str = ""
+    completed_preset_ids: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,8 @@ class CrackDevice:
     selected: bool = False
 
     memory_mb: float = 0.0
+    pci_address: str = ""
+    vendor: str = ""
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,7 @@ class CrackSnapshot:
     started_at: float = 0.0
     groups: Tuple[TargetGroup, ...] = ()
     root_order: Tuple[str, ...] = ()
+    gpu_requested_cuda: bool = False
 
 
 __all__ = [

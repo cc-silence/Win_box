@@ -36,7 +36,7 @@ def read_hash_records(path):
     """逐行校验并返回 (原文, SSID, BSSID)，拒绝空文件及损坏的结构。"""
     records = []
     total = 0
-    with path.open("r", encoding="ascii") as handle:
+    with path.open("r", encoding="utf-8-sig") as handle:
         for number, raw in enumerate(iter(lambda: handle.readline(2049), ""), 1):
             total += len(raw)
             if len(raw) > 2048 or total > 8 * 1024 * 1024 or number > 20000:

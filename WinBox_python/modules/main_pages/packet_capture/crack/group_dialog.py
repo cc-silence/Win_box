@@ -27,6 +27,19 @@ class GroupNameDialog(FramelessDialog):
         self.button_layout.setSpacing(8)
         self.button_layout.addWidget(cancel)
 
+    def accept(self):
+        """键盘确认与按钮使用同一非空校验，空白名称留在原弹窗。"""
+        if self.edit.text().strip():
+            super().accept()
+
+    def keyPressEvent(self, event):
+        """空名称时消耗确认键，避免 Qt 改为触发其他默认按钮。"""
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.accept()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def showEvent(self, event):
         """显示后聚焦名称并全选，允许直接键入替换。"""
         super().showEvent(event)

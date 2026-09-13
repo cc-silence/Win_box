@@ -20,7 +20,7 @@ from modules.capture_services.openwrt.result_converter import (
 )
 
 from .models import CrackTarget
-from .hash_records import read_hash_records, repair_22000_mic
+from .hash_records import read_hash_records, repair_22000_mic, _parse_22000_line
 from .import_policy import ImportResult, network_identity
 from modules.platform_services.owned_cache import checked_path
 
@@ -71,7 +71,8 @@ def guess_ssid(source):
     return ""
 
 
-def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_targets=(), cancel_event=None):
+def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_targets=(), cancel_event=None,
+                           unverified_captures=None):
     """校验并归一化用户导入的握手文件。
 
     参数 paths 是用户选择的文件；work_dir 是本次会话中间目录（归一化 22000
@@ -108,6 +109,7 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_
         existing.append((target, identity))
     seen = {identity for _target, identity in existing if identity is not None}
     skipped = 0
+    successful, failed = [], []
     for order, raw in enumerate(paths or (), 1):
         if cancel_event is not None and cancel_event.is_set():
             notes.append("已取消剩余文件导入。")
@@ -117,10 +119,9 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_
             break
         source = Path(str(raw or ""))
         suffix = source.suffix.lower()
-        if not is_supported_file(source) or not source.is_file():
-            notes.append(f"{source.name}：不支持或不存在，已跳过。")
-            continue
         try:
+            if not is_supported_file(source) or not source.is_file():
+                raise ValueError("不支持或不是普通文件，已跳过。")
             if source.stat().st_size > 64 * 1024 * 1024:
                 raise ValueError("单个输入超过 64 MiB，请先拆分文件后导入。")
             with tempfile.TemporaryDirectory(prefix=".prepare-", dir=work) as temporary:
@@ -128,7 +129,8 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_
                 if is_capture_file(source):
                     # 查询键必须与 SsidConfirmDialog.ssid_map 同口径规范化。
                     ssid = (ssid_map or {}).get(str(source), "")
-                    target = _import_capture(source, stage, order, str(ssid or ""))
+                    target = _import_capture(source, stage, order, str(ssid or ""),
+                                             (unverified_captures or {}).get(str(source)), cancel_event)
                 elif suffix in _HCCAPX_SUFFIXES:
                     target = _import_hccapx(source, stage, order)
                 else:
@@ -158,11 +160,13 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_
                     if identity is not None:
                         seen.add(identity)
                 detail = target.note if duplicate_count < len(groups) or "无效" in target.note or "忽略" in target.note else ""
-                notes.append(f"{source.name}：{detail} 校验完成，{len(groups) - duplicate_count} 个信号待提交，跳过 {duplicate_count} 个重复信号。")
+                notes.append(f"{source}：{detail} 校验完成，{len(groups) - duplicate_count} 个信号待提交，跳过 {duplicate_count} 个重复信号。")
+                successful.append(str(source))
         except Exception as exc:
-            notes.append(f"{source.name}：{exc or type(exc).__name__}")
+            notes.append(f"{source}：{exc or type(exc).__name__}")
+            failed.append(str(source))
             continue
-    return ImportResult(tuple(targets), tuple(notes), skipped, tuple(existing), tuple(owned))
+    return ImportResult(tuple(targets), tuple(notes), skipped, tuple(existing), tuple(owned), tuple(successful), tuple(failed))
 
 
 def suggest_cap_ssids(paths):
@@ -189,7 +193,23 @@ def prepare_cap_ssids(paths, cancel_event=None):
         except CaptureImportError as exc:
             ssid = None
             diagnostics[key] = str(exc)
-        except (OSError, ValueError, RuntimeError) as exc:
+            from .capture_import_warning import inspect_unverified_capture
+            analysis, pairs = analyze_handshake_cap(key)
+            if analysis.status == "partial":
+                try:
+                    warning = inspect_unverified_capture(Path(key), pairs)
+                except (OSError, ValueError) as warning_error:
+                    diagnostics[key] = str(warning_error)
+                else:
+                    if warning is not None:
+                        ssid = warning.ssid
+                        diagnostics[key] = warning
+        except ValueError as exc:
+            # 组合已通过，管理帧名称缺失或冲突可由用户补填。
+            ssid = ""
+            diagnostics[key] = str(exc)
+        except (OSError, RuntimeError) as exc:
+            ssid = None
             diagnostics[key] = str(exc)
         suggestions[key] = ssid
     return suggestions, diagnostics
@@ -208,7 +228,7 @@ def _auto_ssid(source):
     return beacons.get(ap, "")
 
 
-def _import_capture(source, work, order, ssid):
+def _import_capture(source, work, order, ssid, warning=None, cancel_event=None):
     """分析 cap 类文件并转出 22000；无组合或缺 SSID 抛 RuntimeError 记因。
 
     SSID 为空时先按包内信标自动识别一次；仍无（隐藏网络）才要求手动补充。
@@ -217,6 +237,9 @@ def _import_capture(source, work, order, ssid):
     ssid = str(ssid or "")
     analysis, _pairs = analyze_handshake_cap(str(source))
     if analysis.status in {"none", "partial", "unknown"}:
+        from .capture_import_warning import CaptureImportWarning, import_unverified_capture
+        if analysis.status == "partial" and isinstance(warning, CaptureImportWarning):
+            return import_unverified_capture(source, work, order, ssid, warning, _pairs, cancel_event)
         raise CaptureImportError(f"{analysis.detail}未导入；原文件未修改。")
     try:
         names = extract_beacon_ssids(str(source))
@@ -267,7 +290,7 @@ def _import_copy(source, work, order, suffix, mode):
     except ValueError as exc:
         if "MIC" not in str(exc):
             raise
-        repaired = repair_22000_mic(source.read_text(encoding="ascii"))
+        repaired = repair_22000_mic(source.read_text(encoding="utf-8-sig"))
         if repaired is None:
             raise
         out.write_text(repaired, encoding="ascii")
@@ -321,6 +344,10 @@ def _convert_hccapx_record(raw, offset, number):
     eapol = eapol[:81] + bytes(16) + eapol[97:size]
     line = "*".join(("WPA", "02", mic.hex(), ap.hex(), sta.hex(), ssid[:length].hex(),
                      anonce.hex(), eapol.hex(), f"{pair:02x}"))
+    try:
+        _parse_22000_line(line, number, True)
+    except ValueError as exc:
+        raise RuntimeError(f"第 {number} 条：{exc}") from exc
     name = ssid[:length].decode("utf-8", errors="replace")
     return line, name, ap
 

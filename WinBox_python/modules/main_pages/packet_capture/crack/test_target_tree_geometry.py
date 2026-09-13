@@ -10,10 +10,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics, QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QStyle, QStyleOptionViewItem
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QStyle, QStyleOptionViewItem
 from modules import resources_rc  # noqa: F401
 from modules.crack_services.models import CrackTarget, TargetGroup
 from ..capture_page_styles import CapturePageStyleManager
+from ..openwrt.privacy_header_view import EYE_MARGIN, EYE_SIZE
 from .crack_target_table import CrackTargetTable, _STATUS_TEXT
 
 
@@ -73,8 +74,8 @@ class TargetTreeGeometryTests(unittest.TestCase):
 
     def test_sequence_pixels_center_on_full_header_for_root_and_grouped_leaf(self):
         tree = self.tree
-        self.assertEqual([tree.columnWidth(i) for i in range(5)], [52, 112, 150, 220, 150])
-        self.assertEqual(tree.columnCount(), 6)
+        self.assertEqual([tree.columnWidth(i) for i in (0, 1, 2, 4)], [52, 112, 150, 150])
+        self.assertEqual(tree.columnCount(), 7)
         for light in (False, True):
             self.theme(light)
             for width in (52, 64, 100):
@@ -141,6 +142,74 @@ class TargetTreeGeometryTests(unittest.TestCase):
                 tree.setFont(QFont("Microsoft YaHei", 10))
                 self.assertEqual(tree.columnWidth(1), 250)
 
+    def test_mac_width_fits_full_address_and_stays_fixed(self):
+        from modules.main_pages.base_page_styles import dark_base_page_stylesheet, light_base_page_stylesheet
+        tree = self.tree
+        changes = []
+        tree.checkedChanged.connect(lambda *args: changes.append(args))
+        widths = []
+        for light in (False, True):
+            self.theme(light)
+            for scale in (1, 1.25, 1.5, 1):
+                font = QFont("Microsoft YaHei")
+                font.setPointSizeF(10 * scale)
+                tree.setFont(font)
+                self.styles.page.scale_manager = SimpleNamespace(
+                    font_pt=lambda offset=0: (10 + offset) * scale,
+                    px=lambda value: round(value * scale), _resolved_font=lambda: "Microsoft YaHei")
+                base = (light_base_page_stylesheet("", self.styles.page.scale_manager) if light else
+                        dark_base_page_stylesheet(self.styles.page.scale_manager))
+                tree.setStyleSheet(base + self.styles._capture_stylesheet(light))
+                self.app.processEvents()
+                width = tree.columnWidth(3)
+                self.assertLess(width, 400 * scale)
+                widths.append((light, scale, width))
+                self.assertEqual(tree.header().sectionResizeMode(3), QHeaderView.Fixed)
+                self.assertGreaterEqual(width, tree.header().sectionSizeHint(3) + 2 * (EYE_SIZE + EYE_MARGIN))
+                samples = ["AA:BB:CC:DD:EE:FF", *(':'.join([digit * 2] * 6) for digit in "0123456789ABCDEF")]
+                for active in (False, True):
+                    for sample in samples:
+                        tree.set_targets(tuple(replace(t, bssid=sample, status="running") for t in self.targets),
+                                         busy=active, groups=self.groups)
+                        for identity in ("root", "leaf"):
+                            item = tree._items[identity]
+                            item.setSelected(True)
+                            index = tree.indexFromItem(item, 3)
+                            option = QStyleOptionViewItem()
+                            tree.initViewItemOption(option)
+                            option.rect = tree.visualRect(index)
+                            tree.itemDelegate().initStyleOption(option, index)
+                            widget = option.widget or tree
+                            text_rect = widget.style().subElementRect(QStyle.SE_ItemViewItemText, option, widget)
+                            metrics = QFontMetrics(option.font)
+                            self.assertGreaterEqual(text_rect.width(), metrics.horizontalAdvance(sample) + 6,
+                                                    (light, scale, active, identity, sample, width))
+                    tree._sort_clicked(1)
+                    for masked in (True, False):
+                        before = [tree.columnWidth(i) for i in range(tree.columnCount())]
+                        tree._on_eye_clicked(3)
+                        self.assertEqual(tree.mask_state()["mask_bssid_column"], masked)
+                        self.assertEqual([tree.columnWidth(i) for i in range(tree.columnCount())], before)
+                        self.assertEqual(tree.columnWidth(3), width)
+                        self.assertEqual(set(tree.selected_target_ids()), {"root", "leaf"})
+                for window_width in (1100, 1800):
+                    tree.resize(window_width, 320)
+                    self.app.processEvents()
+                    self.assertEqual(tree.columnWidth(3), width)
+                for preference in (20, 800):
+                    tree.setColumnWidth(2, 230)
+                    tree.setColumnWidth(3, preference)
+                    self.assertEqual(tree.columnWidth(3), width)
+                    self.assertEqual(tree.columnWidth(2), 230)
+                    self.assertEqual(tree.header().sectionResizeMode(2), QHeaderView.Interactive)
+                edge = QPoint(tree.header().sectionViewportPosition(3) + width - 1, tree.header().height() // 2)
+                QTest.mousePress(tree.header().viewport(), Qt.LeftButton, Qt.NoModifier, edge)
+                QTest.mouseMove(tree.header().viewport(), edge + QPoint(60, 0))
+                QTest.mouseRelease(tree.header().viewport(), Qt.LeftButton, Qt.NoModifier, edge + QPoint(60, 0))
+                self.assertEqual(tree.columnWidth(3), width)
+        self.assertFalse(changes)
+        print("MAC widths (light, scale, pixels):", widths)
+
     def test_branch_contrast_gap_both_states_and_native_mouse_keyboard(self):
         tree = self.tree
         group = tree._items["g"]
@@ -161,17 +230,18 @@ class TargetTreeGeometryTests(unittest.TestCase):
                 pixels = [(x / ratio, image.pixelColor(x, y))
                           for y in range(round((rect.center().y() - 5) * ratio),
                                          round((rect.center().y() + 6) * ratio))
-                          for x in range(round(tree.indentation() * ratio))
+                          for x in range(round(tree.group_arrow_rect(tree.indexFromItem(group)).left() * ratio),
+                                         round((tree.group_arrow_rect(tree.indexFromItem(group)).right() + 1) * ratio))
                           if image.pixelColor(x, y) != background]
                 self.assertTrue(pixels, (light, expanded))
                 contrast = max(abs(color.lightness() - background.lightness()) for x, color in pixels)
                 self.assertGreater(contrast, 100, (light, expanded, contrast))
                 check = tree.checkbox_paint.indicator_rect(tree.indexFromItem(group, 0))
-                gap = check.left() - max(x for x, color in pixels) - 1
+                gap = min(x for x, color in pixels) - check.right() - 1
                 self.assertGreaterEqual(gap, 0)
                 # 分数缩放的原生箭头栅格化允许一个物理像素的边缘取整。
                 self.assertLessEqual(gap, 12 + 1 / ratio, (light, expanded, gap))
-                arrow = QPoint(tree.indentation() // 2, rect.center().y())
+                arrow = tree.group_arrow_rect(tree.indexFromItem(group)).center()
                 QTest.mousePress(tree.viewport(), Qt.LeftButton, Qt.NoModifier, arrow)
                 self.assertFalse(tree.checkbox_paint.active)
                 QTest.mouseRelease(tree.viewport(), Qt.LeftButton, Qt.NoModifier, arrow)
@@ -210,6 +280,65 @@ class TargetTreeGeometryTests(unittest.TestCase):
                     self.assertEqual(leaf.checkState(1), group.checkState(0))
             self.assertIsNone(leaf.data(0, Qt.CheckStateRole))
             self.assertTrue(group.isFirstColumnSpanned())
+
+    def test_new_group_immediate_checkbox_and_external_drop_both_expansion_states(self):
+        import tempfile
+        from pathlib import Path
+        from PySide6.QtCore import QMimeData, QUrl, QPointF
+        from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+        tree = self.tree
+        received = []
+        tree.filesDropped.connect(received.append)
+        with tempfile.TemporaryDirectory() as directory:
+            nested = Path(directory) / "nested"
+            nested.mkdir()
+            (nested / "mixed.22000").write_bytes(b"fixture")
+            (nested / "ignored.txt").write_bytes(b"unknown")
+            for light in (False, True):
+                self.theme(light)
+                new = TargetGroup("new", "Fresh folder " * 30)
+                target = CrackTarget(target_id="new-leaf", hash_file="new", group_id="new")
+                tree.set_targets((*self.targets, target), groups=(*self.groups, new))
+                group = tree._items["new"]
+                index = tree.indexFromItem(group)
+                check = tree.checkbox_paint.indicator_rect(index)
+                before = tree.viewport().grab(check).toImage()
+                QTest.mouseClick(tree.viewport(), Qt.LeftButton, Qt.NoModifier, check.center())
+                self.assertEqual(group.checkState(0), Qt.Checked)
+                self.assertNotEqual(before, tree.viewport().grab(check).toImage())
+                self.assertTrue(group.isExpanded())
+                self.assertGreater(tree.group_arrow_rect(index).left(), check.right())
+                name = group.text(0)
+                for expanded in (False, True):
+                    group.setExpanded(expanded)
+                    point = tree.visualRect(index).center()
+                    mime = QMimeData()
+                    mime.setUrls([QUrl.fromLocalFile(directory)])
+                    for event in (QDragEnterEvent(point, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier),
+                                  QDragMoveEvent(point, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier),
+                                  QDropEvent(QPointF(point), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)):
+                        QApplication.sendEvent(tree.viewport(), event)
+                        self.assertTrue(event.isAccepted(), (light, expanded, type(event)))
+                    self.assertEqual(tuple(map(Path, received[-1])), (Path(directory),))
+                    self.assertEqual(group.text(0), name)
+                tree.set_targets(self.targets, groups=self.groups)
+
+    def test_delete_and_password_selection_do_not_change_checkboxes(self):
+        tree = self.tree
+        targets = (replace(self.targets[0], status="cracked", selected=True), self.targets[1])
+        tree.set_targets(targets, groups=self.groups)
+        requested = []
+        tree.deleteRequested.connect(requested.append)
+        tree._select_password_status(False)
+        self.assertEqual(tree.selected_target_ids(), ("leaf",))
+        self.assertEqual(tree._items["root"].checkState(1), Qt.Checked)
+        self.assertEqual(tree._items["leaf"].checkState(1), Qt.Unchecked)
+        tree._items["g"].setSelected(True)
+        QTest.keyClick(tree, Qt.Key_Delete)
+        self.assertEqual(requested, [("leaf",)])
+        tree.set_targets(targets, busy=True, groups=self.groups)
+        QTest.keyClick(tree, Qt.Key_Delete)
+        self.assertEqual(len(requested), 1)
 
     def test_horizontal_scroll_uses_section_position_and_never_overpaints_status(self):
         tree = self.tree

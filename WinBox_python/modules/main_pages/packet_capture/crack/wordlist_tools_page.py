@@ -2,11 +2,11 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Slot
+from PySide6.QtCore import QEvent, Qt, QUrl, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QListWidgetItem, QProgressBar,
-                               QSpinBox, QSplitter, QVBoxLayout, QWidget)
+                               QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
 from modules.common_widgets.bounce_scroll_area import BounceScrollArea
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
@@ -26,6 +26,8 @@ class WordlistToolsPage(QWidget):
         self.service = owner.wordlist_tools
         self.setObjectName("wordlistToolsPage")
         self._disposed = False
+        self._height_window = None
+        self._expanded_height = False
         frame = QHBoxLayout(self)
         frame.setContentsMargins(0, 0, 0, 0)
         self.splitter = QSplitter(Qt.Horizontal, self)
@@ -54,12 +56,16 @@ class WordlistToolsPage(QWidget):
         self.scroll_area.setFrameShape(BounceScrollArea.NoFrame)
         self.content = QWidget(self.scroll_area)
         root = QVBoxLayout(self.content)
+        self._content_layout = root
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
         self.scroll_area.setWidget(self.content)
         outer.addWidget(self.scroll_area)
 
-        card, layout = create_capture_card(self.content, "字典去重")
+        card, layout = create_capture_card(self.content, "")
+        card.findChild(QLabel, "captureGroupTitle").hide()
+        margins = card.layout().contentsMargins()
+        card.layout().setContentsMargins(margins.left(), margins.top(), margins.right(), margins.bottom() - 5)
         self.operation = QComboBox(card)
         self.operation.setObjectName("captureComboBox")
         for label, key in (("多文件自动去重", "auto"), ("合并去重", "merge"), ("字典对比", "compare"),
@@ -80,19 +86,22 @@ class WordlistToolsPage(QWidget):
         pair = QHBoxLayout()
         pair.setSpacing(8)
         root.addLayout(pair)
-        sources = QWidget(self.content)
-        source_layout = QVBoxLayout(sources)
-        source_layout.setContentsMargins(0, 0, 0, 0)
-        source_layout.setSpacing(8)
-        pair.addWidget(sources, 3, Qt.AlignTop)
-        self.input_card, self.inputs = self._build_list(source_layout, "待处理字典", "参与处理的文本字典，可多选添加或拖入文件。", "inputs")
+        self.input_card, self.inputs = self._build_list(pair, "待处理字典", "参与处理的文本字典，可多选添加或拖入文件。", "inputs")
+        pair.setStretch(0, 1)
+        self.input_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        options = QWidget(self.content)
+        options_layout = QVBoxLayout(options)
+        options_layout.setContentsMargins(0, 0, 0, 0)
+        options_layout.setSpacing(8)
+        pair.addWidget(options, 1)
         self.target_card, target_layout = create_capture_card(self.content, "目标字典", "选择要过滤的文件，结果另存，原文件不变。")
+        self.target_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.target = QLineEdit(self.target_card)
         self.target.setObjectName("captureLineEdit")
         self.target_button = create_page_icon_button(self, ":/icons/images/icons/cil-folder-open.png", "选择一个要过滤并另存结果的目标字典。")
         target_layout.addLayout(create_path_row(self.target_card, "目标文件", self.target, self.target_button,
             "只选一个文件。结果另存到输出目录，参考字典和目标字典均不修改。"))
-        source_layout.addWidget(self.target_card)
+        options_layout.addWidget(self.target_card, 0, Qt.AlignTop)
 
         self.options_card, layout = create_capture_card(self.content, "输出与资源", "临时文件放在输出目录下；大字典需要足够的磁盘空间。")
         self.performance = QComboBox(self.options_card)
@@ -132,7 +141,8 @@ class WordlistToolsPage(QWidget):
         self.output_row = create_path_row(self.options_card, "输出目录", self.output_dir, self.output_button,
             "每次在此目录下创建唯一结果子目录；临时文件也放在此处，结束后清理。")
         layout.addLayout(self.output_row)
-        pair.addWidget(self.options_card, 2, Qt.AlignTop)
+        layout.addStretch(1)
+        options_layout.addWidget(self.options_card, 1)
         root.addStretch(1)
 
         # 状态和动作固定在滚动表单外，小窗口中停止按钮始终可见。
@@ -152,7 +162,7 @@ class WordlistToolsPage(QWidget):
             row.addWidget(button)
         outer.addLayout(row)
         self._load_preferences()
-        self.input_panel.heightChanged.connect(self._save_preferences)
+        self.input_panel.heightChanged.connect(self._save_input_height)
         for widget in (self.operation, self.split_mode, self.performance):
             widget.currentIndexChanged.connect(self._save_preferences)
         for widget in (self.memory_mb, self.split_parts, self.split_size_mb):
@@ -171,6 +181,37 @@ class WordlistToolsPage(QWidget):
             self._append_message(*entry)
         self.apply_snapshot(self.service.snapshot)
 
+    def showEvent(self, event):
+        """监听实际顶层窗口状态，切换标签后也能同步全屏布局。"""
+        super().showEvent(event)
+        window = self.window()
+        if window is not self._height_window:
+            if self._height_window is not None:
+                self._height_window.removeEventFilter(self)
+            self._height_window = window
+            window.installEventFilter(self)
+        self._sync_window_height()
+
+    def eventFilter(self, watched, event):
+        if watched is self._height_window and event.type() == QEvent.WindowStateChange:
+            self._sync_window_height()
+        return super().eventFilter(watched, event)
+
+    def _sync_window_height(self):
+        """最大化/全屏填充可用高度；普通窗口恢复显式偏好，不写配置。"""
+        window = self.window()
+        self._expanded_height = window.isMaximized() or window.isFullScreen()
+        self.input_panel.set_panel_height(None if self._expanded_height else self._normal_input_height)
+        self.input_panel.handle.setEnabled(not self._expanded_height)
+        self._content_layout.setStretch(1, int(self._expanded_height))
+        self._content_layout.setStretch(2, int(not self._expanded_height))
+
+    def _save_input_height(self, height):
+        """只保存普通窗口的手动高度，全屏伸展不覆盖用户偏好。"""
+        if not self._expanded_height:
+            self._normal_input_height = height
+            self._save_preferences()
+
     def _build_list(self, root, title, description, key):
         """装配多选列表，外部拖放复用既有字典列表组件。"""
         card, layout = create_capture_card(self.content, title, description)
@@ -178,14 +219,15 @@ class WordlistToolsPage(QWidget):
             card, layout, lambda paths: self._append_paths(key, paths),
             lambda: self._choose_inputs(key), lambda: self._remove_inputs(key),
             "拖入本地文本文件；Ctrl/Shift 可多选，Delete 移除选中引用，不删除磁盘文件。",
-            lambda: self._clear_inputs(key))
+            lambda: self._clear_inputs(key), minimum_height=200)
         root.addWidget(card)
         self.input_panel = widget.parentWidget()
         return card, widget
 
     def _load_preferences(self):
         data = self.service.preferences
-        self.input_panel.set_panel_height(data["input_table_height"])
+        self._normal_input_height = data["input_table_height"]
+        self.input_panel.set_panel_height(self._normal_input_height)
         for key in ("operation", "split_mode", "performance"):
             widget = getattr(self, key)
             widget.setCurrentIndex(widget.findData(data[key]))
@@ -208,7 +250,7 @@ class WordlistToolsPage(QWidget):
         data.update(operation=self.operation.currentData(), split_mode=self.split_mode.currentData(),
                     output_dir=self.output_dir.text().strip(), target=self.target.text().strip(),
                     performance=self.performance.currentData(), splitter_sizes=self.service.preferences["splitter_sizes"],
-                    input_table_height=self.input_panel.panel_height)
+                     input_table_height=self._normal_input_height)
         for key in ("inputs",):
             widget = getattr(self, key)
             data[key] = [widget.item(index).data(Qt.UserRole) for index in range(widget.count())]
@@ -359,6 +401,9 @@ class WordlistToolsPage(QWidget):
         if self._disposed:
             return
         self._disposed = True
+        if self._height_window is not None:
+            self._height_window.removeEventFilter(self)
+            self._height_window = None
         self.service.snapshotChanged.disconnect(self.apply_snapshot)
         self.service.messageGenerated.disconnect(self._append_message)
         self.stop_button.clicked.disconnect(self.service.stop_async)

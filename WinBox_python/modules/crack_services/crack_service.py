@@ -40,6 +40,7 @@ class CrackService(QObject, TargetGroupsMixin):
     targetsChanged = Signal()
     resultDirectoryRequested = Signal(str)
     importPrepared = Signal(object)
+    importDirectoriesChanged = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -60,6 +61,10 @@ class CrackService(QObject, TargetGroupsMixin):
         self._pending_import = None
         self._import_groups = ()
         self._import_membership = {}
+        self._import_roots = ()
+        self._deferred_imports = []
+        self._resuming_imports = False
+        self._cleanup_protected = ()
         self._target_started_at = 0.0
         self._compute_started_at = None
         self._compute_seconds = 0.0
@@ -71,7 +76,7 @@ class CrackService(QObject, TargetGroupsMixin):
         from modules.cache_maintenance import CacheMaintenance
         self.cache_maintenance = CacheMaintenance(self)
         self.startup_maintenance = None
-        self.cache_maintenance.activityChanged.connect(self.activityChanged)
+        self.cache_maintenance.activityChanged.connect(self._on_maintenance_activity)
         self.cache_maintenance.warning.connect(self.messageGenerated)
         from .wordlist_tools_service import WordlistToolsService
         self.wordlist_tools = WordlistToolsService(self)
@@ -91,6 +96,28 @@ class CrackService(QObject, TargetGroupsMixin):
         if self._background_job is not None and self._background_job.kind == "power":
             self._background_job.cancel.set()
         self.activityChanged.emit()
+
+    def _on_maintenance_activity(self):
+        """维护槽也影响可编辑状态，结束后立即解除表格的旧禁用状态。"""
+        if not self.maintenance_active:
+            self._cleanup_protected = ()
+        self._resume_deferred_imports()
+        self.snapshotChanged.emit(self.snapshot)
+        self.activityChanged.emit()
+
+    def _resume_deferred_imports(self):
+        """任务释放后继续已接收的导入；同步启动失败不递归调度。"""
+        if self._resuming_imports:
+            return
+        self._resuming_imports = True
+        try:
+            while self._deferred_imports and not self.is_busy and not self._shutting_down:
+                paths, settings, group_id = self._deferred_imports.pop(0)
+                if self.prepare_import_async(paths, settings, group_id):
+                    break
+                self.messageGenerated.emit("排队导入未启动，请检查目标分组和当前错误信息后重新拖入。", "warning")
+        finally:
+            self._resuming_imports = False
 
     def configure_state(self, settings_manager):
         """绑定持久存储一次；页面释放后仍由服务保存，迁移旧名单。"""
@@ -153,6 +180,15 @@ class CrackService(QObject, TargetGroupsMixin):
         return self.cache_maintenance.active or bool(self.startup_maintenance and self.startup_maintenance.active)
 
     @property
+    def target_cleanup_only(self):
+        """只清理已删除目标时允许继续删除；新执行仍等清理队列结束。"""
+        return (self.cache_maintenance.active and not self._shutting_down and not self._worker
+                and not self._background_job and self._pending_import is None
+                and self.snapshot.task_state in {"idle", "failed"}
+                and not self.wordlist_tools.has_running_task and not self.handshake_conversion.has_running_task
+                and not (self.startup_maintenance and self.startup_maintenance.active))
+
+    @property
     def has_activity(self):
         """聚合独立任务槽，仅供常驻生命周期与退出等待使用。"""
         return self.is_busy or self.wordlist_tools.is_busy or self.handshake_conversion.is_busy
@@ -199,14 +235,30 @@ class CrackService(QObject, TargetGroupsMixin):
 
     def prepare_import_async(self, paths, settings, group_id=""):
         """文件按钮与拖放共用后台准备；确认期间继续持有导入任务槽。"""
-        if self.is_busy or self._shutting_down or self._state_error:
+        paths = tuple(paths)
+        if not paths:
             return False
+        if self.target_cleanup_only and not self._state_error:
+            self._deferred_imports.append((tuple(paths), dict(settings or {}), group_id))
+            self.messageGenerated.emit("导入已排队，后台清理完成后会自动开始，无需再次拖入。", "info")
+            return True
+        if self.is_busy or self._shutting_down:
+            self.messageGenerated.emit("导入未开始：当前任务或清理尚未结束，或程序正在退出，请稍后重试。", "warning")
+            return False
+        if self._state_error:
+            if self._state_store is None:
+                self.messageGenerated.emit(self._state_error, "error")
+                return False
+            if not self._persist_targets(recover=True):
+                return False
         if group_id and group_id not in {g.group_id for g in self.snapshot.groups}:
+            self.messageGenerated.emit("导入未开始：目标分组已不存在，请重新选择分组。", "warning")
             return False
         self._pending_import = dict(settings or {})
-        return self._start_background("intake", (tuple(paths), group_id))
+        self._import_roots = tuple(paths)
+        return self._start_background("intake", (self._import_roots, group_id))
 
-    def finish_import_preparation(self, prepared, ssid_map=None, accepted=True):
+    def finish_import_preparation(self, prepared, ssid_map=None, accepted=True, unverified_paths=()):
         """确认返回后复核准备结果身份；取消不创建分组。"""
         if prepared is not self._pending_import:
             return False
@@ -214,10 +266,16 @@ class CrackService(QObject, TargetGroupsMixin):
         cancelled = not accepted or self._shutting_down or self.snapshot.task_state == "stopping"
         self.snapshot = replace(self.snapshot, task_state="idle", progress=CrackProgress())
         if cancelled:
+            self._resume_deferred_imports()
             self.snapshotChanged.emit(self.snapshot)
             self.activityChanged.emit()
             return False
         entries, folders, suggestions, notes, _diagnostics, settings = prepared
+        from .capture_import_warning import CaptureImportWarning
+        unverified = {p: _diagnostics[p] for p, _g in entries
+                      if p in unverified_paths and isinstance(_diagnostics.get(p), CaptureImportWarning)}
+        entries = [(p, g) for p, g in entries if not isinstance(_diagnostics.get(p), CaptureImportWarning)
+                   or p in unverified]
         groups = list(self.snapshot.groups)
         for group in folders:
             groups.append(replace(group, name=unique_group_name(group.name, groups)))
@@ -226,9 +284,10 @@ class CrackService(QObject, TargetGroupsMixin):
         suggestions = dict(suggestions, **dict(ssid_map or {}))
         for note in notes:
             self.messageGenerated.emit(note, "warning")
-        return self.import_files_async([p for p, _g in entries], settings, suggestions)
+        return self.import_files_async([p for p, _g in entries], settings, suggestions,
+                                       unverified_captures=unverified)
 
-    def import_files_async(self, paths, settings, ssid_map=None, group_id=""):
+    def import_files_async(self, paths, settings, ssid_map=None, group_id="", unverified_captures=None):
         """后台校验导入并追加到队列；界面不阻塞，主线程不碰文件解析。"""
 
         if self._shutting_down or self.is_busy or self._state_error:
@@ -241,17 +300,18 @@ class CrackService(QObject, TargetGroupsMixin):
         if not self._import_membership and not self._import_groups:
             self._import_membership = {str(Path(p)): group_id for p in paths}
         return self._start_background("import", (tuple(paths), work, options.get("output_dir", ""),
-                                                  dict(ssid_map or {}), self.snapshot.targets))
+                                                  dict(ssid_map or {}), self.snapshot.targets,
+                                                  dict(unverified_captures or {})))
 
     def remove_targets(self, indexes):
         """提交稳定目标删除后后台清理自有缓存，原始来源与结果文件保留。"""
 
-        if self.is_busy:
+        if self.is_busy and not self.target_cleanup_only:
             self.messageGenerated.emit("队列运行期间不能删除目标，请先停止。", "warning")
             return 0
         kept = [item for item in self.snapshot.targets if item.target_id not in set(indexes)]
         removed = len(self.snapshot.targets) - len(kept)
-        return removed if self._commit_structure(targets=kept) else 0
+        return removed if self._commit_structure(targets=kept, allow_busy=self.target_cleanup_only) else 0
 
     def clear_targets(self):
         """清空未开始的目标，保留正在跑的；返回清掉条数，主线程调用。"""
@@ -275,7 +335,7 @@ class CrackService(QObject, TargetGroupsMixin):
             self.settingsMessageGenerated.emit("hashcat 路径为空，请先在跑包设置中选择 hashcat.exe。", "warning")
             return False
 
-        return self._start_background("probe", (resolved,))
+        return self._start_background("probe", (resolved, dict(settings or {})))
 
     def benchmark_async(self, exe, settings=None):
         """后台跑 hashcat 基准（-m 22000），结果进信息窗；耗时约半分钟。"""
@@ -292,7 +352,7 @@ class CrackService(QObject, TargetGroupsMixin):
                 f"hashcat 不存在：{resolved or '（空路径）'}，请在跑包设置中重选。", "warning")
             return False
 
-        return self._start_background("benchmark", (resolved,))
+        return self._start_background("benchmark", (resolved, dict(settings or {})))
 
     def _start_background(self, kind, arguments):
         """登记互斥和取消句柄后启动，结果只在服务所属线程合并。"""
@@ -374,7 +434,22 @@ class CrackService(QObject, TargetGroupsMixin):
                 for note in notes:
                     self.messageGenerated.emit(note, "info")
                 self.messageGenerated.emit(f"导入完成：实际新增 {len(targets) if committed else 0} 个信号，跳过 {skipped} 个重复信号。",
-                                           "success" if committed else "error")
+                                           ("success" if targets else "warning") if committed else "error")
+                if isinstance(job.result, ImportResult):
+                    self.messageGenerated.emit(f"文件汇总：成功 {len(job.result.successful_sources)}，失败 {len(job.result.failed_sources)}。",
+                                               "warning" if job.result.failed_sources else "info")
+                    if committed and job.result.successful_sources:
+                        from modules.config_manager import make_portable_path
+                        successful = {Path(p) for p in job.result.successful_sources}
+                        directories = {}
+                        for raw in self._import_roots:
+                            root = Path(raw)
+                            if root in successful:
+                                directories["import_dir"] = make_portable_path(root.parent)
+                            elif any(root in path.parents for path in successful):
+                                directories["import_folder_dir"] = make_portable_path(root)
+                        if directories:
+                            self.importDirectoriesChanged.emit(directories)
             elif job.kind == "intake":
                 self._pending_import = (*job.result, self._pending_import)
                 self.snapshot = replace(self.snapshot, task_state="starting", progress=CrackProgress(title="等待导入确认"))
@@ -382,7 +457,9 @@ class CrackService(QObject, TargetGroupsMixin):
                 self.importPrepared.emit(self._pending_import)
             elif job.kind == "probe":
                 version, devices, warnings = job.result
-                self.snapshot = replace(self.snapshot, devices=tuple(devices), hashcat_version=version)
+                settings = job.arguments[1] if len(job.arguments) > 1 and isinstance(job.arguments[1], dict) else {}
+                self.snapshot = replace(self.snapshot, devices=tuple(devices), hashcat_version=version,
+                    gpu_requested_cuda=CaptureSettingsManager._bool(settings.get("use_cuda"), False))
                 self.devicesChanged.emit(tuple(devices))
                 if version:
                     settings_channel.emit(f"hashcat {version}，检测到 {len(devices)} 个计算设备。", "success" if devices else "warning")
@@ -407,6 +484,7 @@ class CrackService(QObject, TargetGroupsMixin):
             self._background_job = None
         if job.kind == "intake" and (cancelled or job.error):
             self._pending_import = None
+        self._resume_deferred_imports()
         self.snapshotChanged.emit(self.snapshot)
         self.activityChanged.emit()
 
@@ -430,6 +508,7 @@ class CrackService(QObject, TargetGroupsMixin):
                 return False
         from copy import deepcopy
         options = deepcopy(settings or {})
+        options.update(CaptureSettingsManager.normalize_gpu_settings(options))
         options.update(CaptureSettingsManager.normalize_dictionary_presets(options))
         self.update_preferences(options)
         cpu_only = options.get("compute_mode") == "cpu"
@@ -575,6 +654,7 @@ class CrackService(QObject, TargetGroupsMixin):
                 "processed": item.processed,
                 "target_id": item.target_id,
                 "group_id": item.group_id,
+                "completed_preset_ids": list(item.completed_preset_ids),
             }
             for item in self.snapshot.targets
         ]
@@ -616,6 +696,7 @@ class CrackService(QObject, TargetGroupsMixin):
                     processed=processed,
                     target_id=str(entry.get("target_id") or uuid4().hex),
                     group_id=str(entry.get("group_id") or ""),
+                    completed_preset_ids=tuple(entry.get("completed_preset_ids", ())),
                 ))
                 from .state_store import legacy_final_password
                 self._final_passwords[items[-1].target_id] = (
@@ -628,20 +709,34 @@ class CrackService(QObject, TargetGroupsMixin):
             self.snapshotChanged.emit(self.snapshot)
 
     def reset_targets(self, indexes):
-        """中断目标沿用断点；已完成目标显式重跑时换新尝试身份，保留旧文件。"""
+        """仅清除显示状态，保留密码、勾选、尝试身份及全部完成记录。"""
 
         if self.is_busy:
             return
         wanted = set(indexes or ())
         targets = [
-            replace(item, status="interrupted" if item.status == "interrupted" else "pending", note="待跑。", selected=True,
-                    processed=item.processed if item.status not in {"cracked", "exhausted"} else False,
-                    found_dictionary="" if item.status in {"cracked", "exhausted"} else item.found_dictionary,
-                    attempt=item.attempt + (item.status in {"cracked", "exhausted"}))
+            replace(item, status="pending", note="待跑。")
             if item.target_id in wanted and item.status != "running" else item
             for index, item in enumerate(self.snapshot.targets)
         ]
         return self._commit_structure(targets=targets)
+
+    def clear_preset_history(self, identities):
+        """显式清历史才开启新尝试，旧会话文件保留但不再作为跳过证据。"""
+        if self.is_busy:
+            return False
+        wanted = set(identities)
+        changed = self._commit_structure(targets=tuple(
+            replace(t, completed_preset_ids=(), attempt=t.attempt + 1, progress=CrackProgress(),
+                    elapsed_seconds=0, processed=False) if t.target_id in wanted else t
+            for t in self.snapshot.targets))
+        if changed:
+            import os
+            paths = {os.path.normcase(str(Path(t.hash_file).resolve())) for t in self.snapshot.targets
+                     if t.target_id in wanted}
+            self._eta_stats = {key: value for key, value in self._eta_stats.items()
+                               if key[0][0] not in paths}
+        return changed
 
     def set_target_selected(self, target_id, selected):
         """按目标 ID 修改勾选，运行中冻结目标选择。"""
@@ -652,18 +747,26 @@ class CrackService(QObject, TargetGroupsMixin):
             replace(item, selected=bool(selected)) if item.target_id == target_id else item
             for item in self.snapshot.targets))
 
-    def clear_finished(self):
-        """清空已跑出/已跑完的目标，返回条数。"""
+    def clear_finished(self, status):
+        """只移除明确指定终态的目标，返回条数。"""
 
-        if self.is_busy:
+        if self.is_busy or status not in {"cracked", "exhausted"}:
             return 0
-        kept = [item for item in self.snapshot.targets if item.status not in {"cracked", "exhausted"}]
+        kept = [item for item in self.snapshot.targets if item.status != status]
         removed = len(self.snapshot.targets) - len(kept)
         return removed if self._commit_structure(targets=kept) else 0
 
     # ---------------- worker 回调（主线程） ----------------
 
     def _on_progress(self, payload):
+        if payload.get("event") == "preset_completed":
+            wanted = payload["target_id"]
+            self.snapshot = replace(self.snapshot, targets=tuple(
+                replace(t, completed_preset_ids=tuple(dict.fromkeys((*t.completed_preset_ids, *payload["ids"]))))
+                if t.target_id == wanted else t for t in self.snapshot.targets))
+            self._persist_targets()
+            self.snapshotChanged.emit(self.snapshot)
+            return
         if payload.get("event") == "eta":
             payload = {key: payload[key] for key in ("target_eta", "detail") if key in payload}
         snapshot = self.snapshot
@@ -983,6 +1086,7 @@ class CrackService(QObject, TargetGroupsMixin):
         """应用退出时请求取消；运行时等 activityChanged 确认清理完成。"""
 
         self._shutting_down = True
+        self._deferred_imports.clear()
         self.completion_action.shutdown()
         self.wordlist_tools.shutdown()
         self.handshake_conversion.shutdown()
@@ -1008,6 +1112,9 @@ class _CrackQueueWorker(QObject):
         self._dictionaries = list(dictionaries)
         self._mask = mask
         self._options = dict(options)
+        from .gpu_backend import GpuBackendPolicy
+        gpu = CaptureSettingsManager.normalize_gpu_settings(options)
+        self._gpu_policy = GpuBackendPolicy(gpu["use_cuda"], gpu["gpu_identity"], bool(gpu["gpu_device"]))
         service._last_options = dict(options)
         from .wordlist_process import ProcessCancellation
         self._cancel = ProcessCancellation()
@@ -1051,7 +1158,23 @@ class _CrackQueueWorker(QObject):
         recovery = TimeoutRecovery()
         try:
             from .dictionary_availability import preflight_sources
-            report = preflight_sources(self._dictionaries, self._cancel)
+            from .dictionary_sources import TEXT_SUFFIXES
+            from .dictionary_completion import DictionaryCompletion
+            from .dictionary_availability import path_key
+            plans = [self._build_plan(target, index) for target, index in zip(self._targets, self._indexes)]
+            completed, sources = [], []
+            for source in self._dictionaries:
+                name = source["path"] if isinstance(source, dict) else source
+                path = CaptureSettingsManager.resolve_path(name)
+                if (path.suffix.lower() in TEXT_SUFFIXES and all(
+                        DictionaryCompletion(plan, (path_key(path), "")).exists() for plan in plans)):
+                    completed.append(str(path))
+                else:
+                    sources.append(source)
+            report = preflight_sources(sources, self._cancel)
+            report["paths"] = tuple(dict.fromkeys((*completed, *report["paths"])))
+            report["roots"].update({path_key(path): (path_key(path),) for path in completed})
+            self._source_roots = report["roots"]
             self._dictionaries = report["paths"]
             self._skipped_sources.update(report["failures"])
             self.preflightReady.emit(report)
@@ -1065,10 +1188,15 @@ class _CrackQueueWorker(QObject):
                     break
                 target = self._targets[position]
                 if recovery.checking_next:
-                    self.message.emit("正在检查下一目标是否可用；本目标仅执行一次，再次状态超时将停止整个队列。", "warning")
+                    self.message.emit("正在检查下一目标是否可用；本目标仅执行一次，仍然失败才停止整个队列。", "warning")
                 self.targetStarted.emit(target.target_id)
                 self.message.emit(f"开始第 {position + 1}/{len(self._indexes)} 个：{target.ssid or Path(target.source).name}。", "info")
-                plan = self._build_plan(target, index)
+                plan = replace(plans[position], dictionaries=tuple(self._dictionaries))
+                from .preset_completion import PresetCompletion
+                completion = PresetCompletion(plan, self._options, self._source_roots,
+                    lambda ids: self.progress.emit({"event": "preset_completed", "target_id": target.target_id, "ids": ids}))
+                plan.completion_callback = completion.update
+                completion.update()
                 runner_type = NativeCpuRunner if plan.cpu_only else HashcatRunner
                 box = recovery.run(self, plan, runner_type)
                 if self._skipped_sources and not box.get("cracked") and not box.get("error"):
@@ -1142,6 +1270,8 @@ class _CrackQueueWorker(QObject):
             workload=workload,
             cpu_threads=cpu_threads,
             cpu_only=cpu_only,
+            use_cuda=self._gpu_policy.use_cuda if not cpu_only else False,
+            gpu_policy=self._gpu_policy if not cpu_only else None,
             session_name=f"wb-{identity}",
             session_dir=session_dir,
             potfile=session_dir / "hashcat.potfile",

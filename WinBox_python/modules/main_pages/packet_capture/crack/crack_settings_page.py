@@ -139,7 +139,7 @@ class DictionaryListWidget(_LocalDictionaryDrop, QListWidget):
             super().keyPressEvent(event)
 
 
-def add_source_file_list(parent, layout, add_paths, choose_files, remove_selected, tooltip, clear_all):
+def add_source_file_list(parent, layout, add_paths, choose_files, remove_selected, tooltip, clear_all, *, minimum_height=240):
     """装配工具页共用的来源列表和横排按钮；回调负责各页面的校验与保存。"""
     widget = DictionaryListWidget(parent, add_paths)
     widget.setObjectName("crackDictionaryList")
@@ -148,7 +148,7 @@ def add_source_file_list(parent, layout, add_paths, choose_files, remove_selecte
     widget.setToolTip(tooltip)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(6)
-    layout.addWidget(ResizableListPanel(widget, parent))
+    layout.addWidget(ResizableListPanel(widget, parent, minimum_height=minimum_height))
     row = QHBoxLayout()
     add = create_page_text_button(parent, "添加文件", tooltip)
     remove = create_page_text_button(parent, "移除选中", "只移除列表中选中的引用，不删除文件。")
@@ -384,6 +384,10 @@ class CrackSettingsPage(QWidget):
         self.gpu_combo = AdaptiveGpuCombo(card)
         self.gpu_combo.setObjectName("captureComboBox")
         self.gpu_combo.setToolTip("一台电脑有多块显卡时选其中一块；自动用第一块。")
+        self.use_cuda = QCheckBox("使用CUDA", card)
+        self.use_cuda.setObjectName("captureCheckBox")
+        self.use_cuda.setToolTip("默认关闭，GPU 使用 OpenCL。仅 NVIDIA 支持 CUDA，开启需确认 Toolkit、NVRTC 和驱动兼容；"
+                                "已知 CUDA 初始化错误会自动回退 OpenCL 一次。CPU 模式不生效，但保留偏好。")
         self.compute_group = QButtonGroup(card)
         self.compute_group.setExclusive(True)
         row = QHBoxLayout()
@@ -396,12 +400,42 @@ class CrackSettingsPage(QWidget):
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(16)
             row.addWidget(combo)
+        row.addWidget(self.use_cuda)
         row.addStretch(1)
         layout.addLayout(row)
         root.addWidget(card)
         self.compute_group.buttonToggled.connect(self._on_compute_mode_changed)
         self.cpu_core_combo.currentIndexChanged.connect(lambda _index: self.settingsChanged.emit())
-        self.gpu_combo.currentIndexChanged.connect(lambda _index: self.settingsChanged.emit())
+        self.gpu_combo.currentIndexChanged.connect(self._on_gpu_changed)
+        self.use_cuda.clicked.connect(self._on_cuda_clicked)
+
+    def _on_cuda_clicked(self, checked):
+        """只在用户开启时确认；模态等待和取消期间保持配置关闭，回显不触发。"""
+        from PySide6.QtCore import QSignalBlocker
+        from modules.common_widgets.common_dialogs import ConfirmDialog
+        if checked:
+            with QSignalBlocker(self.use_cuda):
+                self.use_cuda.setChecked(False)
+            dialog = ConfirmDialog("启用 CUDA", "CUDA 仅适用于兼容的 NVIDIA 显卡，AMD/Intel 显卡请使用 OpenCL。\n\n"
+                "必须安装与显卡和 Hashcat 兼容的 NVIDIA 驱动、CUDA Toolkit 及 NVRTC 运行库；缺失或版本不匹配会导致运行报错。", self.window(), yes_text="启用 CUDA")
+            accepted = dialog.exec() == dialog.Accepted
+            dialog.deleteLater()
+            if not accepted or self.service.is_busy:
+                self.settingsChanged.emit()
+                return
+            with QSignalBlocker(self.use_cuda):
+                self.use_cuda.setChecked(True)
+        self._saved_gpu_device = self._saved_gpu_identity = self._saved_gpu_backend = ""
+        with QSignalBlocker(self.gpu_combo):
+            self.gpu_combo.setCurrentIndex(-1)
+        self._apply_devices(())
+
+    def _on_gpu_changed(self, _index):
+        """保存编号的同时保存物理身份和枚举后端，自动选择清掉旧绑定。"""
+        self._saved_gpu_device = str(self.gpu_combo.currentData() or "")
+        self._saved_gpu_identity = str(self.gpu_combo.currentData(Qt.UserRole + 1) or "")
+        self._saved_gpu_backend = str(self.gpu_combo.currentData(Qt.UserRole + 2) or "")
+        self.settingsChanged.emit()
 
     def _on_compute_mode_changed(self, button, checked):
         """单选切换时联动下拉可用态。"""
@@ -420,6 +454,7 @@ class CrackSettingsPage(QWidget):
         self.cpu_core_combo.setEnabled(cpu)
         self.gpu_combo.setEnabled(not cpu)
         self.workload_combo.setEnabled(not cpu)
+        self.use_cuda.setEnabled(not cpu and not self.service.is_busy)
 
     def _build_run_card(self, parent, root):
         card, layout = create_capture_card(parent, "跑包策略", "档位越高越快，机器越卡；掩码为空则只跑字典。")
@@ -458,26 +493,41 @@ class CrackSettingsPage(QWidget):
     def _apply_devices(self, devices):
         """按探测快照重建显卡下拉，保留用户选择的计算模式。"""
 
-        gpus = [item for item in (devices or ()) if item.kind == "gpu"]
-        current = self.gpu_combo.currentData()
+        from modules.crack_services.gpu_backend import physical_device_key
+        requested = "cuda" if self.use_cuda.isChecked() else "opencl"
+        snapshot = self.service.snapshot
+        if (getattr(snapshot, "gpu_requested_cuda", False) == self.use_cuda.isChecked()
+                and devices and all(d.backend.lower() == "opencl" for d in devices)):
+            requested = "opencl"
+        gpus = [item for item in (devices or ()) if item.kind == "gpu" and item.backend.lower() == requested]
         saved = getattr(self, "_saved_gpu_device", "")
+        identity = getattr(self, "_saved_gpu_identity", "")
+        backend = getattr(self, "_saved_gpu_backend", "")
         self.gpu_combo.blockSignals(True)
         try:
             self.gpu_combo.clear()
             self.gpu_combo.addItem("自动（第一块）", "")
             for device in gpus:
                 self.gpu_combo.addItem(f"{device.name}（{device.backend or 'GPU'}）", device.device_id)
-            if saved and self.gpu_combo.findData(saved) < 0:
+                row = self.gpu_combo.count() - 1
+                self.gpu_combo.setItemData(row, physical_device_key(device), Qt.UserRole + 1)
+                self.gpu_combo.setItemData(row, device.backend.lower(), Qt.UserRole + 2)
+            matches = [row for row in range(1, self.gpu_combo.count())
+                       if identity and self.gpu_combo.itemData(row, Qt.UserRole + 1) == identity]
+            if len(matches) == 1:
+                self.gpu_combo.setCurrentIndex(matches[0])
+            elif saved:
                 self.gpu_combo.addItem(f"设备 {saved}（待检测）", saved)
-            for wanted in (current, saved):
-                if wanted and self.gpu_combo.findData(wanted) >= 0:
-                    self.gpu_combo.setCurrentIndex(self.gpu_combo.findData(wanted))
-                    break
+                row = self.gpu_combo.count() - 1
+                self.gpu_combo.setItemData(row, identity, Qt.UserRole + 1)
+                self.gpu_combo.setItemData(row, backend, Qt.UserRole + 2)
+                self.gpu_combo.setCurrentIndex(row)
         finally:
             self.gpu_combo.blockSignals(False)
         for row in range(self.gpu_combo.count()):
             self.gpu_combo.setItemData(row, self.gpu_combo.itemText(row), Qt.ToolTipRole)
         self.gpu_combo.setToolTip(self.gpu_combo.currentText())
+        self._on_gpu_changed(self.gpu_combo.currentIndex())
 
     def _apply_busy_state(self, snapshot):
         """按后台状态锁定检测/基准按钮并改字，结束自动恢复；只读快照。"""
@@ -489,6 +539,7 @@ class CrackSettingsPage(QWidget):
         busy = snapshot is not None and snapshot.task_state in {"starting", "running", "paused", "stopping"}
         self._set_button_busy(self.probe_button, busy, probing, "检测设备", "检测中…")
         self._set_button_busy(self.bench_button, busy, benching, "性能测试", "测试中…")
+        self.use_cuda.setEnabled(not busy and self.gpu_radio.isChecked())
 
     @staticmethod
     def _set_button_busy(button, busy, active, idle_text, busy_text):
@@ -504,9 +555,12 @@ class CrackSettingsPage(QWidget):
 
         blockers = [QSignalBlocker(widget) for widget in (
             self, self.compute_group, self.cpu_radio, self.gpu_radio, self.cpu_core_combo,
-            self.gpu_combo, self.workload_combo, self.auto_open_dir,
+            self.gpu_combo, self.workload_combo, self.auto_open_dir, self.use_cuda,
         )]
         data = settings if isinstance(settings, dict) else {}
+        from modules.config_services.capture_settings_manager import CaptureSettingsManager
+        data = dict(data, **CaptureSettingsManager.normalize_gpu_settings(data))
+        self.use_cuda.setChecked(data["use_cuda"])
         if self.settings_splitter is not None:
             self.settings_splitter.setSizes(data.get("settings_splitter_sizes", [825, 375]))
         try:
@@ -516,6 +570,8 @@ class CrackSettingsPage(QWidget):
             shown = str(data.get("hashcat_path", "") or "")
         self.hashcat_path.setText(shown)
         self._saved_gpu_device = str(data.get("gpu_device", "") or "")
+        self._saved_gpu_identity = data["gpu_identity"]
+        self._saved_gpu_backend = data["gpu_backend"]
         if str(data.get("compute_mode", "gpu") or "gpu") == "cpu":
             self.cpu_radio.setChecked(True)
         else:
@@ -551,6 +607,9 @@ class CrackSettingsPage(QWidget):
             "hashcat_path": portable_path,
             "compute_mode": "cpu" if self.cpu_radio.isChecked() else "gpu",
             "gpu_device": str(self.gpu_combo.currentData() or ""),
+            "use_cuda": self.use_cuda.isChecked(),
+            "gpu_identity": str(self.gpu_combo.currentData(Qt.UserRole + 1) or ""),
+            "gpu_backend": str(self.gpu_combo.currentData(Qt.UserRole + 2) or ""),
             "workload": self.workload_combo.currentIndex() + 1,
             "cpu_threads": int(self.cpu_core_combo.currentData() or 0),
             "settings_splitter_sizes": self.settings_splitter.sizes() if self.settings_splitter else [825, 375],

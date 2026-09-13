@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
         QMainWindow.__init__(self)
         self.runtime = runtime
         self._runtime_disposing = False
+        self._window_control_hotkeys = None
 
         # 设置为全局控件
         # ///////////////////////////////////////////////////////////////
@@ -271,6 +272,7 @@ class MainWindow(QMainWindow):
         self._apply_logo()
         # 所有主题和页面样式准备完成后再显示，避免启动首帧露出亮色外壳和暗色页面的混合状态。
         self.show()
+        self._start_window_control_hotkeys()
         # 首帧显示完成后再后台检查默认出站策略，绝不占用 Qt 主线程。
         self._firewall_start_timer = QTimer(self)
         self._firewall_start_timer.setSingleShot(True)
@@ -1642,7 +1644,6 @@ class MainWindow(QMainWindow):
         返回值：无。
         副作用：可能通过 RPC shutdown 或进程 kill 结束 aria2c.exe。
         """
-
         if self.runtime:
             if self._runtime_disposing:
                 super().closeEvent(event)
@@ -1660,6 +1661,7 @@ class MainWindow(QMainWindow):
                 return
             # exit_application 负责停止常驻功能、下载服务、托盘和单实例服务；不能只调用
             # QMainWindow.close()，否则常驻运行时仍可能留在后台。
+            self._stop_window_control_hotkeys()
             self.runtime.exit_application()
             event.ignore()
             return
@@ -1675,7 +1677,60 @@ class MainWindow(QMainWindow):
             # 退出阶段不能因为清理失败阻止窗口关闭；详细原因留给控制台/调试器。
             print(f"关闭 aria2 失败：{exc}")
         # 防火墙规则持久化，关闭时不做清理
+        self._stop_window_control_hotkeys()
         super().closeEvent(event)
+
+    def _start_window_control_hotkeys(self):
+        """启用无边框窗口的 Win+Up/Win+Down 窗口控制快捷键。
+
+        无边框窗口没有系统非客户区，Aero 贴靠热键不生效；由低层键盘钩子
+        在前台时接管。启动失败仅打印原因，不影响主窗口正常使用。
+        """
+        try:
+            from modules.platform_services.window_control_hotkeys import WindowControlHotkeys
+
+            if getattr(self, "_window_control_hotkeys", None) is not None:
+                return
+            service = WindowControlHotkeys(self)
+            service.actionGained.connect(self._on_window_control_hotkey, Qt.QueuedConnection)
+            if service.start(int(self.winId())):
+                self._window_control_hotkeys = service
+            else:
+                service.deleteLater()
+        except Exception as exc:
+            print(f"启用窗口控制快捷键失败：{exc}")
+
+    def _on_window_control_hotkey(self, action):
+        """处理 Win+Up/Win+Down：最大化、还原或按常驻规则最小化。
+
+        参数：action 是 "win_up" 或 "win_down"。
+        返回值：无。
+        副作用：修改窗口状态并同步标题栏最大化按钮与缩放边框。
+        调用限制：仅由 WindowControlHotkeys 信号在窗口前台时触发。
+        """
+        if not self.isVisible():
+            return
+        maximized = UIFunctions.returStatus(self)
+        if action == "win_up":
+            if not maximized:
+                UIFunctions.maximize_restore(self)
+            return
+        if maximized:
+            UIFunctions.maximize_restore(self)
+            return
+        minimize_handler = getattr(self, "minimize_to_tray", None)
+        if callable(minimize_handler):
+            minimize_handler()
+        else:
+            self.showMinimized()
+
+    def _stop_window_control_hotkeys(self):
+        """卸载窗口控制钩子；待机释放和退出前必须调用。"""
+        service = getattr(self, "_window_control_hotkeys", None)
+        if service is not None:
+            service.stop()
+            service.deleteLater()
+            self._window_control_hotkeys = None
 
     def _close_button_action(self):
         """读取关闭按钮的持久化行为，旧配置或无效值回退为首次询问。"""
@@ -1749,6 +1804,7 @@ class MainWindow(QMainWindow):
         """
         self._runtime_disposing = True
         self._page_idle_reclaimer.stop_all()
+        self._stop_window_control_hotkeys()
         if self.packet_capture_page is not None:
             self.packet_capture_page.dispose()
         if self.settings_window is not None: self.settings_window.hide()

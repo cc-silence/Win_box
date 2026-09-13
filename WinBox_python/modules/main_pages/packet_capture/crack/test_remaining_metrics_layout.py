@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QFontDatabase
 
 from modules.crack_services.crack_service import CrackService
 from modules.crack_services.models import CrackProgress
@@ -21,6 +22,10 @@ class RemainingMetricsLayoutTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+        if "Microsoft YaHei" not in QFontDatabase.families():
+            font = os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts", "msyh.ttc")
+            if QFontDatabase.addApplicationFont(font) < 0:
+                raise unittest.SkipTest("Application font unavailable for geometry assertions")
 
     def test_two_themes_widths_and_snapshot_axes(self):
         service = CrackService()
@@ -46,9 +51,12 @@ class RemainingMetricsLayoutTests(unittest.TestCase):
                         if axes is not None:
                             self.assertEqual(current_axes, axes)
                         axes = current_axes
-                        self.assertEqual(page.guess_label.x(), page._status_values["avg"].x())
                         self.assertEqual(page._status_values["avg"].x(), page._status_values["elapsed"].x())
-                        self.assertLessEqual(page.progress.width(), 360)
+                        self.assertEqual(page.guess_label.x(), page._status_values["avg"].x())
+                        self.assertEqual(page.guess_label.width(), page._status_values["avg"].width())
+                        self.assertEqual(page.guess_label.toolTip(), progress.guess)
+                        self.assertLess(page.progress.geometry().right(), page.guess_label.x())
+                        self.assertGreater(page.progress.width(), width - 550)
                         self.assertEqual(page.device_grid.layout().columnStretch(1), 5)
                         self.assertEqual(page.device_grid.layout().columnStretch(3), 0)
                         if not cpu:

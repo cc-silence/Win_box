@@ -29,6 +29,9 @@ class CaptureSettingsManager:
             "hashcat_path": f"{APP_DIR_TOKEN}\\bin\\hashcat\\hashcat.exe",
             "compute_mode": "gpu",
             "gpu_device": "",
+            "use_cuda": False,
+            "gpu_identity": "",
+            "gpu_backend": "",
             "mask_ssid_column": False,
             "mask_bssid_column": False,
             "workload": 3,
@@ -40,6 +43,7 @@ class CaptureSettingsManager:
             "mask": "",
             "after_action": "none",
             "import_dir": "",
+            "import_folder_dir": "",
             "dictionary_dir": "",
             "dictionary_table_height": 240,
             "settings_splitter_sizes": [825, 375],
@@ -53,7 +57,7 @@ class CaptureSettingsManager:
                 "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox转换",
             },
             "wordlist_tools": {
-                "input_table_height": 240,
+                "input_table_height": 210,
                 "operation": "merge", "inputs": [],
                 "target": "", "performance": "balanced", "splitter_sizes": [825, 375],
                 "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox字典",
@@ -177,6 +181,7 @@ class CaptureSettingsManager:
         crack["hashcat_path"] = self._portable_optional_path(crack.get("hashcat_path"))
         crack["compute_mode"] = crack.get("compute_mode") if crack.get("compute_mode") in {"cpu", "gpu"} else "gpu"
         crack["gpu_device"] = str(crack.get("gpu_device", "") or "").strip()[:64]
+        crack.update(self.normalize_gpu_settings(crack))
         for key in ("mask_ssid_column", "mask_bssid_column"):
             crack[key] = self._bool(crack.get(key), False)
         crack["workload"] = self._clamp_int(crack.get("workload"), 1, 4, 3)
@@ -187,6 +192,7 @@ class CaptureSettingsManager:
         crack["after_action"] = crack.get("after_action") if crack.get("after_action") in {
             "sleep", "hibernate", "shutdown"} else "none"
         crack["import_dir"] = self._portable_optional_path(crack.get("import_dir"))
+        crack["import_folder_dir"] = self._portable_optional_path(crack.get("import_folder_dir"))
         crack["dictionary_dir"] = self._portable_optional_path(crack.get("dictionary_dir"))
         crack["dictionary_table_height"] = self._clamp_int(crack.get("dictionary_table_height"), 240, 2000, 240)
         settings_sizes = crack.get("settings_splitter_sizes")
@@ -291,6 +297,20 @@ class CaptureSettingsManager:
         openwrt["verified_bssids"] = self._verified_history(openwrt.get("verified_bssids"))
         return result
 
+    @classmethod
+    def normalize_gpu_settings(cls, settings):
+        """标准化显式后端偏好及选卡绑定；旧编号没有后端依据，回到可见自动选择。"""
+        import re
+        use_cuda = cls._bool(settings.get("use_cuda"), False)
+        backend = str(settings.get("gpu_backend", "") or "").lower()
+        device = str(settings.get("gpu_device", "") or "").strip()
+        identity = str(settings.get("gpu_identity", "") or "").lower()
+        if not re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]\|(?:nvidia|amd|intel)", identity):
+            identity = ""
+        if backend not in {"cuda", "opencl"} or not re.fullmatch(r"[1-9][0-9]*", device):
+            device, identity, backend = "", "", ""
+        return {"use_cuda": use_cuda, "gpu_device": device, "gpu_identity": identity, "gpu_backend": backend}
+
     def save_crack_navigation(self, tab):
         """只持久化导航位置，避免切页重收集目标、字典和解析全部文件路径。"""
         if tab not in {"work", "settings", "dictionary", "tools", "conversion"}:
@@ -351,7 +371,7 @@ class CaptureSettingsManager:
         data = copy.deepcopy(cls.DEFAULTS["crack"]["wordlist_tools"])
         if isinstance(value, dict):
             data.update({key: value[key] for key in data if key in value})
-        data["input_table_height"] = cls._clamp_int(data["input_table_height"], 240, 2000, 240)
+        data["input_table_height"] = cls._clamp_int(data["input_table_height"], 200, 2000, 210)
         data["operation"] = data["operation"] if data["operation"] in ("merge", "concatenate", "auto", "split", "compare") else "merge"
         data["performance"] = data["performance"] if data["performance"] in ("low", "balanced", "high") else "balanced"
         data["target"] = cls.conversion_path(data["target"], portable=True)
@@ -429,8 +449,8 @@ class CaptureSettingsManager:
                     continue
                 status = str(entry.get("status", "pending") or "pending")
                 cleaned.append({
-                    "hash_file": hash_file[:512],
-                    "source": str(entry.get("source", "") or "")[:512],
+                    "hash_file": hash_file,
+                    "source": str(entry.get("source", "") or ""),
                     "mode": str(entry.get("mode", "22000") or "22000")[:16],
                     "ssid": str(entry.get("ssid", "") or "")[:64],
                     "ssid_hex": str(entry.get("ssid_hex", "") or ""),
@@ -444,6 +464,10 @@ class CaptureSettingsManager:
                     "attempt": cls._clamp_int(entry.get("attempt", 0), 0, 2147483647, 0),
                     "found_dictionary": str(entry.get("found_dictionary", "") or "")[:2048],
                     "processed": cls._bool(entry.get("processed"), False),
+                    "target_id": str(entry.get("target_id", "") or ""),
+                    "completed_preset_ids": list(dict.fromkeys(identity for identity in
+                        (entry.get("completed_preset_ids") if isinstance(entry.get("completed_preset_ids"), list) else [])
+                        if isinstance(identity, str) and identity)),
                 })
         return cleaned
 
@@ -483,7 +507,8 @@ class CaptureSettingsManager:
             for entry in raw:
                 if not isinstance(entry, dict):
                     continue
-                identity = str(entry.get("id", "") or "").strip()[:128]
+                identity = entry.get("id", "")
+                identity = identity.strip() if isinstance(identity, str) else ""
                 if not identity or identity in seen:
                     identity = uuid4().hex
                 seen.add(identity)

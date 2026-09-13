@@ -36,7 +36,7 @@ class ReleaseResourceTests(unittest.TestCase):
                     patch.object(build_release, "RESOURCES_DIR", package / "resources"), \
                     patch.object(build_release.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="v7.1.2", stderr="")):
                 build_release.remove_packaged_hashcat_cache()
-                build_release.verify_packaged_hashcat()
+                build_release.verify_packaged_hashcat(strict=True)
             self.assertTrue((source / "bin/hashcat/hashcat.dictstat2").exists())
             self.assertTrue((source / "bin/hashcat/kernels/cache.kernel").exists())
             self.assertFalse((package / "bin/hashcat/kernels").exists())

@@ -32,6 +32,8 @@ class ImportResult:
     skipped: int = 0
     existing: tuple = ()
     owned: tuple = ()
+    successful_sources: tuple = ()
+    failed_sources: tuple = ()
 
     def __iter__(self):
         yield self.targets

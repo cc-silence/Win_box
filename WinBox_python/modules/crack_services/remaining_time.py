@@ -31,13 +31,17 @@ class RemainingTime:
         self.last_payload = {}
         self.total = None
         self.confirmed = False
+        self.bytes = {}
+        self.byte_sample = None
+        self.byte_rate = 0.0
+        self.byte_windows = []
 
     def prepare(self):
         """只读取普通来源身份及完成标记；压缩来源保留未知占位直到实际提取。"""
         target = Path(self.plan.hash_file)
         stamp = target.stat()
         self.context = (os.path.normcase(str(target.resolve())), stamp.st_size, stamp.st_mtime_ns,
-                        self.plan.mode, self.plan.cpu_only, self.plan.device_ids, self.plan.workload)
+                        self.plan.mode, self.plan.cpu_only, self.plan.device_ids, self.plan.workload, self.plan.use_cuda)
         started = self.clock()
         for index, name in enumerate(self.plan.dictionaries, 1):
             if self.cancel.is_set():
@@ -51,7 +55,6 @@ class RemainingTime:
                     self._register(index, Path(name), (os.path.normcase(str(Path(name).resolve())), ""))
                 except DictionarySourceUnavailable as exc:
                     self.plan.skip_source(exc)
-                    self.pending[(index, "")] = None
         if self.plan.mask:
             self.pending[(len(self.plan.dictionaries) + 1, "mask")] = None
 
@@ -62,10 +65,11 @@ class RemainingTime:
             self.pending[identity] = 0
             return
         stamp = source_call(path, path.stat) if not provenance[1] else path.stat()
-        source_stamp = source_call(provenance[0], Path(provenance[0]).stat)
+        source_stamp = source_call(provenance[0], Path(provenance[0]).stat) if provenance[1] else stamp
         key = (self.context, provenance, source_stamp.st_size, source_stamp.st_mtime_ns,
                stamp.st_size, stamp.st_mtime_ns)
         self.keys[identity] = key
+        self.bytes[identity] = stamp.st_size
         stats = self.plan.eta_stats.get(key, {})
         count = stats.get("count")
         self.pending[identity] = count if type(count) is int and count >= 0 else None
@@ -78,6 +82,7 @@ class RemainingTime:
         self.last_payload = {}
         self.confirmed = False
         self.paused = False
+        self.byte_sample = None
 
     def _inventory(self, directory):
         """读取提取器刚校验或发布的有界清单，不提前解压后续来源。"""
@@ -100,6 +105,13 @@ class RemainingTime:
 
     def progress(self, payload):
         """将分片进度附加目标 ETA；暂停、准备和无计数片段不产生吞吐样本。"""
+        if payload.get("event") == "backend_changed":
+            self.sample = self.byte_sample = None
+            self.measured_work = self.measured_seconds = self.rate = self.byte_rate = 0.0
+            self.byte_windows.clear()
+            self.keys.clear()
+            self.current_seconds = self.total = None
+            self.last_payload = {}
         if payload.get("cache_directory"):
             self._inventory(payload["cache_directory"])
             self.callback(payload)
@@ -107,6 +119,7 @@ class RemainingTime:
         if "paused" in payload:
             self.paused = bool(payload["paused"])
             self.sample = None
+            self.byte_sample = None
             self.callback(payload)
             return
         if payload.get("pause_error"):
@@ -117,6 +130,7 @@ class RemainingTime:
         phase = payload.get("phase_id", self.phase)
         if phase != self.phase:
             self.sample = None
+            self.byte_sample = None
             self.current_seconds = None
             self.phase = phase
         computing = phase == "compute" or phase.endswith(":compute")
@@ -148,18 +162,55 @@ class RemainingTime:
                     self.rate = self.measured_work / self.measured_seconds
                 if not cpu and self.total is not None and self.rate > 0:
                     self.current_seconds = max(0, self.total - count) / self.rate
+            current, total_bytes = payload.get("current"), payload.get("total")
+            size = self.bytes.get(self.active)
+            if (size is not None and type(current) is int and type(total_bytes) is int
+                    and total_bytes > 0 and 0 <= current <= total_bytes):
+                consumed = current if cpu else size * current / total_bytes
+                now = self.clock()
+                if self.byte_sample is not None:
+                    old_time, old_bytes = self.byte_sample
+                    if now > old_time and consumed >= old_bytes:
+                        self.byte_windows.append((now - old_time, consumed - old_bytes))
+                        self.byte_windows = self.byte_windows[-15:]
+                        elapsed = sum(t for t, _b in self.byte_windows)
+                        self.byte_rate = sum(b for _t, b in self.byte_windows) / elapsed
+                    elif consumed < old_bytes:
+                        self.byte_windows.clear()
+                        self.byte_rate = 0.0
+                self.byte_sample = (now, consumed)
+                if cpu and payload.get("eta_rate", 0) > 0:
+                    self.byte_rate = payload["eta_rate"]
+                elif self.byte_rate <= 0 and self.current_seconds and size > consumed:
+                    self.byte_rate = (size - consumed) / self.current_seconds
         else:
             self.sample = None
+            self.byte_sample = None
             self.current_seconds = None
         self.last_payload.update(payload)
         self.callback(dict(payload, **self.estimate()))
 
     def estimate(self):
         """返回独立目标字段；已知部分只在 tooltip 中呈现，零只用于确认完成。"""
-        future = [count for identity, count in self.pending.items() if identity != self.active]
-        known = sum(count for count in future if count is not None)
-        unknown = any(count is None for count in future) or (known > 0 and self.rate <= 0)
-        extra = known / self.rate if self.rate > 0 else 0
+        from .dictionary_availability import path_key
+        future_items = [(identity, count) for identity, count in self.pending.items()
+                        if identity != self.active and not (identity[0] <= len(self.plan.dictionaries)
+                        and path_key(self.plan.dictionaries[identity[0] - 1]) in self.plan.skipped_sources)]
+        approximate = False
+        unknown = False
+        extra = 0.0
+        mask_unknown = False
+        for identity, count in future_items:
+            if count == 0:
+                continue
+            if count is not None and self.rate > 0:
+                extra += count / self.rate
+            elif identity in self.bytes and self.byte_rate > 0:
+                extra += self.bytes[identity] / self.byte_rate
+                approximate = True
+            else:
+                unknown = True
+                mask_unknown |= identity[1] == "mask"
         seconds = self.current_seconds
         valid = seconds is not None and math.isfinite(seconds)
         ready = valid and not unknown and (seconds + extra > 0 or self.confirmed)
@@ -167,12 +218,18 @@ class RemainingTime:
         detail += "\n预计剩余计算时间：仅当前信号的剩余字典来源、成员及掩码，不包含其他信号；解压、缓存构建和设备初始化时间未计入。"
         detail += f"\n当前字典/掩码剩余：{format_duration(seconds) if valid else '估算中'}。"
         if self.plan.cpu_only:
-            detail += "当前字典按实测字节吞吐近似估计；后续字典仅使用已完整运行的有效候选统计，不跨字典外推字节数。"
+            detail += "当前字典按实测字节吞吐近似估计。"
+        if approximate:
+            detail += "后续文本按文件字节数和当前信号实测吞吐近似估计；候选长度、有效行比例及多记录计算会影响误差。"
         if unknown:
             detail += "仍有未知工作量或尚无有效采样，完整剩余时间估算中。"
         if extra:
             detail += f"已知后续部分预计 {format_duration(extra)}。"
-        return {"target_eta": format_duration(seconds + extra) if ready else "估算中", "detail": detail}
+        eta = ("约 " if approximate else "") + format_duration(seconds + extra) if ready else "估算中"
+        if valid and mask_unknown and all(count is not None or identity in self.bytes or identity[1] == "mask"
+                                         for identity, count in future_items) and self.byte_rate > 0:
+            eta = "约 " + format_duration(seconds + extra) + "（掩码待估）"
+        return {"target_eta": eta, "detail": detail}
 
     def completed(self):
         """确认正常穷尽或跳过后移除工作；只有实际取得的总量才写入缓存。"""
@@ -184,6 +241,8 @@ class RemainingTime:
             while len(self.plan.eta_stats) > 512:
                 del self.plan.eta_stats[next(iter(self.plan.eta_stats))]
         self.pending.pop(self.active, None)
+        if self.plan.completion_callback is not None:
+            self.plan.completion_callback()
         self.current_seconds = 0
         self.confirmed = True
         self.sample = None

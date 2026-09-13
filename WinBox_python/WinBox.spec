@@ -13,6 +13,7 @@
 
 
 import ast
+import re
 import sys
 
 from pathlib import Path
@@ -43,7 +44,10 @@ APP_VERSION = next(
     and getattr(node.targets[0], "id", "") == "APP_VERSION"
 )
 
-_parts = APP_VERSION.split(".")
+_match = re.fullmatch(r"(\d+(?:\.\d+){0,3})(?:[_+-][A-Za-z0-9._+-]+)?", APP_VERSION)
+if _match is None:
+    raise ValueError(f"Invalid APP_VERSION: {APP_VERSION}")
+_parts = _match.group(1).split(".")
 while len(_parts) < 4:
     _parts.append("0")
 _file_version = ".".join(_parts)
@@ -70,7 +74,7 @@ VERSION_INFO = VSVersionInfo(
                         StringStruct("InternalName", "WinBox"),
                         StringStruct("OriginalFilename", "WinBox.exe"),
                         StringStruct("ProductName", "WinBox"),
-                        StringStruct("ProductVersion", _file_version),
+                        StringStruct("ProductVersion", APP_VERSION),
                     ],
                 )
             ]

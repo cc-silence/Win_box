@@ -47,18 +47,28 @@ def probe_sources(request, cancel, progress):
     def unavailable(error):
         failures[path_key(error.path)] = str(error)
 
-    paths = resolve_dictionary_sources(request.sources, cancel, allow_empty=True, unavailable=unavailable)
-    usable = []
-    for name in paths:
-        if cancel.is_set():
-            raise InterruptedError("字典预检已取消。")
-        try:
-            with source_call(name, Path(name).open, "rb") as stream:
-                source_call(name, stream.read, 1)
-            usable.append(name)
-        except DictionarySourceUnavailable as exc:
-            unavailable(exc)
-    return {"paths": tuple(usable), "failures": failures}
+    from modules.config_services.capture_settings_manager import CaptureSettingsManager
+    usable, roots, tested = [], {}, set()
+    for source in request.sources:
+        names = resolve_dictionary_sources((source,), cancel, allow_empty=True, unavailable=unavailable)
+        name = source["path"] if isinstance(source, dict) else source
+        root = path_key(CaptureSettingsManager.resolve_path(name))
+        for name in names:
+            if cancel.is_set():
+                raise InterruptedError("字典预检已取消。")
+            if path_key(name) in tested:
+                continue
+            tested.add(path_key(name))
+            try:
+                with source_call(name, Path(name).open, "rb") as stream:
+                    source_call(name, stream.read, 1)
+                usable.append(name)
+            except DictionarySourceUnavailable as exc:
+                unavailable(exc)
+        members = [path_key(name) for name in names]
+        members.extend(key for key in failures if key == root or key.startswith(root + os.sep))
+        roots[root] = tuple(dict.fromkeys((*roots.get(root, ()), *members)))
+    return {"paths": tuple(usable), "failures": failures, "roots": roots}
 
 
 def preflight_sources(sources, cancel):
@@ -66,30 +76,39 @@ def preflight_sources(sources, cancel):
     from .wordlist_process import run_isolated
     paths, failures, roots = [], {}, {}
     deadline = time.monotonic() + 60
-    for source in sources:
+    batches = [tuple(sources[index:index + 32]) for index in range(0, len(sources), 32)]
+    while batches:
+        batch = batches.pop(0)
         if cancel.is_set():
             raise InterruptedError("字典预检已取消。")
+        source = batch[0]
         name = source["path"] if isinstance(source, dict) else source
         from modules.config_services.capture_settings_manager import CaptureSettingsManager
         root = path_key(CaptureSettingsManager.resolve_path(name))
         if time.monotonic() >= deadline:
-            failures[root] = "字典预检超过总期限，请检查存储设备后重试。"
+            for entry in batch:
+                name = entry["path"] if isinstance(entry, dict) else entry
+                failures[path_key(CaptureSettingsManager.resolve_path(name))] = "字典预检超过总期限，请检查存储设备后重试。"
             continue
         cancel.wake.clear()
         if cancel.is_set():
             raise InterruptedError("字典预检已取消。")
         # 隔离器的非 I/O 错误保持致命；不能将安全拒绝降为可跳过。
         try:
-            result = run_isolated(ProbeRequest((source,), timeout_seconds=min(15, deadline - time.monotonic())),
+            result = run_isolated(ProbeRequest(batch, timeout_seconds=min(15, deadline - time.monotonic())),
                                   cancel, lambda _payload: None, probe_sources)
         except TimeoutError:
             if cancel.is_set():
                 raise InterruptedError("字典预检已取消。")
-            failures[root] = f"字典读取超时：{name}。请检查存储设备后重试。"
+            if len(batch) > 1:
+                batches[0:0] = [(entry,) for entry in batch]
+            else:
+                failures[root] = f"字典读取超时：{name}。请检查存储设备后重试。"
             continue
         paths.extend(result["paths"])
         failures.update(result["failures"])
-        roots[root] = tuple(dict.fromkeys((*map(path_key, result["paths"]), *result["failures"])))
+        for root, members in result["roots"].items():
+            roots[root] = tuple(dict.fromkeys((*roots.get(root, ()), *members)))
     return {"paths": tuple(dict.fromkeys(paths)), "failures": failures, "roots": roots}
 
 

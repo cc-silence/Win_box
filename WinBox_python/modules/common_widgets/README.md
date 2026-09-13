@@ -18,6 +18,7 @@
 源码：`modules/common_widgets/resizable_list_panel.py`。用于列表/表格下方紧贴拖动手柄的紧凑面板；字典设置、字典工具待处理列表和格式转换输入列表共用。
 
 - `ResizableListPanel(view, parent=None, height=240)` 接管视图父对象；视图原有选择、拖放和按钮回调保持由调用方负责，按钮放在容器外原来的位置。
+- 可用 `minimum_height` 指定本实例的最小列表高度；默认仍为 240，字典工具使用 200 并默认展示 220。调用页的配置标准化须使用相同边界，不能修改其他页面的默认值。
 - `set_panel_height(value)` 静默回显，`panel_height` 读取显式列表高度；范围 240..2000 逻辑像素，默认 240，不含 7px 手柄。列表和手柄之间零间距。
 - `heightChanged(int)` 只在一次有效拖动结束时通知；中途隐藏、禁用或失去鼠标抓取会取消并回到起始高度。页面使用独立配置字段，在加载、保存和标准化三处接线，不采集隐藏页面几何。
 - 样式键为 `QWidget#resizableListHandle` / `:hover`，明暗定义见 `themes/page_partials/packet_capture_{light,dark}.qss`。新增调用方复用此结构与样式，不在各页复制手柄实现。

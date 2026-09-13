@@ -207,15 +207,18 @@ def _spool_records(path, control):
 
 def _deduplicate(groups, folder, outputs, request, control, counts):
     """预算内保留精确键；溢出后释放字典并递归重分区，不用指纹判等。"""
+    items = list(enumerate(groups[0]))
+    if request.operation == "auto":
+        items.sort(key=lambda entry: -entry[1][1][2])
+    from .wordlist_sources import unique_sources
+    items = unique_sources(items, control, counts)
+
     def incoming():
-        items = list(enumerate(groups[0]))
-        if request.operation == "auto":
-            items.sort(key=lambda entry: -entry[1][1][2])
         # 分区与递归均保持读入顺序；首个精确键的来源就是冻结优先级的赢家。
-        for index, item in items:
+        for index, item, multiplicity in items:
             with closing(_records(item, control)) as records:
                 for record in records:
-                    counts["input_lines"] += 1
+                    counts["input_lines"] += multiplicity
                     yield index if request.operation == "auto" else 0, record
 
     # 保留读写缓冲、最大行及临时 bytes 的余量；每键 256 含对象、哈希表
@@ -316,6 +319,8 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
             or not math.isfinite(request.timeout_seconds) or request.timeout_seconds <= 0):
         raise ValueError("timeout_seconds 必须为有限正数。")
     control = _Control(request, cancel_event, progress_callback)
+    if request.operation in ("merge", "auto"):
+        control.report("去重中", detail="检查重复文件；先校验来源，再按实际字节大小筛选候选。")
     groups = _validate(request, control)
     if not isinstance(request.output_dir, str) or not request.output_dir.strip():
         raise ValueError("output_dir 不能为空；请选择输出目录。")
@@ -362,7 +367,13 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
                     pass
             _deduplicate(groups, stage, files, request, control, counts)
         # 回调异常或取消必须发生在发布前；成功重命名后不再调用外部代码。
-        control.report("完成", counts["output_lines"], counts["output_lines"], "处理完成，准备发布结果。", force=True)
+        detail = "处理完成，准备发布结果。"
+        if "duplicate_files" in counts:
+            detail += (f" 跳过{counts['duplicate_files']}个完全相同文件；"
+                       f"减少解析 {counts['skipped_input_bytes']} 字节；"
+                       f"哈希读取 {counts['hashed_input_bytes']} 字节，"
+                       f"逐块核对读取 {counts['verified_input_bytes']} 字节。")
+        control.report("完成", counts["output_lines"], counts["output_lines"], detail, force=True)
         for group in groups:
             for item in group:
                 control.check()
