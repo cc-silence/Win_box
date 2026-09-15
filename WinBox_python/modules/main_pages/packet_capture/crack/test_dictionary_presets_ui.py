@@ -15,7 +15,7 @@ from PySide6.QtTest import QTest
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
 from .test_checkbox_paint_tables import Service
 from .dictionary_settings_page import DictionarySettingsPage
-from .dictionary_import_dialog import DictionaryDuplicateDialog
+from .dictionary_import_dialog import DictionaryDuplicateDialog, DictionaryDuplicateReportDialog
 from .dictionary_preset_widgets import PresetNameDialog
 from .crack_tool_panel import CrackToolPanel
 from ..capture_page_styles import CapturePageStyleManager
@@ -290,7 +290,8 @@ class PresetUiTests(unittest.TestCase):
                     dialog.table.topLevelItem(0).setCheckState(0, Qt.Checked)
                     dialog.buttons[{"skip": 0, "all": 1, "selected": 2}[mode]].click()
                 return dialog.result()
-            with patch.object(DictionaryDuplicateDialog, "exec", review):
+            with patch.object(DictionaryDuplicateDialog, "exec", review), \
+                    patch.object(DictionaryDuplicateReportDialog, "exec", return_value=1):
                 self.assertTrue(self.form._append_dictionaries([str(path)]))
                 self.wait_import()
             data = self.form.collect_settings()

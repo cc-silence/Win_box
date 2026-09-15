@@ -551,13 +551,13 @@ class ConversionUiTests(unittest.TestCase):
         page._save()
         rebuilt = self.page()
         self.assertEqual(rebuilt.input_panel.panel_height, height + 60)
-        self.assertEqual(rebuilt.inputs.height(), height + 60)
+        self.assertGreaterEqual(rebuilt.inputs.height(), height + 60)
         # 旧配置中的数字包括 240 均是明确偏好，不被新默认覆盖。
         self.service.set_preferences(dict(self.service.preferences, input_table_height=240))
         explicit = self.page()
         explicit.resize(1100, 760)
         self.app.processEvents()
-        self.assertEqual(explicit.inputs.height(), 240)
+        self.assertGreaterEqual(explicit.inputs.height(), 240)
         self.service._worker = SimpleNamespace()
         try:
             rebuilt.apply_snapshot(dict(self.service.snapshot, state="running", phase="检查中", detail="读取来源", current=1, total=2))

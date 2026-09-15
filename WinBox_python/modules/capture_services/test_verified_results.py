@@ -63,10 +63,15 @@ class PathTests(unittest.TestCase):
 
     def test_unsafe_and_ambiguous_paths_are_unknown(self):
         for value in (r"{APP_DIR}\..\a.cap", r"C:relative.cap", r"\rooted.cap",
-                      r"\\server\share\a.cap", r"\\?\C:\a.cap", r"C:\a.cap:stream",
+                      r"\\?\C:\a.cap", r"C:\a.cap:stream",
                       r"C:\CON.cap", r"C:\a.\b.cap", r"{OTHER}\a.cap", "C:\\bad\x00.cap"):
             with self.subTest(value=value):
                 self.assertEqual(resolve_result_path(value), "")
+
+    def test_lan_unc_paths_resolve(self):
+        self.assertEqual(resolve_result_path(r"\\server\share\a.cap"), r"\\server\share\a.cap")
+        self.assertEqual(resolve_result_path(r"\\server\share"), "")
+        self.assertEqual(resolve_result_path(r"\\server\share\a..\b.cap"), "")
 
     def test_mixed_fields_and_overflow_preserve_unknown_evidence(self):
         self.assertEqual(set(history_paths({"artifact_paths": [RAW], "hc22000_path": CONVERTED})),

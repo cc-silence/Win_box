@@ -4,7 +4,7 @@
   "crack": {
     "last_tab": "work",
     "hashcat_path": "{APP_DIR}\\bin\\hashcat\\hashcat.exe",
-    "compute_mode": "gpu",
+    "compute_mode": "cpu",
     "gpu_device": "",
     "use_cuda": false,
     "gpu_identity": "",
@@ -21,6 +21,7 @@
       }
     ],
     "try_ssid_password": true,
+    "preset_sequential": true,
     "dictionary_presets": [
       {
         "id": "default",
@@ -36,105 +37,64 @@
       {
         "id": "74ca74fe279a4c7a8264b309c8580a2a",
         "name": "手机号码",
-        "dictionaries": []
+        "dictionaries": [
+          {
+            "path": "\\\\vmware-host\\Shared Folders\\share\\乌梅汤.txt",
+            "enabled": true,
+            "excluded_paths": []
+          }
+        ]
       },
       {
         "id": "5fc6cb95f9734d8e8b6adec2e346d7f7",
         "name": "常用小字典（快速跑）",
-        "dictionaries": []
+        "dictionaries": [
+          {
+            "path": "\\\\vmware-host\\Shared Folders\\share\\账号.txt",
+            "enabled": true,
+            "excluded_paths": []
+          }
+        ]
       },
       {
         "id": "96456323cf7945e8bff60d3df172fd6f",
         "name": "难跑大字典（最后跑）",
-        "dictionaries": []
+        "dictionaries": [
+          {
+            "path": "\\\\vmware-host\\Shared Folders\\share\\有用的小脚本\\问题.txt",
+            "enabled": true,
+            "excluded_paths": []
+          },
+          {
+            "path": "\\\\vmware-host\\Shared Folders\\share\\有用的小脚本\\清理opencode.txt",
+            "enabled": true,
+            "excluded_paths": []
+          },
+          {
+            "path": "\\\\vmware-host\\Shared Folders\\share\\winbox\\手工字典.txt",
+            "enabled": true,
+            "excluded_paths": []
+          }
+        ]
       }
     ],
     "selected_dictionary_presets": [
       "default",
-      "74ca74fe279a4c7a8264b309c8580a2a",
       "5fc6cb95f9734d8e8b6adec2e346d7f7",
       "96456323cf7945e8bff60d3df172fd6f"
     ],
-    "editing_dictionary_preset": "default",
+    "editing_dictionary_preset": "96456323cf7945e8bff60d3df172fd6f",
     "mask": "",
     "after_action": "none",
     "import_dir": "{USER_DOWNLOADS}\\winbox抓包",
     "import_folder_dir": "",
-    "dictionary_dir": "{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{USER_HOME}\\Desktop\\Work\\Win_box\\{APP_DIR}\\bin",
-    "dictionary_table_height": 374,
+    "dictionary_dir": "\\\\vmware-host\\Shared Folders\\share\\winbox",
+    "dictionary_table_height": 357,
     "settings_splitter_sizes": [
-      825,
-      375
+      874,
+      275
     ],
     "targets": [
-      {
-        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-d8b9dd9ecf1a40e8856981c1172cc48a\\target-001-0001.22000",
-        "source": "{USER_DOWNLOADS}\\winbox抓包\\转换产物\\@Ruijie-s8AF9.hccapx",
-        "mode": "22000",
-        "ssid": "@Ruijie-s8AF9",
-        "ssid_hex": "",
-        "bssid": "72:85:C4:88:8A:FB",
-        "status": "pending",
-        "note": "HCCAPX 已转换为 22000。",
-        "result_file": "",
-        "selected": true,
-        "attempt": 0,
-        "found_dictionary": "",
-        "processed": false,
-        "target_id": "a56874d21f8a4689afe8a3e388adf537",
-        "completed_preset_ids": []
-      },
-      {
-        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-b95f2d82f861448c9b5661bc782a849c\\target-001-0001.22000",
-        "source": "{USER_DOWNLOADS}\\winbox抓包\\转换产物\\@Ruijie-s8AF9.22000",
-        "mode": "22000",
-        "ssid": "@Ruijie-s8AF9",
-        "ssid_hex": "",
-        "bssid": "72:85:C4:88:8A:FB",
-        "status": "pending",
-        "note": "已导入（22000），可直接跑包。",
-        "result_file": "",
-        "selected": true,
-        "attempt": 0,
-        "found_dictionary": "",
-        "processed": false,
-        "target_id": "c94a7aa0a41b4cca81b7ed0123b5eb9f",
-        "completed_preset_ids": []
-      },
-      {
-        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-1f56546a9dda468fbb63c825c88e2995\\target-001-0001.22000",
-        "source": "{USER_DOWNLOADS}\\winbox抓包\\@Ruijie-s8AF9.cap",
-        "mode": "22000",
-        "ssid": "@Ruijie-s8AF9",
-        "ssid_hex": "",
-        "bssid": "72:85:C4:88:8A:FB",
-        "status": "failed",
-        "note": "hashcat 异常退出（4294967295）。hashcat 未发现任何可用的 OpenCL/HIP/CUDA 计算平台，无法开始计算；此报错不是握手包或字典错误。WinBox 的 CPU 字典模式使用内置后端，无需 Hashcat 或 OpenCL；可切换 CPU 后使用支持的字典任务。GPU 模式需要受支持的显卡及对应计算运行时。如果在 VMware 虚拟机中运行，VMware SVGA 3D 等虚拟显示适配器通常不提供 CUDA/HIP 计算能力，宿主机有显卡不等于虚拟机内可用；使用 GPU 需真",
-        "result_file": "",
-        "selected": true,
-        "attempt": 0,
-        "found_dictionary": "",
-        "processed": false,
-        "target_id": "ebf028cdf0844944a558b2c20025380a",
-        "completed_preset_ids": []
-      },
-      {
-        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-26a4cd3e711249819c4a6446b5083496\\target-001-0001.22000",
-        "source": "{USER_DOWNLOADS}\\winbox抓包\\蛋挞🍏🍏.cap",
-        "mode": "22000",
-        "ssid": "蛋挞🍏🍏",
-        "ssid_hex": "",
-        "bssid": "A4:BA:70:AB:34:A4",
-        "status": "pending",
-        "note": "待跑。",
-        "result_file": "",
-        "selected": true,
-        "attempt": 1,
-        "found_dictionary": "",
-        "processed": false,
-        "target_id": "97b6dc2e998f44c0bb6f900843adddf3",
-        "completed_preset_ids": []
-      },
       {
         "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-e0e6cd1cc00b411889c8a24bc5693b7b\\target-003-0001.22000",
         "source": "{USER_DOWNLOADS}\\winbox抓包\\转换产物\\蛋挞🍏🍏.22000",
@@ -142,85 +102,18 @@
         "ssid": "蛋挞🍏🍏",
         "ssid_hex": "",
         "bssid": "A4:BA:70:AB:34:A4",
-        "status": "pending",
-        "note": "待跑。",
+        "status": "failed",
+        "note": "字典 3/3（手工字典.txt）：CPU 后端失败：[WinError 5] 拒绝访问。: 'C:\\\\Users\\\\CC\\\\Desktop\\\\Work\\\\Win_box\\\\WinBox_python\\\\WinBox数据\\\\crack-work\\\\session-c43b61c4bc9c5cc26d3e-7\\\\cpu-2424fd8da5cf3a1a2822c873783b1feca6b7f6789f821048844fec4143d6cb07.tmp' -> 'C:\\\\Users\\\\CC\\\\Desktop\\",
         "result_file": "",
         "selected": true,
-        "attempt": 0,
+        "attempt": 7,
         "found_dictionary": "",
         "processed": true,
         "target_id": "2b08ee7360c24efe9cf8a2229359d849",
         "completed_preset_ids": [
-          "default"
+          "default",
+          "5fc6cb95f9734d8e8b6adec2e346d7f7"
         ]
-      },
-      {
-        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-b5ed5cbf6cec46a48dc47e9521f67c3d\\target-001-0001.22000",
-        "source": "{USER_DOWNLOADS}\\winbox抓包\\@Ruijie-s8AF9.cap",
-        "mode": "22000",
-        "ssid": "@Ruijie-s8AF9",
-        "ssid_hex": "",
-        "bssid": "72:85:C4:88:8A:FB",
-        "status": "cracked",
-        "note": "已跑出，见结果文件。",
-        "result_file": "{USER_DOWNLOADS}\\winbox跑包\\导出包\\winbox抓包\\最终结果\\@Ruijie-s8AF9-crack__3.txt",
-        "selected": true,
-        "attempt": 0,
-        "found_dictionary": "",
-        "processed": false,
-        "target_id": "7c6454d064224c05a02339955909aae3",
-        "completed_preset_ids": []
-      },
-      {
-        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-26df74194f534e9a943a9250a67c64c7\\target-001-0001.22000",
-        "source": "{USER_HOME}\\Desktop\\Work\\Win_box\\说明和参考\\导入不进去的包\\Ruijie-202 (98-4A-6B-19-F9-21).cap",
-        "mode": "22000",
-        "ssid": "Ruijie-202",
-        "ssid_hex": "5275696a69652d323032",
-        "bssid": "98:4A:6B:19:F9:21",
-        "status": "pending",
-        "note": "已转 22000（m2m3），可跑包。",
-        "result_file": "",
-        "selected": true,
-        "attempt": 0,
-        "found_dictionary": "",
-        "processed": false,
-        "target_id": "4a5be56252d6417b8bd2f557aa48dd21",
-        "completed_preset_ids": []
-      },
-      {
-        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-f9f1f0cc5b3d4b8fa1e7daf8d765a91b\\target-001-0001.22000",
-        "source": "{USER_DOWNLOADS}\\winbox抓包\\@Ruijie-s8AF9.cap",
-        "mode": "22000",
-        "ssid": "@Ruijie-s8AF9",
-        "ssid_hex": "",
-        "bssid": "72:85:C4:88:8A:FB",
-        "status": "cracked",
-        "note": "已跑出，见结果文件。",
-        "result_file": "{USER_DOWNLOADS}\\winbox跑包\\导出包\\winbox抓包\\最终结果\\@Ruijie-s8AF9-crack__2.txt",
-        "selected": true,
-        "attempt": 0,
-        "found_dictionary": "",
-        "processed": false,
-        "target_id": "7d633aeac43b4447960f6e8b69c397c5",
-        "completed_preset_ids": []
-      },
-      {
-        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-e0e6cd1cc00b411889c8a24bc5693b7b\\target-001-0001.22000",
-        "source": "{USER_DOWNLOADS}\\winbox抓包\\转换产物\\@Ruijie-s8AF9.22000",
-        "mode": "22000",
-        "ssid": "@Ruijie-s8AF9",
-        "ssid_hex": "",
-        "bssid": "72:85:C4:88:8A:FB",
-        "status": "cracked",
-        "note": "已跑出，见结果文件。",
-        "result_file": "{USER_DOWNLOADS}\\winbox跑包\\导出包\\winbox抓包\\最终结果\\@Ruijie-s8AF9-crack.txt",
-        "selected": true,
-        "attempt": 0,
-        "found_dictionary": "",
-        "processed": false,
-        "target_id": "4d18ecdb00ad4746964003ba47297142",
-        "completed_preset_ids": []
       },
       {
         "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-e1ba80c42a224424949818aaf68958c5\\target-001-0001.22000",
@@ -230,10 +123,10 @@
         "ssid_hex": "434d43432d66444b4e",
         "bssid": "80:22:78:A7:22:4E",
         "status": "failed",
-        "note": "CPU 后端失败：CPU 第 1 条消息对 0x80 不支持；仅支持 00/02，不执行 nonce 修正。请使用 GPU 或重新导入准确的 M2 组合。",
+        "note": "字典 1/1（crack_password.txt）：CPU 后端失败：CPU 第 1 条消息对 0x80 不支持；仅支持 00/02，不执行 nonce 修正。请使用 GPU 或重新导入准确的 M2 组合。",
         "result_file": "",
         "selected": true,
-        "attempt": 0,
+        "attempt": 6,
         "found_dictionary": "",
         "processed": false,
         "target_id": "fefdbbf2a0c34c2a9f5e5e83548b406b",
@@ -246,54 +139,120 @@
         "ssid": "wu",
         "ssid_hex": "7775",
         "bssid": "70:AF:6A:67:E2:D1",
-        "status": "pending",
-        "note": "用户确认导入不确定组合；有握手数据，但消息的重放计数不匹配，无法确认属于同一次握手。可能跑不出有效密码；仍要导入时将标记为未校验组合。本机 CPU 不支持此类输入，请使用 GPU。",
+        "status": "failed",
+        "note": "字典 1/1（crack_password.txt）：CPU 后端失败：CPU 第 1 条消息对 0x82 不支持；仅支持 00/02，不执行 nonce 修正。请使用 GPU 或重新导入准确的 M2 组合。",
         "result_file": "",
         "selected": true,
-        "attempt": 0,
+        "attempt": 6,
         "found_dictionary": "",
         "processed": false,
         "target_id": "262b414edbca443f9d6c940341ba4bfa",
         "completed_preset_ids": []
+      },
+      {
+        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-26a4cd3e711249819c4a6446b5083496\\target-001-0001.22000",
+        "source": "{USER_DOWNLOADS}\\winbox抓包\\蛋挞🍏🍏.cap",
+        "mode": "22000",
+        "ssid": "蛋挞🍏🍏",
+        "ssid_hex": "",
+        "bssid": "A4:BA:70:AB:34:A4",
+        "status": "interrupted",
+        "note": "部分字典不可读取，未完整跑完；修复来源后可继续。",
+        "result_file": "",
+        "selected": true,
+        "attempt": 8,
+        "found_dictionary": "",
+        "processed": true,
+        "target_id": "97b6dc2e998f44c0bb6f900843adddf3",
+        "completed_preset_ids": [
+          "default",
+          "5fc6cb95f9734d8e8b6adec2e346d7f7"
+        ]
+      },
+      {
+        "hash_file": "{USER_HOME}\\AppData\\Local\\WinBox\\crack-work\\import-26df74194f534e9a943a9250a67c64c7\\target-001-0001.22000",
+        "source": "{USER_HOME}\\Desktop\\Work\\Win_box\\说明和参考\\导入不进去的包\\Ruijie-202 (98-4A-6B-19-F9-21).cap",
+        "mode": "22000",
+        "ssid": "Ruijie-202",
+        "ssid_hex": "5275696a69652d323032",
+        "bssid": "98:4A:6B:19:F9:21",
+        "status": "exhausted",
+        "note": "字典与掩码已跑完，未出结果。",
+        "result_file": "",
+        "selected": true,
+        "attempt": 1,
+        "found_dictionary": "",
+        "processed": true,
+        "target_id": "4a5be56252d6417b8bd2f557aa48dd21",
+        "completed_preset_ids": [
+          "default",
+          "74ca74fe279a4c7a8264b309c8580a2a",
+          "5fc6cb95f9734d8e8b6adec2e346d7f7",
+          "96456323cf7945e8bff60d3df172fd6f"
+        ]
+      },
+      {
+        "hash_file": "{APP_DIR}\\WinBox数据\\crack-work\\import-44cbf692d63d4d0eb0160e5ad4ad3d74\\target-001-0001.22000",
+        "source": "{USER_DOWNLOADS}\\winbox抓包\\转换产物\\@Ruijie-s8AF9.hccapx",
+        "mode": "22000",
+        "ssid": "@Ruijie-s8AF9",
+        "ssid_hex": "405275696a69652d7338414639",
+        "bssid": "72:85:C4:88:8A:FB",
+        "status": "cracked",
+        "note": "已跑出，见结果文件。",
+        "result_file": "{USER_DOWNLOADS}\\winbox跑包\\最终结果\\@Ruijie-s8AF9-crack__4.txt",
+        "selected": false,
+        "attempt": 5,
+        "found_dictionary": "crack_password.txt",
+        "processed": true,
+        "target_id": "58900ba0291f4385b5a746b7e6ef5b14",
+        "completed_preset_ids": []
       }
     ],
     "info_splitter_sizes": [
-      453,
-      127
+      391,
+      189
     ],
     "output_dir": "{USER_DOWNLOADS}\\winbox跑包",
     "auto_open_dir": true,
     "handshake_conversion": {
-      "input_table_height": 292,
+      "input_table_height": 325,
       "inputs": [],
       "formats": [
         "22000"
       ],
       "splitter_sizes": [
-        781,
-        368
+        822,
+        327
       ],
       "output_dir": "{USER_DOWNLOADS}\\winbox转换"
     },
     "wordlist_tools": {
-      "input_table_height": 248,
+      "after_action": "none",
+      "input_table_height": 210,
       "operation": "auto",
-      "inputs": [],
+      "inputs": [
+        "Z:\\share\\字典测试\\2、LV1990.txt",
+        "Z:\\share\\字典测试\\crack_pas222sword.txt"
+      ],
       "target": "",
+      "targets": [],
+      "compare_inner_dedup": true,
+      "dedup_prefer_large": false,
       "performance": "balanced",
       "splitter_sizes": [
-        825,
-        324
+        824,
+        325
       ],
       "output_dir": "{USER_DOWNLOADS}\\winbox字典",
       "memory_mb": 512,
       "split_mode": "parts",
       "split_parts": 2,
       "split_size_mb": 100,
-      "filter_length": false,
+      "filter_length": true,
       "min_length": 8,
-      "max_length": 32,
-      "filter_chinese": false,
+      "max_length": 63,
+      "filter_chinese": true,
       "resume_dir": ""
     }
   },

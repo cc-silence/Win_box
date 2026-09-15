@@ -26,51 +26,43 @@ from modules.widgets import CustomGrip
 
 # 全局变量
 # ///////////////////////////////////////////////////////////////
-GLOBAL_STATE = False
 GLOBAL_TITLE_BAR = True
 
 class UIFunctions:
     # 最大化/还原
     # ///////////////////////////////////////////////////////////////
     def maximize_restore(self):
-        global GLOBAL_STATE
-        status = GLOBAL_STATE
-        is_light = is_light_theme(self.current_theme_name)
-        if status == False:
-            self.showMaximized()
-            GLOBAL_STATE = True
-            self.ui.appMargins.setContentsMargins(0, 0, 0, 0)
-            self.ui.maximizeRestoreAppBtn.setToolTip("")
-            self.ui.maximizeRestoreAppBtn.setIcon(get_theme_icon(u":/icons/images/icons/icon_restore.png", is_light))
-            self.ui.frame_size_grip.hide()
-            self.left_grip.hide()
-            self.right_grip.hide()
-            self.top_grip.hide()
-            self.bottom_grip.hide()
-        else:
-            GLOBAL_STATE = False
+        if self.isMaximized():
             self.showNormal()
-            self.resize(self.width()+1, self.height()+1)
-            # 主窗口不再使用外发光阴影，外边距保持 0，避免透明窗口边缘露出黑边。
-            self.ui.appMargins.setContentsMargins(0, 0, 0, 0)
-            self.ui.maximizeRestoreAppBtn.setToolTip("")
-            self.ui.maximizeRestoreAppBtn.setIcon(get_theme_icon(u":/icons/images/icons/icon_maximize.png", is_light))
-            self.ui.frame_size_grip.show()
-            self.left_grip.show()
-            self.right_grip.show()
-            self.top_grip.show()
-            self.bottom_grip.show()
+        else:
+            self.showMaximized()
+        UIFunctions.sync_window_state(self)
+
+    def sync_window_state(self):
+        """以真实窗口状态刷新按钮和拖拽边框，兼容外部系统命令。"""
+        if getattr(self, "ui", None) is None:
+            return
+        maximized = self.isMaximized()
+        name = "restore" if maximized else "maximize"
+        self.ui.maximizeRestoreAppBtn.setIcon(get_theme_icon(
+            f":/icons/images/icons/icon_{name}.png", is_light_theme(self.current_theme_name)))
+        self.ui.appMargins.setContentsMargins(0, 0, 0, 0)
+        self.ui.frame_size_grip.setVisible(not maximized and Settings.ENABLE_CUSTOM_TITLE_BAR)
+        for name in ("left_grip", "right_grip", "top_grip", "bottom_grip"):
+            grip = getattr(self, name, None)
+            if grip is not None:
+                grip.setVisible(not maximized)
 
     # 返回状态
     # ///////////////////////////////////////////////////////////////
     def returStatus(self):
-        return GLOBAL_STATE
+        return self.isMaximized()
 
     # 设置状态
     # ///////////////////////////////////////////////////////////////
     def setStatus(self, status):
-        global GLOBAL_STATE
-        GLOBAL_STATE = status
+        self.showMaximized() if status else self.showNormal()
+        UIFunctions.sync_window_state(self)
 
     # 切换菜单
     # ///////////////////////////////////////////////////////////////
@@ -215,12 +207,13 @@ class UIFunctions:
         def dobleClickMaximizeRestore(event):
             # 双击时切换状态
             if event.type() == QEvent.MouseButtonDblClick:
-                QTimer.singleShot(250, lambda: UIFunctions.maximize_restore(self))
+                UIFunctions.maximize_restore(self)
         self.ui.titleRightInfo.mouseDoubleClickEvent = dobleClickMaximizeRestore
 
         if Settings.ENABLE_CUSTOM_TITLE_BAR:
             # 标准标题栏
-            self.setWindowFlags(Qt.FramelessWindowHint)
+            self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowSystemMenuHint
+                                | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
             self.setAttribute(Qt.WA_TranslucentBackground)
             # ui_main.py 生成文件默认给阴影预留 10px 透明边距；主窗口去阴影后必须运行时归零。
             self.ui.appMargins.setContentsMargins(0, 0, 0, 0)
@@ -266,11 +259,11 @@ class UIFunctions:
         self.sizegrip = QSizeGrip(self.ui.frame_size_grip)
         self.sizegrip.setStyleSheet("width: 20px; height: 20px; margin 0px; padding: 0px;")
 
-        # 常驻运行时下最小化应隐藏到托盘，才能触发空闲页面释放；无运行时时保留系统最小化。
-        minimize_handler = getattr(self, "minimize_to_tray", None)
-        self.ui.minimizeAppBtn.clicked.connect(
-            minimize_handler if callable(minimize_handler) else self.showMinimized
-        )
+        # 系统最小化保留任务栏入口；托盘隐藏仅由关闭动作触发。
+        self.ui.minimizeAppBtn.clicked.connect(self.showMinimized)
+
+        from modules.desktop_shell.window_state_sync import WindowStateSync
+        self._window_state_sync = WindowStateSync(self, UIFunctions.sync_window_state)
 
         # 最大化/还原
         self.ui.maximizeRestoreAppBtn.clicked.connect(lambda: UIFunctions.maximize_restore(self))

@@ -1,0 +1,75 @@
+[22:20:21] [build] phase start: source_snapshot
+[22:20:22] [build] phase end: source_snapshot: 1.029s
+[22:20:22] [build] phase start: environment_cache
+[22:20:24] [build] invalidate analysis cache: explicit clean or changed environment/spec/module inventory
+[22:20:24] [build] phase end: environment_cache: 2.094s
+[22:20:24] [build] phase start: hashcat_arguments
+[22:20:25] [build] Hashcat actual backend arguments accepted: OpenCL, CUDA and CPU policy
+[22:20:25] [build] phase end: hashcat_arguments: 0.746s
+[22:20:25] [build] phase start: clean_release
+[22:20:25] [build] clean old build outputs
+[22:20:27] [build] phase end: clean_release: 2.007s
+[22:20:27] [build] phase start: pyinstaller
+[22:22:39] [build] phase end: pyinstaller: 131.852s
+[22:22:39] [build] phase start: publish_release_directory
+[22:22:39] [build] phase end: publish_release_directory: 0.004s
+[22:22:39] [build] phase start: postprocess_package
+[22:22:39] [build] move editable resource directories to package root
+[22:22:39] [build] phase end: postprocess_package: 0.011s
+[22:22:39] [build] phase start: remove_packaged_hashcat_cache
+[22:22:39] [build] phase end: remove_packaged_hashcat_cache: 0.001s
+[22:22:39] [build] phase start: make_package_paths_portable
+[22:22:39] [build] converted 2 package config paths to {APP_DIR}
+[22:22:39] [build] phase end: make_package_paths_portable: 0.378s
+[22:22:39] [build] phase start: clean_package_runtime_state
+[22:22:41] [build] reset package runtime state and removed 3 script cache entries
+[22:22:41] [build] phase end: clean_package_runtime_state: 1.361s
+[22:22:41] [build] phase start: remove_unused_qt_dlls
+[22:22:41] [build] removed unused Qt6 DLL: Qt6Quick.dll (4.7 MB)
+[22:22:41] [build] removed unused Qt6 DLL: Qt6Qml.dll (4.1 MB)
+[22:22:41] [build] removed unused Qt6 DLL: Qt6QmlModels.dll (0.6 MB)
+[22:22:41] [build] removed unused Qt6 DLL: Qt6VirtualKeyboard.dll (0.9 MB)
+[22:22:41] [build] cleaned up 4 unused Qt6 DLLs
+[22:22:41] [build] phase end: remove_unused_qt_dlls: 0.007s
+[22:22:41] [build] phase start: frozen_source_identity
+[22:22:43] [build] frozen source identity: 364 modules and both entry points matched
+[22:22:43] [build] phase end: frozen_source_identity: 2.933s
+[22:22:44] [build] phase start: hashcat
+[22:22:46] [build] Hashcat actual backend arguments accepted: OpenCL, CUDA and CPU policy
+[22:22:46] [build] hashcat v7.1.2: 1851 resource files verified (inventory/size)
+[22:22:46] [build] phase end: hashcat: 2.781s
+[22:22:46] [build] phase start: gui_smoke
+[22:22:46] [build] verify packaged GUI smoke test
+[22:22:54] [build] phase end: gui_smoke: 7.513s
+[22:22:54] [build] phase start: ssh_smoke
+[22:22:54] [build] verify packaged OpenWrt SSH dependencies
+[22:22:56] [build] phase end: ssh_smoke: 1.697s
+[22:22:56] [build] phase start: script_host
+[22:22:56] [build] verify Python script host
+[22:22:59] [build] script host imports ok: 27 modules
+[22:22:59] [build] phase end: script_host: 3.903s
+[22:22:59] [build] phase start: verify_required_paths
+[22:22:59] [build] verify required files
+[22:23:00] [build] OpenWrt offline repository not bundled; device-specific packages are not included
+[22:23:00] [build] phase end: verify_required_paths: 0.195s
+[22:23:00] [build] phase start: verify_config_script_references
+[22:23:00] [build] verify configured script references
+[22:23:00] [build] phase end: verify_config_script_references: 0.006s
+[22:23:00] [build] phase start: verify_config_resource_references
+[22:23:00] [build] verify configured package resource references
+[22:23:00] [build] phase end: verify_config_resource_references: 0.067s
+[22:23:00] [build] phase start: verify_network_bat_curl_usage
+[22:23:00] [build] verify network BAT curl usage
+[22:23:00] [build] phase end: verify_network_bat_curl_usage: 0.007s
+[22:23:00] [build] phase start: source_recheck
+[22:23:00] [build] phase end: source_recheck: 0.421s
+[22:23:00] [build] phase start: zip_compress
+[22:23:00] [build] create delivery zip: WinBox_20260914_2223.zip
+[22:23:49] [build] zip ready: C:\Users\CC\Desktop\Work\Win_box\WinBox_python\dist\WinBox_20260914_2223.zip (2831 files, 81.4 MB)
+[22:23:49] [build] phase end: zip_compress: 48.252s
+[22:23:49] [build] phase start: zip_crc_inventory
+[22:23:49] [build] verify delivery zip integrity
+[22:23:50] [build] zip ok: WinBox_20260914_2223.zip
+[22:23:50] [build] phase end: zip_crc_inventory: 1.704s
+[22:23:50] [build] delivery: C:\Users\CC\Desktop\Work\Win_box\WinBox_python\dist\WinBox_20260914_2223.zip (81.36 MiB)
+[22:23:50] [build] total: 209.448s; exit=0; timings: C:\Users\CC\Desktop\Work\Win_box\WinBox_python\build\release-logs\build_20260914_222021_4172.json

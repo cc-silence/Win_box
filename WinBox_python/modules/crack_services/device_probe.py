@@ -104,8 +104,10 @@ def probe_hashcat(exe, cancel_event=None, *, settings=None):
     except (OSError, RuntimeError, ValueError) as exc:
         return version, (), (*warnings, f"设备列表读取失败：{exc}")
     warnings.append(f"实际 GPU 后端：{'CUDA' if policy.use_cuda else 'OpenCL'}；仅列出该后端的 GPU。")
-    if re.search(r"fail|falling back", policy.probe_text, re.I):
-        warnings.append("设备枚举成功，警告本身不代表运行失败。\n探测原文：\n" + policy.probe_text.strip())
+    warnings.append(
+        "设备枚举成功；CUDA 初始化警告后仍可回退 OpenCL，警告本身不代表任务失败。\n"
+        f"hashcat 设备探测退出码：{policy.probe_exit_code}。\n"
+        "探测原文：\n" + policy.probe_text.strip())
     return version, devices, tuple(warnings)
 
 

@@ -27,10 +27,14 @@ class ReleaseCaptureStateTests(unittest.TestCase):
                       "root_order": ["private"], "compute_mode": "cpu", "gpu_device": "9",
                       "dictionary_presets": [{"id": "private", "name": "private"}],
                       "dictionaries": [{"path": "private"}],
+                      "wordlist_tools": {"min_length": 9, "max_length": 63},
                       "settings_splitter_sizes": [40, 40], "info_splitter_sizes": [40, 40]},
             "openwrt": {"verified_bssids": [{"ssid": "private"}]}}), encoding="utf-8")
         CrackStateStore(self.manager).save([dict(target_id="private", group_id="", hash_file="private",
                                                  final_password="fixture-final-secret")])
+        for suffix in ("recovery.json", "json.fixture.tmp", "recovery.json.fixture.tmp"):
+            (self.config / ("capture_settings.crack-state." + suffix)).write_text(
+                "fixture-final-secret", encoding="utf-8")
         with patch.object(build_release, "PACKAGE_DIR", self.root):
             build_release.clean_package_runtime_state()
 
@@ -48,6 +52,8 @@ class ReleaseCaptureStateTests(unittest.TestCase):
                 if not info.is_dir():
                     self.assertNotIn(b"fixture-final-secret", archive.read(info))
         settings = self.manager.load()["crack"]
+        self.assertEqual((settings["wordlist_tools"]["min_length"],
+                          settings["wordlist_tools"]["max_length"]), (8, 64))
         self.assertEqual(settings["compute_mode"], "gpu")
         self.assertEqual(settings["gpu_device"], "")
         self.assertEqual(settings["dictionary_presets"], [{"id": "default", "name": "默认", "dictionaries": []}])
@@ -78,6 +84,22 @@ class ReleaseCaptureStateTests(unittest.TestCase):
                 with zipfile.ZipFile(self.root / "fixture.zip") as archive:
                     with self.assertRaises(build_release.BuildError):
                         build_release.verify_capture_history(zipfile.Path(archive, "config/"))
+
+    def test_directory_and_zip_reject_recovery_and_temporary_snapshots(self):
+        """备用快照和未提交文件同样不能随包发布。"""
+        for suffix in ("recovery.json", "json.fixture.tmp", "recovery.json.fixture.tmp"):
+            with self.subTest(suffix=suffix):
+                path = self.config / ("capture_settings.crack-state." + suffix)
+                path.write_text("fixture-final-secret", encoding="utf-8")
+                with self.assertRaises(build_release.BuildError):
+                    build_release.verify_capture_history(self.config)
+                with zipfile.ZipFile(self.root / "fixture.zip", "w") as archive:
+                    for item in self.config.iterdir():
+                        archive.write(item, "config/" + item.name)
+                with zipfile.ZipFile(self.root / "fixture.zip") as archive:
+                    with self.assertRaises(build_release.BuildError):
+                        build_release.verify_capture_history(zipfile.Path(archive, "config/"))
+                path.unlink()
 
     def test_legacy_settings_groups_cannot_leak_without_targets(self):
         settings = json.loads(self.manager.path.read_text(encoding="utf-8"))

@@ -69,7 +69,8 @@ class PresetQueueTests(CrackQueueFixture):
         self.service.reset_targets([self.service.snapshot.targets[0].target_id])
         self.assertEqual(self.service.snapshot.targets[0].attempt, attempt)
         self.assertEqual(set(self.service.snapshot.targets[0].completed_preset_ids), {"one", "two"})
-        self.assertTrue(self.service.start_async(self.options))
+        # 勾选预设全部已跑过时入口直接拒绝并弹窗，不再建 worker 空转。
+        self.assertFalse(self.service.start_async(self.options))
         self.finish()
         self.assertEqual(len(self.args), 2)
         self.service.clear_preset_history([self.service.snapshot.targets[0].target_id])

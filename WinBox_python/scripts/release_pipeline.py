@@ -103,7 +103,8 @@ def run(build, argv=None):
     parser.add_argument("--clean", action="store_true", help="Discard PyInstaller analysis and binary caches.")
     parser.add_argument("--verify-full", action="store_true", help="Also check settings/capture pages, LocalGPO self-test and sample scripts (network access).")
     parser.add_argument("--verify-strict", action="store_true", help="Also compare every Hashcat resource SHA256.")
-    parser.add_argument("--compresslevel", type=int, choices=range(1, 10), default=3)
+    parser.add_argument("--compresslevel", type=int, choices=range(1, 10), default=9,
+                        help="ZIP compression level (1-9).")
     args = parser.parse_args(argv)
     started = datetime.now()
     clock = time.perf_counter()
@@ -200,6 +201,7 @@ def run(build, argv=None):
         phase("zip_crc_inventory", lambda: build.verify_zip(archive))
         state.update(zip_path=str(archive), zip_bytes=archive.stat().st_size, status="passed")
         build.log(f"delivery: {archive} ({state['zip_bytes'] / 1024 / 1024:.2f} MiB)")
+
         exit_code = 0
     except (build.BuildError, OSError, ValueError, subprocess.SubprocessError) as exc:
         state.update(status="failed", error=str(exc))

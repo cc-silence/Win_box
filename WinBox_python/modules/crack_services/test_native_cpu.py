@@ -12,7 +12,7 @@ from Cryptodome.Protocol.KDF import PBKDF2
 
 from .hashcat_runner import HashcatPlan
 from .native_cpu_runner import (
-    NativeCpuRunner, benchmark_cpu, dictionary_candidate, load_cpu_records,
+    CpuUnsupportedError, NativeCpuRunner, benchmark_cpu, dictionary_candidate, load_cpu_records,
     verify_candidate, worker_count,
 )
 
@@ -77,6 +77,16 @@ class NativeCpuTests(unittest.TestCase):
                 self.assertEqual(result.get("password"), "password", result)
                 self.assertFalse(result["exhausted"])
                 self.assertNotIn("password", " ".join(self.messages))
+
+    def test_unsupported_pair_fails_fast_as_deterministic_error(self):
+        self.hash.write_text(fixture(version=2, pair=0x82), encoding="ascii")
+        with self.assertRaises(CpuUnsupportedError):
+            load_cpu_records(self.hash)
+        result = self.runner.run()
+        self.assertTrue(result["unsupported_cpu"])
+        self.assertFalse(result["retry_allowed"])
+        self.assertIn("0x82", result["error"])
+        self.assertNotIn("自动恢复", result["error"])
 
     def test_existing_capture_conversion_fixture(self):
         from .test_input_regressions import synthetic_capture

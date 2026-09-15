@@ -624,12 +624,13 @@ class CrackUiTests(unittest.TestCase):
                                 ("CPU 字典：words.txt（已暂停）", "words.txt（已暂停）"),
                                 ("准备字典：archive.zip", "准备字典：archive.zip"),
                                 ("掩码：?d?d", "掩码：?d?d"), ("正在停止", "正在停止")):
-            progress = CrackProgress(title=title, indeterminate=True, guess="candidate" * 100)
+            progress = CrackProgress(title=title, indeterminate=True, guess="candidate" * 100, eta="约 06:50:16")
             self.service.snapshot = replace(self.service.snapshot, progress=progress)
             self.service.snapshotChanged.emit(self.service.snapshot)
             self.app.processEvents()
             self.assertEqual(work._status_values["dictionary"].text(), expected)
             self.assertEqual(work._status_values["dictionary"].toolTip(), expected)
+            self.assertEqual(work._status_values["eta"].text(), "约 6 时 50 分 16 秒")
             self.assertEqual(work.progress.progress_bar.maximum(), 0)
             self.assertFalse(work.progress.title_label.isVisible())
             self.assertTrue(work.guess_label.text().endswith(progress.guess))
@@ -883,7 +884,7 @@ class CrackUiTests(unittest.TestCase):
         self.assertEqual(rebuilt.dictionary_page.dict_list.topLevelItemCount(), 40)
 
     def test_dictionary_import_cancel_review_busy_and_atomic_commit(self):
-        from .dictionary_import_dialog import DictionaryDuplicateDialog
+        from .dictionary_import_dialog import DictionaryDuplicateDialog, DictionaryDuplicateReportDialog
         self.service.snapshot = replace(self.service.snapshot, task_state="idle")
         prior = Path(self.tmp.name) / "prior.txt"
         suspect = Path(self.tmp.name) / "suspect.txt"
@@ -926,7 +927,8 @@ class CrackUiTests(unittest.TestCase):
                         dialog.table.topLevelItem(0).setCheckState(0, Qt.Checked)
                     dialog.buttons[{"skip": 0, "all": 1, "selected": 2}[mode]].click()
                 return dialog.result()
-            with patch.object(DictionaryDuplicateDialog, "exec", review):
+            with patch.object(DictionaryDuplicateDialog, "exec", review), \
+                    patch.object(DictionaryDuplicateReportDialog, "exec", return_value=1):
                 self.assertTrue(form._append_dictionaries([str(suspect), str(second_suspect), str(clean)]))
                 self.assertEqual(form.collect_settings(), original)
                 self.assertFalse(form._append_dictionaries([str(clean)]))

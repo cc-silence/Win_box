@@ -27,8 +27,9 @@ class DownloadRowBuilder:
 
     def __init__(self, page):
         self._page = page
-        # 分类图标缓存：(folder_node_id, expanded, light_theme) → QIcon
-        # folder_node 是 JSON dict，同一节点在 reload 间保持同一对象 id，足以做缓存键。
+        # 分类图标缓存：(icon_value, expanded, light_theme) → QIcon
+        # folder_node 是每次 reload_items 从 JSON 重新解析出的新 dict，旧对象释放后
+        # id 会被新对象复用，不能做缓存键；图标只取决于 icon 路径、展开态和主题。
         self._category_icon_cache = {}
 
     def add_category_row(self, category_name, category_parts, folder_node=None):
@@ -256,18 +257,18 @@ class DownloadRowBuilder:
         """
         page = self._page
         light = page.light_theme
-        cache_key = (id(folder_node), expanded, light)
+        icon_value = ""
+        if isinstance(folder_node, dict):
+            icon_value = str(folder_node.get("icon", "") or "")
+        cache_key = (icon_value, expanded, light)
         cached = self._category_icon_cache.get(cache_key)
         if cached is not None:
             return cached
-        page = self._page
         folder_icon = QIcon()
-        if folder_node:
-            icon_value = folder_node.get("icon", "")
-            if icon_value:
-                icon_path = page.software_manager.resolve_path(icon_value)
-                if icon_path and icon_path.exists():
-                    folder_icon = QIcon(str(icon_path))
+        if icon_value:
+            icon_path = page.software_manager.resolve_path(icon_value)
+            if icon_path and icon_path.exists():
+                folder_icon = QIcon(str(icon_path))
         if folder_icon.isNull():
             path = BASE_DIR / "images" / "material_icons" / "folder.svg"
             folder_icon = QIcon(str(path)) if path.exists() else QIcon(":/icons/images/icons/cil-folder.png")

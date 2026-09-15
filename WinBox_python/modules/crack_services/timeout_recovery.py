@@ -15,7 +15,7 @@ class TimeoutRecovery:
     def run(self, worker, plan, runner_type):
         """逐工作项执行冻结计划；失败项保留，不能将部分完成报告为穷尽。"""
         total = len(plan.dictionaries) + bool(plan.mask)
-        indexes = ([-1] if plan.ssid_candidate else []) + list(range(1, total + 1))
+        indexes = ([-1] if plan.ssid_candidate and not plan.dictionaries else []) + list(range(1, total + 1))
         if not indexes:
             return {"recovery_complete": True, "stop_queue": False, "incomplete": True, "exhausted": False,
                     "note": "当前信号没有可用名称候选，且未选择可用字典或掩码，未执行计算。"}
@@ -23,7 +23,8 @@ class TimeoutRecovery:
         retries = 0
         result = {}
         for index in indexes:
-            current = replace(plan, selected_job=index) if index else plan
+            current = replace(plan, selected_job=index,
+                              ssid_candidate=plan.ssid_candidate if index in (-1, 1) else b"")
             label = ("信号名称" if index == -1 else f"字典 {index}/{total}（{Path(plan.dictionaries[index - 1]).name}）"
                      if 0 < index <= len(plan.dictionaries) else "掩码" if index else "信号准备")
             if self.checking_next:
@@ -94,7 +95,8 @@ class TimeoutRecovery:
                 + "重试将沿用已有安全检查点和已完成字典记录；没有检查点的部分从起点开始。"
                 + (" 已强制结束，仅沿用已有安全点，不保证本次进度已保存。" if result.get("forced_stop") else ""), "warning")
             if attempt == limit:
-                result["error"] += f"\n自动恢复 {attempt}/{limit} 轮后仍失败。"
+                if limit:
+                    result["error"] += f"\n自动恢复 {attempt}/{limit} 轮后仍失败。"
                 return result
             worker.progress.emit({"event": "retry", "phase_id": "recovery",
                                   "title": f"自动恢复 {attempt + 1}/{limit}",
@@ -105,7 +107,11 @@ class TimeoutRecovery:
         """本目标用尽恢复后诊断下一目标；下一目标仍失败才停止。"""
         if result.get("recovery_complete"):
             return not result.get("stop_queue")
-        if result.get("cancelled") or result.get("retry_allowed") is False:
+        if result.get("cancelled"):
+            return False
+        if result.get("unsupported_cpu"):
+            return True
+        if result.get("retry_allowed") is False:
             return False
         if not result.get("error"):
             if not result.get("skipped"):

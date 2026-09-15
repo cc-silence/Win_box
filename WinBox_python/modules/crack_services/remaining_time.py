@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .dictionary_completion import DictionaryCompletion
 from .dictionary_sources import ARCHIVE_SUFFIXES, MAX_METADATA, MAX_ARCHIVE_ENTRIES, safe_member
-from .progress_metrics import format_duration
+from .progress_metrics import format_duration, format_duration_hms, parse_speed
 from .dictionary_availability import DictionarySourceUnavailable, source_call
 
 
@@ -35,6 +35,9 @@ class RemainingTime:
         self.byte_sample = None
         self.byte_rate = 0.0
         self.byte_windows = []
+        self.reported_rate = 0.0
+        self.current_count = self.consumed_bytes = None
+        self.current_approximate = False
 
     def prepare(self):
         """只读取普通来源身份及完成标记；压缩来源保留未知占位直到实际提取。"""
@@ -77,7 +80,7 @@ class RemainingTime:
         self.bytes[identity] = stamp.st_size
         stats = self.plan.eta_stats.get(key, {})
         count = stats.get("count")
-        self.pending[identity] = count if type(count) is int and count >= 0 else None
+        self.pending[identity] = 0 if stamp.st_size == 0 else count if type(count) is int and count >= 0 else None
 
     def begin(self, index, provenance=None):
         """领取实际成员，不从显示文本推断成员序号或完成状态。"""
@@ -88,6 +91,9 @@ class RemainingTime:
         self.confirmed = False
         self.paused = False
         self.byte_sample = None
+        self.reported_rate = 0.0
+        self.current_count = self.consumed_bytes = None
+        self.current_approximate = False
 
     def _inventory(self, directory):
         """读取提取器刚校验或发布的有界清单，不提前解压后续来源。"""
@@ -116,6 +122,9 @@ class RemainingTime:
             self.byte_windows.clear()
             self.keys.clear()
             self.current_seconds = self.total = None
+            self.reported_rate = 0.0
+            self.current_count = self.consumed_bytes = None
+            self.current_approximate = False
             self.last_payload = {}
         if payload.get("cache_directory"):
             self._inventory(payload["cache_directory"])
@@ -138,22 +147,32 @@ class RemainingTime:
             self.byte_sample = None
             self.current_seconds = None
             self.phase = phase
+            self.reported_rate = 0.0
+            self.current_count = self.consumed_bytes = None
+            self.current_approximate = False
         computing = phase == "compute" or phase.endswith(":compute")
         if computing:
             eta = payload.get("eta", "")
             match = re.fullmatch(r"(?:(\d+)天 )?(\d+):(\d+):(\d+)", eta)
             if match:
                 self.current_seconds = sum(int(v or 0) * u for v, u in zip(match.groups(), (86400, 3600, 60, 1)))
+                self.current_approximate = False
             cpu = self.plan.cpu_only
+            parsed = parse_speed(payload.get("speed", ""))
+            if not cpu and parsed and parsed[1] == "H/s":
+                self.reported_rate = parsed[0]
             count = payload.get("checked") if cpu else payload.get("current")
             total = payload.get("candidate_total") if cpu else payload.get("total")
             if not cpu and "total" in payload and (type(total) is not int or total <= 0):
                 count = None
                 self.current_seconds = None
                 self.sample = None
+                self.total = None
+                self.current_count = self.consumed_bytes = None
             if type(total) is int and (total >= 0 if cpu else total > 0):
                 self.total = total
             if type(count) is int and count >= 0:
+                self.current_count = count
                 now = self.clock()
                 if self.sample is not None:
                     old_time, old_count = self.sample
@@ -167,11 +186,13 @@ class RemainingTime:
                     self.rate = self.measured_work / self.measured_seconds
                 if not cpu and self.total is not None and self.rate > 0:
                     self.current_seconds = max(0, self.total - count) / self.rate
+                    self.current_approximate = False
             current, total_bytes = payload.get("current"), payload.get("total")
             size = self.bytes.get(self.active)
             if (size is not None and type(current) is int and type(total_bytes) is int
                     and total_bytes > 0 and 0 <= current <= total_bytes):
                 consumed = current if cpu else size * current / total_bytes
+                self.consumed_bytes = consumed
                 now = self.clock()
                 if self.byte_sample is not None:
                     old_time, old_bytes = self.byte_sample
@@ -188,6 +209,15 @@ class RemainingTime:
                     self.byte_rate = payload["eta_rate"]
                 elif self.byte_rate <= 0 and self.current_seconds and size > consumed:
                     self.byte_rate = (size - consumed) / self.current_seconds
+            # 引擎计数、速度和 ETA 可能分片到达；只合并当前阶段已知量，不制造新采样。
+            if (not cpu and not match and self.rate <= 0 and self.reported_rate > 0
+                    and (self.current_seconds is None or self.current_approximate or type(count) is int)
+                    and self.total is not None and self.current_count is not None):
+                self.current_seconds = max(0, self.total - self.current_count) / self.reported_rate
+                self.current_approximate = True
+            if (not self.byte_windows and self.current_seconds and self.current_seconds > 0
+                    and size is not None and self.consumed_bytes is not None and size > self.consumed_bytes):
+                self.byte_rate = (size - self.consumed_bytes) / self.current_seconds
         else:
             self.sample = None
             self.byte_sample = None
@@ -201,15 +231,16 @@ class RemainingTime:
         future_items = [(identity, count) for identity, count in self.pending.items()
                         if identity != self.active and not (identity[0] <= len(self.plan.dictionaries)
                         and path_key(self.plan.dictionaries[identity[0] - 1]) in self.plan.skipped_sources)]
-        approximate = False
+        approximate = self.current_approximate
         unknown = False
         extra = 0.0
         mask_unknown = False
         for identity, count in future_items:
             if count == 0:
                 continue
-            if count is not None and self.rate > 0:
-                extra += count / self.rate
+            if count is not None and (self.rate > 0 or self.reported_rate > 0):
+                extra += count / (self.rate or self.reported_rate)
+                approximate |= self.rate <= 0
             elif identity in self.bytes and self.byte_rate > 0:
                 extra += self.bytes[identity] / self.byte_rate
                 approximate = True
@@ -220,8 +251,8 @@ class RemainingTime:
         valid = seconds is not None and math.isfinite(seconds)
         ready = valid and not unknown and (seconds + extra > 0 or self.confirmed)
         detail = str(self.last_payload.get("detail", ""))
-        detail += "\n预计剩余计算时间：仅当前信号的剩余字典来源、成员及掩码，不包含其他信号；解压、缓存构建和设备初始化时间未计入。"
-        detail += f"\n当前字典/掩码剩余：{format_duration(seconds) if valid else '估算中'}。"
+        detail += f"\n预计剩余计算时间：{self.plan.eta_scope}的剩余字典及掩码，不包含其他信号；解压、缓存构建和设备初始化时间未计入。"
+        detail += f"\n当前字典/掩码剩余：{format_duration_hms(seconds) if valid else '估算中'}。"
         if self.plan.cpu_only:
             detail += "当前字典按实测字节吞吐近似估计。"
         if approximate:
@@ -229,7 +260,7 @@ class RemainingTime:
         if unknown:
             detail += "仍有未知工作量或尚无有效采样，完整剩余时间估算中。"
         if extra:
-            detail += f"已知后续部分预计 {format_duration(extra)}。"
+            detail += f"已知后续部分预计 {format_duration_hms(extra)}。"
         eta = ("约 " if approximate else "") + format_duration(seconds + extra) if ready else "估算中"
         if valid and mask_unknown and all(count is not None or identity in self.bytes or identity[1] == "mask"
                                          for identity, count in future_items) and self.byte_rate > 0:

@@ -42,6 +42,10 @@ else:
 
 APP_NAME = "WinBox"
 ROOT_DIR = Path(__file__).resolve().parent.parent
+# 直接 python scripts/build_release.py 启动时 sys.path 首位是 scripts 目录，
+# 后续阶段 import modules 会失败；固定把工程根加入搜索路径，幂等可重复执行。
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 DIST_DIR = ROOT_DIR / "dist"
 PACKAGE_DIR = DIST_DIR / APP_NAME
 RESOURCES_DIR = PACKAGE_DIR / "resources"
@@ -281,6 +285,10 @@ def clean_package_runtime_state() -> None:
     first_launch_marker = PACKAGE_DIR / "config" / ".first_launch_done"
     first_launch_marker.unlink(missing_ok=True)
     crack_state_path = PACKAGE_DIR / "config" / "capture_settings.crack-state.json"
+    # 仅删除发布副本的恢复记录和未提交快照，防止启动时恢复开发机历史。
+    for path in crack_state_path.parent.iterdir():
+        if path.name.startswith("capture_settings.crack-state.") and path != crack_state_path:
+            path.unlink()
     crack_state_path.write_text(
         json.dumps({"version": 2, "grouping_version": 2, "targets": [], "groups": [],
                     "root_order": []}, ensure_ascii=False, indent=2) + "\n",
@@ -322,6 +330,9 @@ def clean_package_runtime_state() -> None:
                     crack[section]["inputs"] = []
                     if section == "wordlist_tools":
                         crack[section]["target"] = ""
+                        # 发布副本不继承开发机任务方式或恢复引用，首次启动采用统一默认值。
+                        for field in ("operation", "resume_dir", "targets", "min_length", "max_length"):
+                            crack[section].pop(field, None)
             crack["dictionary_presets"] = [{"id": "default", "name": default.get("name", "默认"), "dictionaries": dictionaries}]
             crack["selected_dictionary_presets"] = ["default"]
             crack["editing_dictionary_preset"] = "default"
@@ -404,6 +415,10 @@ def parse_json_object(text: str) -> dict:
 def verify_capture_history(config_dir: Path | zipfile.Path) -> None:
     """只读校验发布目录或 ZIP 的配置，历史非空或格式无效时抛出 BuildError。"""
 
+    for path in config_dir.iterdir():
+        if (path.name.startswith("capture_settings.crack-state.")
+                and path.name != "capture_settings.crack-state.json"):
+            raise BuildError(f"Release contains runtime snapshot: {path}")
     for filename, fields in (
         ("capture_settings.json", (("crack", "targets"), ("crack", "groups"),
                                    ("crack", "root_order"), ("openwrt", "verified_bssids"))),
@@ -1054,7 +1069,7 @@ def package_size_mb() -> float:
     return total / 1024 / 1024
 
 
-def make_zip(compresslevel=3) -> Path:
+def make_zip(compresslevel=9) -> Path:
     """把 dist/WinBox 完整发布目录压缩为 ZIP。
 
     文件名沿用历史约定 ``WinBox_YYYYMMDD_HHmm.zip``（精确到分钟），例如

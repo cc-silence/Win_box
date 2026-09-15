@@ -10,7 +10,7 @@ from modules.main_pages.packet_capture.openwrt.task_progress import CaptureTaskP
 from .crack_target_table import CrackTargetTable
 from .crack_tool_panel import CrackToolPanel
 from modules.capture_services.privacy_mask import mask_text
-from modules.crack_services.progress_metrics import password_speed, parse_speed
+from modules.crack_services.progress_metrics import password_speed, parse_speed, format_duration_hms, format_eta_hms
 
 
 def _format_hs(value):
@@ -28,16 +28,8 @@ def _format_hs(value):
 
 
 def _format_duration(seconds):
-    """把秒换成 x时x分/x分x秒/x秒。"""
-
-    total = max(0, int(seconds or 0))
-    hours, rest = divmod(total, 3600)
-    minutes, secs = divmod(rest, 60)
-    if hours:
-        return f"{hours}时{minutes:02d}分"
-    if minutes:
-        return f"{minutes}分{secs:02d}秒"
-    return f"{secs}秒"
+    """复用完整时分秒显示，不省略超过一小时后的秒数。"""
+    return format_duration_hms(seconds)
 
 
 class _ElidedLabel(QLabel):
@@ -369,7 +361,7 @@ class CrackWorkPage(QWidget):
         values = self._status_values
         values["total"].setText(str(total) if total else "—")
         values["remain"].setText(str(max(0, total - index)) if total else "—")
-        values["eta"].setText(progress.eta or "—")
+        values["eta"].setText(format_eta_hms(progress.eta) or "—")
         values["eta"].setToolTip(progress.detail)
         speed = parse_speed(progress.speed)
         values["speed"].setText(password_speed(speed[0]) if speed else "—")
@@ -396,8 +388,10 @@ class CrackWorkPage(QWidget):
             if target.status == "running" and snapshot.task_state == "running" and snapshot.started_at:
                 seconds = max(seconds, self.service.target_elapsed())
             self._status_values["elapsed"].setText(_format_duration(seconds))
+            self._status_values["elapsed"].setToolTip(_format_duration(seconds))
         else:
             self._status_values["elapsed"].setText("—")
+            self._status_values["elapsed"].setToolTip("")
 
 
 __all__ = ["CrackWorkPage"]

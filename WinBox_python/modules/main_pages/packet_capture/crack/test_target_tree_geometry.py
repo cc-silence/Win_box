@@ -74,7 +74,7 @@ class TargetTreeGeometryTests(unittest.TestCase):
 
     def test_sequence_pixels_center_on_full_header_for_root_and_grouped_leaf(self):
         tree = self.tree
-        self.assertEqual([tree.columnWidth(i) for i in (0, 1, 2, 4)], [52, 112, 150, 150])
+        self.assertEqual([tree.columnWidth(i) for i in (0, 1, 2, 4)], [52, 137, 150, 150])
         self.assertEqual(tree.columnCount(), 7)
         for light in (False, True):
             self.theme(light)

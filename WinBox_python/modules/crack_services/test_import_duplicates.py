@@ -37,6 +37,8 @@ class ImportDuplicatesTests(unittest.TestCase):
         self.service = CrackService()
         self.messages = []
         self.service.messageGenerated.connect(lambda text, level: self.messages.append((text, level)))
+        self.notices = []
+        self.service.taskFinishedNotice.connect(lambda title, text: self.notices.append((title, text)))
 
     def tearDown(self):
         self.finish()
@@ -72,6 +74,17 @@ class ImportDuplicatesTests(unittest.TestCase):
         self.assertEqual(Path(result.targets[0].hash_file).read_text(), record())
         self.assertEqual(len(list(result.owned[0][0].iterdir())), 1)
         self.assertEqual(paths[0].read_text(), record())
+        self.assertEqual(result.skipped_names, ("Network", "Network"))
+
+    def test_in_batch_duplicate_names_reach_completion_notice(self):
+        source = self.source("one.22000", record())
+        result = self.run_import([source, source])
+        self.assertEqual((len(result.targets), result.skipped), (1, 1))
+        self.assertEqual(result.skipped_names, ("Network",))
+        self.notices.clear()
+        self.commit(result)
+        notice = next((text for title, text in self.notices if title == "导入完成"), "")
+        self.assertIn("跳过 1 个重复信号：Network", notice)
 
     def test_exact_bytes_case_spaces_and_and_identity(self):
         values = [(b"Network", "a41122334455"), (b"network", "a41122334455"),

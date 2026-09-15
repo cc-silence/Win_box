@@ -41,9 +41,11 @@ def acknowledge_session(workspace, safe):
 
 
 def capture_cache_roots():
-    """返回主目录与回退目录，不创建目录。"""
-    return tuple(dict.fromkeys((Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "WinBox" / "capture-work",
-                               Path(tempfile.gettempdir()) / "winbox-capture-work")))
+    """返回主目录与兼容目录，不创建目录。"""
+    from modules.config_manager import CAPTURE_WORK_DIR
+    return tuple(dict.fromkeys((CAPTURE_WORK_DIR,
+                                Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "WinBox" / "capture-work",
+                                Path(tempfile.gettempdir()) / "winbox-capture-work")))
 
 
 def cleanup_capture_caches(roots, cancel, warn):

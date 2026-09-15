@@ -59,7 +59,7 @@ class TargetContextMenuTests(unittest.TestCase):
                 ["勾选选中的信号", "取消勾选选中的信号", "删除选中（2）"],
                 ["选择所有未跑出密码的信号"],
                 ["全部勾选", "取消全部勾选", "勾选所有未跑出密码的信号", "勾选所有未跑完和待跑的信号"],
-                ["展开全部文件夹", "关闭全部文件夹", "以选中的信号新建分组", "移动到分组"],
+                ["展开全部文件夹", "折叠全部文件夹", "以选中的信号新建分组", "移动到分组"],
                 ["清除选中信号的状态（2）", "清除已跑字典预设记录（2）"],
                 ["导出包（2）…"],
             ])
@@ -104,7 +104,7 @@ class TargetContextMenuTests(unittest.TestCase):
             self.assertEqual([a.text() for a in menu.actions() if not a.isSeparator()], [
                 "选择所有未跑出密码的信号", "全部勾选", "取消全部勾选",
                 "勾选所有未跑出密码的信号", "勾选所有未跑完和待跑的信号",
-                "展开全部文件夹", "关闭全部文件夹", "新建分组"])
+                "展开全部文件夹", "折叠全部文件夹", "新建分组"])
         self.menu(identity=None, inspect=inspect)
         self.assertEqual(self.service.snapshot, before)
         QTest.mouseClick(self.tree.viewport(), Qt.RightButton, Qt.NoModifier,
@@ -245,12 +245,18 @@ class TargetContextMenuTests(unittest.TestCase):
                     sections.append([])
                 else:
                     sections[-1].append(action.text())
-            self.assertEqual(sections, [["重命名分组", "折叠/展开", "删除分组及组内信号", "开始组内全部待跑目标"]])
+            self.assertEqual(sections, [["重命名分组", "折叠/展开", "展开全部文件夹", "折叠全部文件夹",
+                                        "删除分组及组内信号", "开始组内全部待跑目标"], ["导出已跑出的信号密码"]])
         self.menu("折叠/展开", identity="g", inspect=inspect)
         self.assertFalse(self.tree._items["g"].isExpanded())
         self.assertFalse(next(g.expanded for g in self.service.snapshot.groups if g.group_id == "g"))
 
     def test_existing_action_dispatch(self):
+        self.select("g")
+        received = []
+        self.tree.groupAction.connect(lambda action, identity: received.append((action, identity)))
+        self.menu("导出已跑出的信号密码", identity="g")
+        self.assertEqual(received, [("export_passwords", "g")])
         self.select("1", "2")
         for label, signal, expected in (
                 ("清除选中信号的状态（2）", self.tree.retryRequested, ("1", "2")),
@@ -319,7 +325,7 @@ class TargetContextMenuTests(unittest.TestCase):
                 patch.object(self.service._state_store, "save", wraps=self.service._state_store.save) as save, \
                 patch.object(self.tree, "doItemsLayout", wraps=self.tree.doItemsLayout) as layout, \
                 patch.object(self.tree.header(), "resizeSection", wraps=self.tree.header().resizeSection) as resize:
-            for expanded, label in ((True, "展开全部文件夹"), (False, "关闭全部文件夹"),
+            for expanded, label in ((True, "展开全部文件夹"), (False, "折叠全部文件夹"),
                                     (True, "展开全部文件夹")):
                 self.menu(label, identity=None)
                 self.assertTrue(all(self.tree._items[g.group_id].isExpanded() == expanded

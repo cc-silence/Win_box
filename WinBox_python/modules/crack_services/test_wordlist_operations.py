@@ -61,13 +61,15 @@ class WordlistOperationsTests(unittest.TestCase):
     def test_frozen_api_and_unique_publication(self):
         self.assertEqual([field.name for field in fields(WordlistRequest)], [
             "operation", "inputs", "output_dir", "memory_mb",
-            "split_mode", "split_value", "timeout_seconds", "target", "performance"])
+            "split_mode", "split_value", "timeout_seconds", "target", "targets",
+            "compare_inner_dedup", "dedup_prefer_large", "performance", "filter_length", "min_length",
+            "max_length", "filter_chinese", "resume_dir"])
         request = self.request()
         first, second = self.run_request(request), self.run_request(request)
         self.assertEqual(set(first), {"output_dir", "files", "input_lines", "output_lines",
                                      "removed_lines", "elapsed_seconds", "input_bytes",
                                      "duplicate_files", "skipped_input_bytes", "hashed_input_bytes",
-                                     "verified_input_bytes"})
+                                     "verified_input_bytes", "skipped_lines"})
         self.assertNotEqual(first["output_dir"], second["output_dir"])
         self.assertEqual((first["input_lines"], first["output_lines"], first["removed_lines"]), (3, 2, 1))
         self.assertEqual(first["input_bytes"], 12)
@@ -200,8 +202,8 @@ class WordlistOperationsTests(unittest.TestCase):
             if mode == "auto":
                 self.assertEqual([set(self.records({"files": [p]})) for p in result["files"]],
                                  [set(), {b"x", b"y"}, set(), set()])
-                self.assertTrue(all(Path(p).name.startswith(f"{i:04d}-")
-                                    for i, p in enumerate(result["files"], 1)))
+                self.assertEqual([Path(p).name for p in result["files"]],
+                                 [f"去重_{Path(source).name}" for source in paths])
 
     def test_file_hash_candidates_and_collision_buckets(self):
         from . import wordlist_sources
@@ -245,9 +247,12 @@ class WordlistOperationsTests(unittest.TestCase):
         self.output = self.root / "invalid-results"
         paths = tuple(self.source(str(i), codecs.BOM_UTF16_LE + b"x") for i in range(2))
         for mode in ("merge", "auto"):
-            with self.assertRaisesRegex(ValueError, "编码无效"):
-                self.run_request(self.request(mode, paths))
-            self.assert_clean()
+            result = self.run_request(self.request(mode, paths))
+            self.assertTrue(result["files"])
+            self.assertEqual(result["output_lines"], 0)
+            self.assertEqual(result["skipped_lines"], 2)
+            self.assertFalse(result.get("skipped_sources"))
+            self.assertFalse(list(self.output.glob(".wordlist-*")))
 
     def test_file_prepass_not_used_by_other_modes(self):
         from . import wordlist_sources
@@ -257,8 +262,13 @@ class WordlistOperationsTests(unittest.TestCase):
             merged = self.run_request(self.request("concatenate", paths))
             self.assertEqual(Path(merged["files"][0]).read_bytes(), b"a\na\na\na\n")
             self.run_request(self.request("split", paths))
+        # 对比去重两侧各自文件级预检：参考侧与目标侧各一次，字节相同文件只读一次。
+        with patch.object(wordlist_sources, "unique_sources",
+                          wraps=wordlist_sources.unique_sources) as prepass:
             compared = self.run_request(self.request("compare", paths, target=target))
             self.assertEqual(Path(compared["files"][0]).read_bytes(), b"b\nb\n")
+            self.assertEqual(prepass.call_count, 2)
+            self.assertEqual(compared["duplicate_files"], 1)
 
     def test_file_hash_cancel_timeout_and_mutation_cleanup(self):
         from . import wordlist_sources
@@ -326,7 +336,7 @@ class WordlistOperationsTests(unittest.TestCase):
                                         with Path(paths[1]).open("ab") as changed:
                                             changed.write(b"changed\n")
                                 return stream.read(size)
-                            yield SimpleNamespace(read=read)
+                            yield SimpleNamespace(read=read, peek=stream.peek)
                     expected = {"read": OSError, "cancel": WordlistCancelled,
                                 "timeout": TimeoutError, "mutation": ValueError}[failure]
                     with patch.object(engine, "_source", source), \
@@ -507,9 +517,15 @@ class WordlistOperationsTests(unittest.TestCase):
         for index, bom in enumerate((b"\xff\xfe", b"\xfe\xff", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
             source = self.source(f"bom-{index}.txt", bom + b"x")
             for operation in ("merge", "auto", "split"):
-                with self.subTest(bom=bom, operation=operation), self.assertRaisesRegex(ValueError, "编码无效"):
-                    self.run_request(self.request(operation, (source,)))
-        self.assert_clean()
+                with self.subTest(bom=bom, operation=operation):
+                    if operation == "split":
+                        with self.assertRaisesRegex(ValueError, "编码无效"):
+                            self.run_request(self.request(operation, (source,)))
+                    else:
+                        result = self.run_request(self.request(operation, (source,)))
+                        self.assertEqual(result["output_lines"], 0)
+                        self.assertEqual(result["skipped_lines"], 1)
+        self.assertFalse(list(self.output.glob(".wordlist-*")))
 
     def test_hardlink_identity_is_rejected(self):
         source = self.source("original.txt", b"a\n")

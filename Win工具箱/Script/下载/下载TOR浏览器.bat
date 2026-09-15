@@ -67,7 +67,10 @@ call :SetProxy
 cls
 
 :: 获取洋葱最新版本号
-call :GetTorVersion
+call :GetTorVersion %~1
+set "torVersionResult=!errorlevel!"
+if "!torVersionResult!"=="2" exit /b 0
+if not "!torVersionResult!"=="0" goto :TorVersionLookupFailed
 
 ping 127.1 -n 2 >nul
 cls
@@ -75,19 +78,15 @@ echo.
 
 if "%~1"=="32" (
 	cls
-	set "torName=tor-browser-windows-i686-portable-%final_num%.exe"
 	rem 已存在文件时使用 wget -c 继续续传，不提前删除
 	echo. & echo. 开始下载 洋葱浏览器 x32 位...版本：%final_num% & echo.
 	ping 127.1 -n 2 >nul
-	set "urlTor=https://dist.torproject.org/torbrowser/%final_num%/!torName!"
 ) 
 if "%~1"=="64" (
 	cls
-	set "torName=tor-browser-windows-x86_64-portable-%final_num%.exe"
 	rem 已存在文件时使用 wget -c 继续续传，不提前删除
 	echo. & echo. 开始下载 洋葱浏览器 x64 位...版本：%final_num% & echo.
 	ping 127.1 -n 2 >nul
-	set "urlTor=https://dist.torproject.org/torbrowser/%final_num%/!torName!"
 )
 
 :: 获取官方文件大小，完成判定只按实际字节数进行。
@@ -120,6 +119,13 @@ call :de
 PowerShell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "Tor Browser 已下完成，10 秒后自动退出" -Seconds 10 -CountdownOnly
 exit
 :: #===== 洋葱 ===== 下载结束 ==========#
+
+:TorVersionLookupFailed
+echo.
+echo 无法获取 Tor Browser 官方版本和下载地址，下载尚未开始。
+echo 请检查网络或代理设置后重试。
+%itIsStop:"=%
+exit /b 1
 
 :TorSizeLookupFailed
 echo.
@@ -170,6 +176,13 @@ for /f "tokens=1* delims==" %%A in ('type "%~dp0bin\config.ini"') do (
 :: 检查 wget 是否存在
 if not exist "%~dp0bin\proxy\wget.exe" (
 	echo. & echo.缺少 bin\proxy 目录下的 wget.exe 软件
+	echo. & echo.请检查后再使用吧！
+	echo. & pause & exit
+)
+
+:: 检查 curl 是否存在
+if not exist "%~dp0bin\curl\curl.exe" (
+	echo. & echo.缺少 bin\curl 目录下的 curl.exe 软件
 	echo. & echo.请检查后再使用吧！
 	echo. & pause & exit
 )
@@ -242,31 +255,21 @@ goto :eof
 
 :: #========== 获取 Tor 版本信息 ==========#
 :GetTorVersion
-
-:: 下载tor版本网页
-if exist "releases" del /f /q "releases" >nul 2>nul
-del /f /q temp* >nul 2>nul
-%proxyWget% --user-agent=%userAgent% --tries=10 https://www.torproject.org/download/languages/ --no-check-certificate
-ren index.html releases >nul 2>nul
-
-:: 检测是否已下载
-dir /b /a-d releases >nul 2>nul && (echo Tor版本显示网页已下载！ & ping -n 1 127.0.0.1 >nul) || (echo Tor版本显示网页下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :GetTorVersion)
-
-:: 获取Tor最新版本号
-PowerShell.exe -ExecutionPolicy Bypass -Command "$content = Get-Content -Path '%~dp0releases'; $regex = 'href=\S+/torbrowser/\S+\.exe'; $matches = $content | Select-String -Pattern $regex -AllMatches; $matches.Matches.Value | Out-File -FilePath '%~dp0temp3.txt'"
-
-if not exist temp3.txt (echo Tor版本显示网页下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :GetTorVersion)
-
-for /F "tokens=4 delims=/ " %%i in ('type temp3.txt') do (
-echo %%i>temp4.txt
-goto next)
-:next
-for /F "tokens=1 delims= " %%m in (temp4.txt) do (
-echo %%m >nul
-set final_num=%%m)
-
-if exist "releases" del /f /q "releases" >nul 2>nul
-del /f /q temp* >nul 2>nul
+set "final_num="
+set "urlTor="
+if "%~1"=="64" (set "torArch=x86_64") else if "%~1"=="32" (set "torArch=i686") else exit /b 1
+set "torReleaseFile=%temp%\tor_release_%random%_%random%.json"
+set "torReleaseResult=%temp%\tor_release_%random%_%random%.txt"
+set "torReleaseUrl=https://aus1.torproject.org/torbrowser/update_3/release/download-windows-%torArch%.json"
+"%~dp0bin\curl\curl.exe" --fail --location --silent --show-error --connect-timeout 30 --max-time 60 --retry 2 --output "%torReleaseFile%" "%torReleaseUrl%"
+if errorlevel 1 goto :TorReleaseFailed
+PowerShell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; try { $j = Get-Content -LiteralPath $env:torReleaseFile -Raw | ConvertFrom-Json; $v = [string]$j.version; $u = [string]$j.binary; $uri = [Uri]$u; $n = [IO.Path]::GetFileName($uri.AbsolutePath); if ($v -notmatch '^[0-9]+(\.[0-9]+){2,3}$' -or $uri.Scheme -cne 'https' -or $uri.Host -cne 'dist.torproject.org' -or -not $n.EndsWith('.exe')) { exit 1 }; [IO.File]::WriteAllLines($env:torReleaseResult, [string[]]@($v + '|' + $u + '|' + $n), [Text.Encoding]::ASCII) } catch { exit 1 }"
+if errorlevel 1 goto :TorReleaseFailed
+for /f "usebackq tokens=1-3 delims=|" %%V in ("%torReleaseResult%") do (set "final_num=%%V" & set "urlTor=%%W" & set "torName=%%X")
+if not defined final_num goto :TorReleaseFailed
+if not defined urlTor goto :TorReleaseFailed
+if not defined torName goto :TorReleaseFailed
+del /f /q "%torReleaseFile%" "%torReleaseResult%" >nul 2>nul
 
 set pth=C:\software\Tor Browser\Browser
 set ver=0
@@ -277,29 +280,35 @@ for /F "tokens=2 delims=:," %%a in ('type "%pth%\tbb_version.json" ^| findstr /i
 )
 set ver=%ver:"=%
 
-if "%final_num%" equ "%ver%" (goto :1) else (goto :2)
+if "%final_num%"=="%ver%" (goto :1) else (goto :2)
 
 :1
 echo.
 echo.检测到要下载的 Tor Browser最新版本号为%final_num%，与系统中所安装的版本相同
 echo.
 choice /t 10 /c YN /d N /m 是否继续下载，10秒后自动取消下载
-if %errorlevel%==2 exit
+if errorlevel 2 exit /b 2
 
-goto :eof
+exit /b 0
 
 :2
 echo.
 echo.检测到要下载的 Tor Browser最新版本号为%final_num%
 echo.
 choice /t 10 /c YN /d Y /m 是否继续下载，10秒后自动开始下载
-if %errorlevel%==2 exit
+if errorlevel 2 exit /b 2
 
-goto :eof
+exit /b 0
 
 :: #===== Tor ===== 获取版本信息结束 ==========#
 
 
+
+:TorReleaseFailed
+echo 官方元数据获取或校验失败：%torReleaseUrl%
+if exist "%torReleaseFile%" echo 诊断文件：%torReleaseFile%
+if exist "%torReleaseResult%" del /f /q "%torReleaseResult%" >nul 2>nul
+exit /b 1
 
 :: #========== 检查是否存在同名文件 ==========#
 :CheckFileName
@@ -422,6 +431,13 @@ for /f "tokens=1* delims==" %%A in ('type "%~dp0bin\config.ini"') do (
 :: 检查 wget 是否存在
 if not exist "%~dp0bin\proxy\wget.exe" (
 	echo. & echo.缺少 bin\proxy 目录下的 wget.exe 软件
+	echo. & echo.请检查后再使用吧！
+	echo. & pause & exit
+)
+
+:: 检查 curl 是否存在
+if not exist "%~dp0bin\curl\curl.exe" (
+	echo. & echo.缺少 bin\curl 目录下的 curl.exe 软件
 	echo. & echo.请检查后再使用吧！
 	echo. & pause & exit
 )

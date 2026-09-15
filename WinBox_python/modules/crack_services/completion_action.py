@@ -2,9 +2,11 @@
 
 import math
 import time
+import weakref
 
 from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtWidgets import QApplication, QLabel
+from shiboken6 import isValid
 
 from modules.common_widgets.common_dialogs import MessageDialog
 
@@ -17,12 +19,15 @@ class CompletionAction(QObject):
     def __init__(self, service, clock=time.monotonic):
         super().__init__(service)
         self.service = service
+        self.source = "crack"
+        self.summary = ""
         self.clock = clock
         self.deadline = None
         self.generation = None
         self.completed_generation = None
         self.dialog = None
         self.results = set()
+        self._window_owner = None
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.setInterval(100)
@@ -35,21 +40,49 @@ class CompletionAction(QObject):
 
     def _eligible(self):
         service = self.service
+        if self.source == "wordlist":
+            snapshot = service.wordlist_tools.snapshot
+            if (snapshot["state"] != "completed" or snapshot["error"]
+                    or not (snapshot.get("result") or {}).get("files")
+                    or service.wordlist_tools.has_resume):
+                return False
         return (not service._shutting_down and not service.has_activity
                 and not service._state_error and not service._write_failures
                 and not service.snapshot.last_error
                 and self.generation == service._task_generation)
 
+    def set_window_owner(self, window):
+        """绑定常驻主窗口的弱引用；重建主窗口时同步已有通知，不占有页面生命周期。"""
+        self._window_owner = weakref.ref(window) if window is not None else None
+        for dialog in (*self.results, *((self.dialog,) if self.dialog is not None else ())):
+            self._bind_window_owner(dialog)
+
+    def _bind_window_owner(self, dialog):
+        """设置原生窗口归属而非 QObject 父子关系；仅保持在 WinBox 前面，不全局置顶。"""
+        owner = self._window_owner() if self._window_owner is not None else None
+        dialog.winId()
+        handle = None
+        if owner is not None and isValid(owner):
+            owner = owner.window()
+            owner.winId()
+            handle = owner.windowHandle()
+        dialog.windowHandle().setTransientParent(handle)
+
     def _activity_changed(self, _snapshot):
         if self.deadline is not None and not self._eligible():
             self.cancel()
 
-    def start(self, action):
+    def start(self, action, source="crack"):
         """自然完成后调用；同一任务代次不能重置或重复启动倒计时。"""
         generation = self.service._task_generation
         if self.completed_generation == generation:
             return
         self.cancel()
+        self.source = source
+        self.summary = ""
+        if source == "wordlist":
+            from .wordlist_summary import skipped_summary
+            self.summary = skipped_summary(self.service.wordlist_tools.snapshot.get("result") or {})
         self.completed_generation = generation
         self.generation = generation
         if action not in self.LABELS or not self._eligible():
@@ -58,10 +91,10 @@ class CompletionAction(QObject):
             self.service.messageGenerated.emit("无法显示完成倒计时，已跳过电源动作。", "error")
             return
         # 顶层窗口由本协调器持有，绝不把可回收的页面作为 Qt 父对象。
-        self.dialog = MessageDialog("跑包完成后", "", button_text="取消操作")
+        self.dialog = MessageDialog("字典处理完成后" if source == "wordlist" else "跑包完成后", "", button_text="取消操作")
         self.dialog.setWindowModality(Qt.NonModal)
-        self.dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.dialog.setAttribute(Qt.WA_QuitOnClose, False)
+        self._bind_window_owner(self.dialog)
         self.dialog.finished.connect(self.cancel)
         self.deadline = self.clock() + 30.0
         self.preferences_changed(action)
@@ -78,7 +111,8 @@ class CompletionAction(QObject):
             return
         remaining = max(0, math.ceil(self.deadline - self.clock()))
         label = self.dialog.findChild(QLabel, "settingsHint")
-        label.setText(f"将在 {remaining} 秒后{self.LABELS[action]}。可取消；修改完成后动作不会重新计时。")
+        completed = "字典处理已完成。\n" + self.summary + "\n\n" if self.source == "wordlist" else ""
+        label.setText(completed + f"将在 {remaining} 秒后{self.LABELS[action]}。点击“取消操作”可取消；修改完成后动作不会重新计时。")
 
     def tick(self):
         """QTimer 只唤醒界面；实际剩余时间与到期判断使用单调时钟。"""
@@ -88,7 +122,7 @@ class CompletionAction(QObject):
             self.cancel()
             return
         try:
-            action = self.service._current_preferences().get("after_action", "none")
+            action = self.service._completion_preference(self.source)
         except Exception as exc:
             self.cancel()
             self.service.messageGenerated.emit(f"无法读取最新完成后设置，已取消电源动作：{exc}", "error")
@@ -97,8 +131,10 @@ class CompletionAction(QObject):
         if self.deadline is None or self.clock() < self.deadline:
             return
         eligible = self._eligible()
+        source = self.source
         self.cancel()
-        if eligible and self.service._start_background("power", (action,)):
+        options = {"power_source": source} if source != "crack" else {}
+        if eligible and self.service._start_background("power", (action,), **options):
             # 电源任务也递增槽代次；它的结束不能让旧队列终局再次计时。
             self.completed_generation = self.service._task_generation
 
@@ -120,7 +156,9 @@ class CompletionAction(QObject):
         dialog.setAttribute(Qt.WA_QuitOnClose, False)
         self.results.add(dialog)
         dialog.finished.connect(self._result_closed)
+        self._bind_window_owner(dialog)
         dialog.show()
+        dialog.raise_()
 
     def _result_closed(self, _result):
         dialog = self.sender()

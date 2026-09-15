@@ -55,7 +55,8 @@ class ReleasePipelineTests(unittest.TestCase):
             source.write_text(json.dumps({"crack": {
                 "dictionary_dir": "{USER_HOME}\\bad\\{APP_DIR}\\bin",
                 "import_dir": "private", "dictionary_presets": [{"id": "private"}],
-                "wordlist_tools": {"inputs": ["secret"], "target": "secret"}},
+                "wordlist_tools": {"inputs": ["secret"], "target": "secret", "targets": ["secret"],
+                                   "operation": "split", "resume_dir": "secret"}},
                 "openwrt": {"password": "secret", "private_key": "secret"}}), encoding="utf-8")
             before = source.read_bytes()
             target = package / "config/capture_settings.json"
@@ -70,6 +71,13 @@ class ReleasePipelineTests(unittest.TestCase):
             data = json.loads(once)
             self.assertEqual(data["crack"]["dictionary_dir"], "")
             self.assertEqual(data["crack"]["wordlist_tools"]["inputs"], [])
+            for field in ("operation", "resume_dir", "targets"):
+                self.assertNotIn(field, data["crack"]["wordlist_tools"])
+            from modules.config_services.capture_settings_manager import CaptureSettingsManager
+            defaults = CaptureSettingsManager.normalize_wordlist_tools(data["crack"]["wordlist_tools"])
+            self.assertEqual(defaults["operation"], "auto")
+            self.assertEqual(defaults["resume_dir"], "")
+            self.assertEqual(defaults["targets"], [])
             self.assertNotIn("secret", once.decode())
 
     def test_cache_invalidates_environment_policy_and_deleted_module(self):
@@ -144,6 +152,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 archive.write_bytes(raw)
                 with self.assertRaises((build.BuildError, zipfile.BadZipFile)):
                     build.verify_zip(archive)
+
 
 
 if __name__ == "__main__":

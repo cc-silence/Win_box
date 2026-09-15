@@ -117,12 +117,12 @@ class SignalControlsTests(unittest.TestCase):
             self.service._worker = None
             self.service.snapshot = replace(self.service.snapshot, task_state="idle")
 
-    def test_partial_group_indicator_is_white_with_cyan_border(self):
+    def test_partial_group_indicator_uses_theme_partial_fill(self):
         styles = fixtures.CapturePageStyleManager(SimpleNamespace(scale_manager=None))
         self.service.set_target_selected("1", False)
         group = self.tree._items["g"]
         self.assertEqual(group.checkState(0), Qt.PartiallyChecked)
-        for light in (False, True):
+        for light, fill, border in ((False, "#3d7da8", "#4a8db7"), (True, "#b8d4f0", "#7eaed2")):
             self.work.setStyleSheet(styles._capture_stylesheet(light))
             self.tree.set_light_theme(light)
             self.app.processEvents()
@@ -130,11 +130,11 @@ class SignalControlsTests(unittest.TestCase):
             image = self.tree.viewport().grab().toImage()
             ratio = image.devicePixelRatio()
             center = rect.center()
-            self.assertEqual(image.pixelColor(round(center.x() * ratio), round(center.y() * ratio)).name(), "#ffffff")
+            self.assertEqual(image.pixelColor(round(center.x() * ratio), round(center.y() * ratio)).name(), fill)
             colors = {image.pixelColor(x, y).name()
                       for x in range(round(rect.left() * ratio), round((rect.right() + 1) * ratio))
                       for y in range(round(rect.top() * ratio), round((rect.bottom() + 1) * ratio))}
-            self.assertIn("#26b6c8", colors)
+            self.assertIn(border, colors)
             self.assertEqual(group.checkState(0), Qt.PartiallyChecked)
 
     def test_import_refresh_during_parent_repaint_freeze_restores_table(self):

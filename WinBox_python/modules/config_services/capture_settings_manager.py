@@ -38,6 +38,7 @@ class CaptureSettingsManager:
             "cpu_threads": 0,
             "dictionaries": [],
             "try_ssid_password": True,
+            "preset_sequential": True,
             "dictionary_presets": None,
             "selected_dictionary_presets": None,
             "editing_dictionary_preset": "default",
@@ -58,13 +59,16 @@ class CaptureSettingsManager:
                 "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox转换",
             },
             "wordlist_tools": {
+                "after_action": "none",
                 "input_table_height": 210,
-                "operation": "merge", "inputs": [],
-                "target": "", "performance": "balanced", "splitter_sizes": [825, 375],
+                "operation": "auto", "inputs": [],
+                "target": "", "targets": [], "compare_inner_dedup": False,
+                "dedup_prefer_large": True,
+                "performance": "balanced", "splitter_sizes": [825, 375],
                 "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox字典",
                 "memory_mb": 512, "split_mode": "parts",
                 "split_parts": 2, "split_size_mb": 100,
-                "filter_length": False, "min_length": 8, "max_length": 32,
+                "filter_length": False, "min_length": 8, "max_length": 64,
                 "filter_chinese": False,
                 "resume_dir": "",
             },
@@ -192,6 +196,7 @@ class CaptureSettingsManager:
         crack["cpu_threads"] = self._clamp_int(crack.get("cpu_threads"), 0, 64, 0)
         crack["dictionaries"] = self._crack_dictionaries(crack.get("dictionaries"))
         crack["try_ssid_password"] = self._bool(crack.get("try_ssid_password"), True)
+        crack["preset_sequential"] = self._bool(crack.get("preset_sequential"), True)
         crack.update(self.normalize_dictionary_presets(crack))
         crack["mask"] = str(crack.get("mask", "") or "").strip()[:256]
         crack["after_action"] = crack.get("after_action") if crack.get("after_action") in {
@@ -376,14 +381,27 @@ class CaptureSettingsManager:
         data = copy.deepcopy(cls.DEFAULTS["crack"]["wordlist_tools"])
         if isinstance(value, dict):
             data.update({key: value[key] for key in data if key in value})
-        data["input_table_height"] = cls._clamp_int(data["input_table_height"], 200, 2000, 210)
-        for key in ("filter_length", "filter_chinese"):
-            data[key] = cls._bool(data[key], False)
+        data["input_table_height"] = cls._clamp_int(data["input_table_height"], 160, 2000, 210)
+        for key in ("filter_length", "filter_chinese", "dedup_prefer_large"):
+            data[key] = cls._bool(data[key], True if key == "dedup_prefer_large" else False)
         data["min_length"] = cls._clamp_int(data["min_length"], 0, 1048576, 8)
-        data["max_length"] = max(data["min_length"], cls._clamp_int(data["max_length"], 0, 1048576, 32))
-        data["operation"] = data["operation"] if data["operation"] in ("merge", "concatenate", "auto", "split", "compare") else "merge"
+        data["max_length"] = max(data["min_length"], cls._clamp_int(data["max_length"], 0, 1048576, 64))
+        data["operation"] = data["operation"] if data["operation"] in ("merge", "concatenate", "auto", "split", "compare") else "auto"
         data["performance"] = data["performance"] if data["performance"] in ("low", "balanced", "high") else "balanced"
+        data["after_action"] = data["after_action"] if data["after_action"] in ("none", "sleep", "shutdown") else "none"
         data["target"] = cls.conversion_path(data["target"], portable=True)
+        legacy_target = str(data.get("target", "") or "").strip()
+        raw_targets = data.get("targets", [])
+        raw_targets = raw_targets if isinstance(raw_targets, (list, tuple)) else []
+        merged_targets = [path for path in
+                          (cls.conversion_path(path, portable=True) for path in raw_targets
+                           if isinstance(path, str) and path.strip())]
+        if legacy_target:
+            portable_legacy = cls.conversion_path(legacy_target, portable=True)
+            if portable_legacy and portable_legacy not in merged_targets:
+                merged_targets.append(portable_legacy)
+        data["targets"] = list(dict.fromkeys(merged_targets))
+        data["compare_inner_dedup"] = cls._bool(data.get("compare_inner_dedup", False), False)
         sizes = data["splitter_sizes"]
         if not isinstance(sizes, (list, tuple)) or len(sizes) != 2:
             sizes = [825, 375]

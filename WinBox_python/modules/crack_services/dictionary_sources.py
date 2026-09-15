@@ -17,6 +17,8 @@ from .dictionary_availability import DictionarySourceUnavailable, source_call
 
 TEXT_SUFFIXES = {".txt", ".lst", ".dic", ".wordlist"}
 ARCHIVE_SUFFIXES = {".zip", ".7z", ".gz"}
+HASH_CHUNK = 1024 * 1024
+HASH_LIMIT = 1024 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 4096
 MAX_BYTES = 256 * 1024 ** 3
 MAX_RATIO = 1000
@@ -245,10 +247,29 @@ def opposite_dictionary_case_labels(first, second):
     return labels[0] * labels[1] == -1
 
 
-def prepare_dictionary_import(existing, selected, cancel):
-    """后台冻结导入元数据；同路径去重，同类别同字节数仅标记疑似重复。
+def file_content_hash(path, cancel):
+    """按块计算 blake2b-128 内容哈希；调用方已按大小分组，仅对小文件调用。
 
-    返回来源、候选路径与匹配路径，不读取内容、不解压、不修改原文件。
+    参数 path 是已解析的本地文件；cancel 响应取消。返回值是十六进制摘要。
+    副作用：只读文件，不修改。调用限制：大文件由调用方跳过，避免长时间占用导入。
+    """
+    digest = hashlib.blake2b(digest_size=16)
+    with open(path, "rb") as stream:
+        while True:
+            if cancel.is_set():
+                raise InterruptedError("字典导入已取消。")
+            block = stream.read(HASH_CHUNK)
+            if not block:
+                break
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def prepare_dictionary_import(existing, selected, cancel, *, verify_content=True, progress=None):
+    """后台冻结导入元数据；同路径去重，大小初筛后小文件按内容哈希确认。
+
+    返回来源、候选、疑似（需手动）、已确认重复及重复报告，不修改原文件。
+    大于 500MB 的同大小文件跳过哈希，保留手动确认，避免长时间占用导入。
     existing 包括未启用的来源，其排除记录仍然生效。
     """
     from modules.config_services.capture_settings_manager import CaptureSettingsManager
@@ -286,9 +307,11 @@ def prepare_dictionary_import(existing, selected, cancel):
             existing_paths = resolve_dictionary_sources([record], bounded_cancel, allow_empty=True)
         except CompressedDictionaryUnsupported:
             continue
+        except OSError:
+            continue
         for path in existing_paths:
             remember(path)
-    sources, candidates, suspects = [], [], []
+    sources, candidates, suspects, skipped_paths = [], [], [], []
     selected_roots = set()
     for selected_path in selected:
         if bounded_cancel.is_set():
@@ -300,6 +323,8 @@ def prepare_dictionary_import(existing, selected, cancel):
             require_text_dictionary(root)
         repeated_folder = identity in roots and folder
         if identity in selected_roots or (identity in roots and not folder):
+            skipped_paths.append({"path": str(root),
+                                  "existing": str(root) if identity in roots else str(selected_path)})
             continue
         selected_roots.add(identity)
         files = resolve_dictionary_sources([str(root)], bounded_cancel, allow_empty=folder)
@@ -320,17 +345,73 @@ def prepare_dictionary_import(existing, selected, cancel):
             candidates.append(candidate)
             if matches:
                 suspects.append(candidate)
-    return {"sources": sources, "candidates": candidates, "suspects": suspects}
+    confirmed = []
+    if verify_content and suspects:
+        hashes = {}
+        total = len(suspects)
+        for number, candidate in enumerate(list(suspects), 1):
+            if bounded_cancel.is_set():
+                raise InterruptedError("字典导入已取消。")
+            if progress is not None:
+                try:
+                    progress(number, total, candidate["path"])
+                except Exception:
+                    pass
+            if candidate["size"] > HASH_LIMIT:
+                candidate["hash_skipped"] = "large"
+                continue
+            try:
+                targets = [candidate["path"], *[p for p in candidate["matches"] if Path(p).stat().st_size <= HASH_LIMIT]]
+            except OSError:
+                continue
+            if len(targets) < 2:
+                candidate["hash_skipped"] = "large"
+                continue
+            try:
+                for item in targets:
+                    if item not in hashes:
+                        hashes[item] = file_content_hash(Path(item), bounded_cancel)
+            except (OSError, InterruptedError):
+                if bounded_cancel.is_set():
+                    raise
+                for item in targets:
+                    hashes.pop(item, None)
+                candidate["hash_skipped"] = "unreadable"
+                continue
+            same = [p for p in candidate["matches"] if hashes.get(p) == hashes[candidate["path"]]]
+            same = [p for p in same if os.path.normcase(p) != os.path.normcase(candidate["path"])]
+            if same:
+                candidate["confirmed"] = True
+                candidate["duplicate_of"] = same[0]
+                confirmed.append({"path": candidate["path"], "duplicate_of": same[0],
+                                  "size": candidate["size"], "source": candidate["source"]})
+                suspects.remove(candidate)
+            elif all(os.path.normcase(p) == os.path.normcase(candidate["path"]) for p in candidate["matches"]):
+                # 同一文件归入不同预设属于有意共享，留给用户手动确认。
+                continue
+            else:
+                # 内容不同则不是重复，直接保留，不再打扰用户。
+                candidate["matches"] = ()
+                suspects.remove(candidate)
+    return {"sources": sources, "candidates": candidates, "suspects": suspects,
+            "confirmed": confirmed, "skipped_paths": skipped_paths}
 
 
 def commit_dictionary_import(plan, accepted):
-    """按用户选中的疑似项构造新增来源；干净项自动保留，旧来源不参与修改。"""
+    """按用户选中的疑似项构造新增来源；内容确认重复自动跳过，干净项保留。"""
     accepted = set(accepted)
+    confirmed_paths = {item["path"] for item in plan.get("confirmed", ())}
     sources = [dict(source, excluded_paths=list(source["excluded_paths"])) for source in plan["sources"]]
     included = set()
     for candidate in plan["candidates"]:
         source = sources[candidate["source"]]
-        if candidate["matches"] and candidate["path"] not in accepted:
+        if candidate["path"] in accepted:
+            source["excluded_paths"] = [path for path in source["excluded_paths"]
+                if os.path.normcase(path) != os.path.normcase(candidate["path"])]
+            included.add(candidate["source"])
+        elif candidate["path"] in confirmed_paths:
+            source["excluded_paths"].append(candidate["path"])
+        elif candidate.get("matches"):
             source["excluded_paths"].append(candidate["path"])
         else:
             source["excluded_paths"] = [path for path in source["excluded_paths"]
@@ -340,6 +421,25 @@ def commit_dictionary_import(plan, accepted):
         source["excluded_paths"] = list(dict.fromkeys(source["excluded_paths"]))
     # 保留文件夹引用和排除记忆，即使这次全部文件都被跳过。
     return [source for index, source in enumerate(sources) if source["folder"] or index in included]
+
+
+def duplicate_report(plan, accepted):
+    """返回本次导入的重复清单；每项含新路径、重复对象、大小及是否自动确认。"""
+    accepted = set(accepted)
+    report = []
+    for item in plan.get("confirmed", ()):
+        if item["path"] in accepted:
+            continue
+        report.append({"path": item["path"], "duplicate_of": item["duplicate_of"],
+                       "size": item["size"], "automatic": True})
+    for candidate in plan.get("suspects", ()):
+        if candidate.get("matches") and candidate["path"] not in accepted:
+            first = candidate["matches"][0]
+            report.append({"path": candidate["path"], "duplicate_of": first,
+                           "size": candidate["size"],
+                           "automatic": False,
+                           "manual": bool(candidate.get("hash_skipped"))})
+    return report
 
 
 def _extract(source, cache_root, cancel, progress):

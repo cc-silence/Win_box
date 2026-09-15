@@ -42,7 +42,7 @@ class WordlistResumeTests(unittest.TestCase):
         database = Path(self.request.resume_dir) / "progress.sqlite"
         with closing(sqlite3.connect(database)) as db:
             count = db.execute("SELECT count(*) FROM entries").fetchone()[0]
-        self.assertEqual(count, 4096)
+        self.assertEqual(count, 4499)
         result = run_isolated(self.request, ProcessCancellation(), lambda _: None)
         self.assertEqual((result["input_lines"], result["output_lines"]), (12000, 12000))
         self.assertEqual(set(Path(result["files"][0]).read_bytes().splitlines()), set(self.original.splitlines()))
@@ -60,7 +60,20 @@ class WordlistResumeTests(unittest.TestCase):
             yield from original(item, control, offset)
         with patch.object(resume, "raw_records", records):
             run_wordlist_operation(self.request, None, None)
-        self.assertEqual(offsets, [len(b"password00000000\n") * 4096])
+        self.assertEqual(offsets, [len(b"password00000000\n") * 4499])
+
+    def test_resume_accepts_new_resources_without_restarting(self):
+        self.pause()
+        changed = replace(self.request, memory_mb=128, performance="high")
+        original = resume.raw_records
+        offsets = []
+        def records(item, control, offset=0):
+            offsets.append(offset)
+            yield from original(item, control, offset)
+        with patch.object(resume, "raw_records", records):
+            result = run_wordlist_operation(changed, None, None)
+        self.assertEqual(offsets, [len(b"password00000000\n") * 4499])
+        self.assertEqual(result["output_lines"], 12000)
 
     def test_changed_source_and_settings_rejected_without_deleting_original(self):
         self.pause()

@@ -3,6 +3,7 @@
 import copy
 import logging
 from collections import deque
+from itertools import islice
 from threading import Lock
 import time
 from uuid import uuid4
@@ -12,6 +13,7 @@ from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
 
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
 from .wordlist_process import ProcessCancellation, run_isolated
+from .progress_metrics import format_duration_hms
 
 
 class _WordlistWorker(QThread):
@@ -106,6 +108,7 @@ class WordlistToolsService(QObject):
         super().__init__(owner)
         self._owner = owner
         self._manager = None
+        self._allow_orphan_recovery = False
         self._initialized = False
         self._shutting_down = False
         self._worker = None
@@ -141,6 +144,14 @@ class WordlistToolsService(QObject):
     def messages(self):
         return tuple(self._messages)
 
+    @property
+    def working_directory(self):
+        """返回进行中检查点目录；完成后返回结果目录。"""
+        from modules.config_services.verified_result_paths import resolve_result_path
+        if self.has_resume:
+            return resolve_result_path(self._preferences.get("resume_dir", ""))
+        return str((self._snapshot.get("result") or {}).get("output_dir", "") or "")
+
     def log(self, text, level="info"):
         """独立有界消息记录与终端输出；每条最多 8 KiB，不含密码正文。"""
         text = str(text)[:8192]
@@ -152,25 +163,146 @@ class WordlistToolsService(QObject):
         self.messageGenerated.emit(*entry)
 
     def initialize(self, preferences):
-        """首次加载偏好；重建页面不能覆盖常驻状态。"""
-        if not self._initialized:
-            self._preferences = self.normalize_preferences(preferences)
-            if self.has_resume:
-                self._snapshot.update(state="paused", phase="有未完成的去重任务",
-                                      detail="点击继续会核对原字典并恢复进度；点击停止会放弃本次任务。")
-            self._initialized = True
+        """首次加载偏好，并从合法检查点恢复冻结表单与进度。"""
+        if self._initialized:
+            return
+        self._preferences = self.normalize_preferences(preferences)
+        recovered_or_changed = False
+        if not self.has_resume and self._allow_orphan_recovery:
+            recovered_or_changed = self._adopt_orphan_checkpoint()
+        if self.has_resume:
+            recovered_or_changed = self._restore_checkpoint_snapshot() or recovered_or_changed
+        self._initialized = True
+        if recovered_or_changed:
+            self._persist_preferences()
+
+    def _adopt_orphan_checkpoint(self):
+        """配置引用丢失时，只在当前输出目录中找回最新的自有检查点。"""
+        from .wordlist_operations import WordlistRequest
+        from .wordlist_resume import inspect_checkpoint
+        from modules.config_services.verified_result_paths import resolve_result_path
+        output_text = resolve_result_path(self._preferences.get("output_dir", ""))
+        if not output_text:
+            return False
+        output = Path(output_text)
+        try:
+            if not output.is_dir():
+                return False
+            stages = islice(output.glob(".wordlist-resume-*"), 64)
+            candidates = []
+            for stage in stages:
+                if not stage.is_dir() or stage.is_symlink():
+                    continue
+                probe = WordlistRequest("merge", (), str(output), resume_dir=str(stage))
+                try:
+                    checkpoint = inspect_checkpoint(probe)
+                    saved = checkpoint.get("request")
+                    if (not isinstance(saved, dict)
+                            or saved.get("operation") not in {"merge", "auto"}
+                            or not isinstance(saved.get("inputs"), (list, tuple))
+                            or not saved.get("inputs")
+                            or Path(str(saved.get("output_dir", ""))) != output
+                            or Path(str(saved.get("resume_dir", ""))) != stage):
+                        continue
+                    modified = (stage / "owner.json").stat().st_mtime_ns
+                except (OSError, ValueError, TypeError):
+                    continue
+                candidates.append((modified, stage))
+        except OSError:
+            return False
+        if not candidates:
+            return False
+        stage = max(candidates, key=lambda item: item[0])[1]
+        self._preferences = self.normalize_preferences(
+            dict(self._preferences, resume_dir=str(stage)))
+        self.log("检测到上次未完成的字典任务，已恢复待处理列表和进度。", "warning")
+        return True
+
+    def _restore_checkpoint_snapshot(self):
+        """启动时从磁盘检查点还原冻结表单和总体进度。"""
+        from .wordlist_operations import WordlistRequest
+        from .wordlist_resume import discard_checkpoint, inspect_checkpoint
+        from modules.config_services.verified_result_paths import resolve_result_path
+        resume_dir = resolve_result_path(self._preferences["resume_dir"])
+        request = WordlistRequest(
+            self._preferences["operation"], (),
+            resolve_result_path(self._preferences["output_dir"]),
+            resume_dir=resume_dir,
+        )
+        try:
+            checkpoint = inspect_checkpoint(request)
+            saved = checkpoint.get("request")
+            if not isinstance(saved, dict):
+                raise ValueError("暂停检查点已经不存在")
+        except (OSError, ValueError) as exc:
+            try:
+                discard_checkpoint(request)
+            except (OSError, ValueError):
+                pass
+            self._preferences = self.normalize_preferences(
+                dict(self._preferences, resume_dir=""))
+            self._snapshot.update(
+                state="idle", phase="", current=0, total=0, error="",
+                detail="上次暂停数据不完整，已放弃恢复；原字典未修改，可以重新开始处理。",
+            )
+            self.log(f"未恢复上次字典任务：{exc}；已清除失效的恢复状态。", "warning")
+            return True
+        keys = (
+            "operation", "inputs", "output_dir", "target", "targets", "compare_inner_dedup",
+            "dedup_prefer_large", "split_mode", "filter_length", "min_length",
+            "max_length", "filter_chinese",
+        )
+        data = dict(
+            self._preferences,
+            **{key: saved.get(key, self._preferences[key]) for key in keys},
+        )
+        if data["split_mode"] == "parts":
+            data["split_parts"] = saved.get("split_value", data["split_parts"])
+        else:
+            data["split_size_mb"] = max(
+                1,
+                int(saved.get(
+                    "split_value", data["split_size_mb"] * 1048576,
+                )) // 1048576,
+            )
+        data["resume_dir"] = resume_dir
+        normalized = self.normalize_preferences(data)
+        changed = normalized != self._preferences
+        self._preferences = normalized
+        self._snapshot.update(
+            state="paused", phase="有未完成的去重任务",
+            current=checkpoint["current"], total=checkpoint["total"], error="",
+            detail=("已恢复待处理字典；点击继续后在后台恢复最近一次保存的进度。"
+                    if checkpoint.get("pending_recovery") else
+                    "已恢复待处理字典和最近一次保存的进度；点击继续即可接着处理。"),
+        )
+        return changed
+
+    def _persist_preferences(self):
+        """把服务拥有的标准化偏好原子写回同一配置文件。"""
+        if self._manager is None:
+            return
+        saved = self._manager.load()
+        saved["crack"][self.store_key] = self._preferences
+        self._manager.save(saved)
 
     def configure_store(self, manager):
         """绑定现有配置存储一次，页面不存在时也能保存工具偏好。"""
         if self._manager is None:
-            self.initialize(manager.load()["crack"][self.store_key])
             self._manager = manager
+            default_path = CaptureSettingsManager().path
+            self._allow_orphan_recovery = (
+                manager.path.is_file() or manager.path == default_path)
+            self.initialize(manager.load()["crack"][self.store_key])
 
     def set_preferences(self, preferences):
         """标准化并保存偏好；保存失败保留原偏好并向调用页面抛出原因。"""
         data = self.normalize_preferences(preferences)
+        mutable = {"splitter_sizes", "input_table_height", "resume_dir", "after_action"}
+        if not self.is_busy and not self._shutting_down:
+            mutable.update(("performance", "memory_mb"))
         execution_changed = any(data[key] != self._preferences[key] for key in data
-                                if key not in {"splitter_sizes", "input_table_height", "resume_dir"})
+                                if key not in mutable)
         if (self.is_busy or self._shutting_down or self.has_resume) and execution_changed:
             raise ValueError("文件任务正在运行或退出，请等待清理完成后修改设置。")
         if self._manager is not None and data != self._preferences:
@@ -179,6 +311,14 @@ class WordlistToolsService(QObject):
             self._manager.save(saved)
         self._preferences = data
         self._initialized = True
+        if self.store_key == "wordlist_tools":
+            completion = self._owner.completion_action
+            if completion.source == "wordlist":
+                completion.preferences_changed(data.get("after_action", "none"))
+            job = self._owner._background_job
+            if (job is not None and job.kind == "power" and getattr(job, "power_source", "crack") == "wordlist"
+                    and job.arguments != (data.get("after_action", "none"),)):
+                job.cancel.set()
         self.preferencesChanged.emit(self.preferences)
 
     def start_async(self):
@@ -190,30 +330,42 @@ class WordlistToolsService(QObject):
         data = self.preferences
         if not data["inputs"]:
             raise ValueError("输入列表为空，请添加至少一个本地字典文件。")
-        if data["operation"] == "compare" and not data["target"]:
-            raise ValueError("目标 B 为空，请选择一个要过滤并另存结果的字典文件。")
+        compare_targets = list(dict.fromkeys(
+            [path for path in data.get("targets", []) if isinstance(path, str) and path.strip()]))
+        if data["operation"] == "compare":
+            legacy = str(data.get("target", "") or "").strip()
+            if legacy and legacy not in compare_targets:
+                compare_targets.append(legacy)
+            if not compare_targets:
+                raise ValueError("目标字典为空，请添加至少一个要过滤并另存结果的字典文件。")
         if not data["output_dir"]:
             raise ValueError("输出目录为空，请选择保存结果的位置。")
         paths = tuple(resolve_result_path(path) for path in data["inputs"])
         output = resolve_result_path(data["output_dir"]) if data["output_dir"] else ""
-        target = resolve_result_path(data["target"]) if data["target"] else ""
-        if not all(paths) or (data["operation"] == "compare" and not target) or not output:
+        resolved_targets = tuple(resolve_result_path(path) for path in compare_targets)
+        if not all(paths) or (data["operation"] == "compare" and not all(resolved_targets)) or not output:
             raise ValueError("文件路径无效；请选择本地绝对路径或已知便携令牌，不支持网络、设备、保留名和越界路径。")
         if data["operation"] in ("auto", "merge") and not data.get("resume_dir"):
             data["resume_dir"] = str(Path(output) / (".wordlist-resume-" + uuid4().hex))
             self.set_preferences(data)
         request = WordlistRequest(
             operation=data["operation"],
-            inputs=paths, output_dir=output, target=target,
+            inputs=paths, output_dir=output,
+            target=resolved_targets[0] if data["operation"] == "compare" and resolved_targets else "",
+            targets=resolved_targets if data["operation"] == "compare" else (),
+            compare_inner_dedup=bool(data.get("compare_inner_dedup", False)) and data["operation"] == "compare",
+            dedup_prefer_large=bool(data.get("dedup_prefer_large", True)),
             performance=data["performance"],
             memory_mb=data["memory_mb"], split_mode=data["split_mode"],
             split_value=data["split_parts"] if data["split_mode"] == "parts" else data["split_size_mb"] * 1024 * 1024,
-            filter_length=data["filter_length"] and data["operation"] in ("auto", "merge"),
+            filter_length=data["filter_length"] and data["operation"] in ("auto", "merge", "compare"),
             min_length=data["min_length"], max_length=data["max_length"],
-            filter_chinese=data["filter_chinese"] and data["operation"] in ("auto", "merge"),
+            filter_chinese=data["filter_chinese"] and data["operation"] in ("auto", "merge", "compare"),
             resume_dir=resolve_result_path(data["resume_dir"]) if data.get("resume_dir") else "",
         )
-        return self._start_request(request, f"字典任务开始：{data['operation']}；性能档位：{data['performance']}；参考/输入文件 {len(data['inputs'])} 个。")
+        extra = f"；目标文件 {len(resolved_targets)} 个" if data["operation"] == "compare" else ""
+        inner = "；目标内部去重开" if data["operation"] == "compare" and data.get("compare_inner_dedup") else ""
+        return self._start_request(request, f"字典任务开始：{data['operation']}；性能档位：{data['performance']}；参考/输入文件 {len(data['inputs'])} 个{extra}{inner}。")
 
     def pause_async(self):
         """请求暂停去重；子进程退出后保留事务进度，不在主线程等待。"""
@@ -224,6 +376,46 @@ class WordlistToolsService(QObject):
         self._snapshot.update(state="pausing", phase="正在暂停", detail="等待保存的进度安全关闭，原字典不变。")
         self.snapshotChanged.emit(self.snapshot)
         return True
+
+    def import_paths_async(self, key, paths):
+        """目录扫描复用文件任务槽；来源列表由常驻服务持久保存。"""
+        if key not in ("inputs", "targets") or not paths or self.is_busy or self.has_resume or self._shutting_down:
+            return False
+        from .wordlist_intake import IntakeRequest, collect_wordlist_paths
+        return self._start_request(IntakeRequest(tuple(paths), key), "正在导入文件夹中的字典。", collect_wordlist_paths)
+
+    def _finish_intake(self, worker):
+        """扫描完成后只提交路径引用；失败或取消不改名单，页面释放不影响保存。"""
+        cancelled = worker.cancelled or worker.cancel.is_set() or self._shutting_down
+        self._worker = None
+        if not cancelled and not worker.error and worker.result is not None:
+            import os
+            data = self.preferences
+            key = worker.request.key
+            paths = list(data[key])
+            seen = {os.path.normcase(str(CaptureSettingsManager.conversion_path(p))) for p in paths}
+            added = 0
+            for path in worker.result["files"]:
+                identity = os.path.normcase(path)
+                if identity not in seen:
+                    paths.append(path)
+                    seen.add(identity)
+                    added += 1
+            try:
+                self.set_preferences(dict(data, **{key: paths}))
+                self.log(f"文件夹导入完成，新增 {added} 个字典；重复路径已跳过。", "success")
+                for note in worker.result.get("notes", ()):
+                    self.log(note, "warning")
+            except (OSError, ValueError) as exc:
+                worker.error = f"字典列表保存失败：{exc}。"
+        detail = worker.error or ("已取消导入，原列表不变。" if cancelled else "字典文件夹导入完成。")
+        self._snapshot.update(state="failed" if worker.error else "idle", phase="导入结束", detail=detail,
+                              error=worker.error, current=0, total=0, result=None)
+        if worker.error or cancelled:
+            self.log(detail, "error" if worker.error else "warning")
+        worker.deleteLater()
+        self.snapshotChanged.emit(self.snapshot)
+        self.activityChanged.emit()
 
     def _start_request(self, request, description, operation=None):
         """共享文件任务生命周期；具体请求和终局解释由业务服务提供。"""
@@ -236,7 +428,7 @@ class WordlistToolsService(QObject):
         worker.finished.connect(self._on_finished, Qt.QueuedConnection)
         self._worker = worker
         self._running_title = {"merge": "去重中", "auto": "去重中", "concatenate": "合并中",
-                               "split": "拆分中", "compare": "比对中"}.get(getattr(request, "operation", ""), "转换中")
+                               "split": "拆分中", "compare": "比对中", "intake": "导入中"}.get(getattr(request, "operation", ""), "转换中")
         if getattr(request, "probe", False):
             self._running_title = "检查中"
         self._snapshot = {"state": "running", "phase": self._running_title, "current": 0,
@@ -254,7 +446,7 @@ class WordlistToolsService(QObject):
         return True
 
     def stop_async(self):
-        """只设置取消事件；清理完成前持续占用活动状态，不阻塞主线程。"""
+        """放弃任务并异步清理临时文件和恢复进度；原始字典始终只读。"""
         if self._worker is None:
             if not self.has_resume:
                 return False
@@ -267,7 +459,7 @@ class WordlistToolsService(QObject):
             worker.discard_only = True
             worker.finished.connect(self._on_finished, Qt.QueuedConnection)
             self._worker = worker
-            self._snapshot.update(state="stopping", phase="正在停止", detail="正在清理本次暂停数据，原字典和以前的结果保留。")
+            self._snapshot.update(state="stopping", phase="正在取消", detail="正在删除本次任务的临时文件和已保存进度；原字典和以前的结果保留。")
             self.snapshotChanged.emit(self.snapshot)
             self.activityChanged.emit()
             try:
@@ -278,9 +470,9 @@ class WordlistToolsService(QObject):
             return True
         self._worker.pause_requested = False
         self._worker.cancel.set()
-        self._snapshot.update(state="stopping", phase="正在停止", detail="正在取消并清理本次临时文件。")
+        self._snapshot.update(state="stopping", phase="正在取消", detail="正在取消任务并删除临时文件和已保存进度。")
         self.snapshotChanged.emit(self.snapshot)
-        self.log("已请求停止文件任务，正在等待清理。", "warning")
+        self.log("已请求取消文件任务，正在等待安全清理。", "warning")
         return True
 
     @Slot(object, object)
@@ -299,6 +491,10 @@ class WordlistToolsService(QObject):
         worker = self._worker
         if worker is None:
             return
+        notice = ""
+        if getattr(worker.request, "operation", "") == "intake":
+            self._finish_intake(worker)
+            return
         latest = worker.take_progress()
         self._snapshot.update({key: latest[key] for key in ("current", "total") if key in latest})
         cancelled = worker.cancelled or worker.cancel.is_set() or self._shutting_down
@@ -308,12 +504,14 @@ class WordlistToolsService(QObject):
         self._snapshot.update(state=state, result=worker.result, error=worker.error,
                               phase={"failed": "处理失败", "cancelled": "已取消", "completed": "处理完成", "paused": "已暂停"}[state],
                               detail=("进度已保留，可点击继续；退出软件后也能恢复。" if state == "paused" else
-                                      worker.error or (("停止请求到达前结果已保存，文件保留。" if worker.result else "任务已取消，协作清理完成。") if cancelled else "结果已保存。")))
+                                      worker.error or (("取消请求到达前结果已保存，结果文件保留。" if worker.result else "任务已取消，临时文件和进度已清理。") if cancelled else "结果已保存。")))
         self.log(self._snapshot["phase"] + "：" + self._snapshot["detail"],
                  "error" if worker.error else "warning" if cancelled else "success")
         if worker.result:
             result = worker.result
-            self.log(f"读取目标/输入 {result['input_lines']} 行，保留 {result['output_lines']} 行，移除 {result['removed_lines']} 行；耗时 {result['elapsed_seconds']:.2f} 秒。", "success")
+            from .wordlist_summary import skipped_summary
+            self.log(skipped_summary(result))
+            self.log(f"读取目标/输入 {result['input_lines']} 行，保留 {result['output_lines']} 行，移除 {result['removed_lines']} 行；耗时 {format_duration_hms(result['elapsed_seconds'])}。", "success")
             if "filtered_lines" in result:
                 self.log(f"过滤统计：按位数/中文规则移除 {result['filtered_lines']} 行；重复移除 {result['duplicate_lines']} 行。", "success")
             if "duplicate_files" in result:
@@ -326,6 +524,28 @@ class WordlistToolsService(QObject):
                 self.log(f"共 {len(result['files'])} 个文件；其余结果请在目录查看：{result['output_dir']}", "success")
             if result.get("encoding_note"):
                 self.log(result["encoding_note"], "warning")
+            skipped = result.get("skipped_sources", ())
+            if skipped:
+                self._snapshot["detail"] = (f"处理完成，跳过 {len(skipped)} 个不可用字典，详情见信息窗口。"
+                                           if result["files"] else "所有字典均已跳过，没有生成字典结果。详情见信息窗口。")
+                self.log(self._snapshot["detail"], "warning")
+                for row in skipped:
+                    self.log(f"已跳过：{row['path']}；{row['reason']}", "warning")
+                notice = self._snapshot["detail"]
+            issues = result.get("line_issues", {})
+            if result.get("skipped_lines", 0) > 0:
+                detail = f"跳过 {result['skipped_lines']} 行编码异常内容，后续行已继续读取。"
+                self.log(detail, "warning")
+                for path, row in issues.items():
+                    if row.get("skipped_lines", 0) <= 0:
+                        continue
+                    samples = "、".join(map(str, row.get("sample_lines", [])))
+                    self.log(f"字典：{path}；异常跳过 {row['skipped_lines']} 行；"
+                             f"异常行号示例：{samples or '无'}。", "warning")
+                self._snapshot["detail"] += "\n" + detail
+                notice = self._snapshot["detail"]
+            if result.get("recovery_note"):
+                self.log(result["recovery_note"], "warning")
         self._worker = None
         if self.has_resume and not worker.error and (worker.result or (worker.cancelled and not worker.pause_requested)):
             try:
@@ -335,6 +555,13 @@ class WordlistToolsService(QObject):
         worker.deleteLater()
         self.snapshotChanged.emit(self.snapshot)
         self.activityChanged.emit()
+
+        if (state == "completed" and self._snapshot.get("result") and self._snapshot["result"].get("files")
+                and not self._shutting_down and not self.has_resume):
+            self._owner.completion_action.start(self.preferences.get("after_action", "none"), source="wordlist")
+        countdown = self._owner.completion_action
+        if notice and not self._shutting_down and not (countdown.source == "wordlist" and countdown.deadline is not None):
+            self._owner.taskFinishedNotice.emit("字典处理完成", notice)
 
     def shutdown(self):
         """退出时禁止新任务并请求取消；所有者等待 activityChanged 后释放。"""

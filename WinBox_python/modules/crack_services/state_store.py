@@ -1,18 +1,11 @@
 """服务拥有的目标状态存储；旧配置仅在首次创建状态文件时迁移。"""
 
-import json
-import os
-import stat
 from dataclasses import asdict
-from threading import RLock
 from uuid import uuid4
 
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
 from .models import CrackProgress
-
-
-# 同进程的所有存储实例共用锁，读取句柄关闭后才允许替换。
-_state_io_lock = RLock()
+from .atomic_json import AtomicJsonSnapshots
 
 
 def legacy_final_password(result_file):
@@ -69,18 +62,26 @@ class CrackStateStore:
     def __init__(self, settings_manager):
         self.manager = settings_manager
         self.path = settings_manager.path.with_suffix(".crack-state.json")
+        self._snapshots = AtomicJsonSnapshots(self.path, self._normalize)
+        self.recovery_path = self._snapshots.recovery_path
+
+    @property
+    def warning(self):
+        """回放最近一次读取或保存的降级提示。"""
+        return self._snapshots.warning
 
     def load(self):
         """状态文件存在时以其为准，空名单也是有效状态；损坏不覆盖。"""
         return self.load_state()["targets"]
 
     def load_state(self):
-        """同一存储中迁移 v1，严格校验 v2 引用，损坏时不覆盖。"""
-        with _state_io_lock:
-            if not self.path.exists():
-                data = {"version": 1, "targets": self.manager.load()["crack"]["targets"]}
-            else:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
+        """恢复最新有效快照；只有两份都不存在时才迁移旧配置。"""
+        data = self._snapshots.load()
+        return data if data is not None else self._normalize(
+            {"version": 1, "targets": self.manager.load()["crack"]["targets"]})
+
+    def _normalize(self, data):
+        """沿用旧版迁移与引用校验，不修改磁盘内容。"""
         if not isinstance(data, dict) or data.get("version") not in (1, 2) or not isinstance(data.get("targets"), list):
             raise ValueError(f"目标状态文件无效：{self.path}，请检查或恢复备份。")
         if data["version"] == 1:
@@ -106,6 +107,8 @@ class CrackStateStore:
     @staticmethod
     def validate(data):
         """拒绝重复身份、悬空引用与损坏结构，保留现场供恢复。"""
+        if type(data.get("revision", 0)) is not int or data.get("revision", 0) < 0:
+            raise ValueError("目标状态版本序号无效，请检查或恢复备份。")
         if type(data.get("grouping_version", 1)) is not int or data.get("grouping_version", 1) not in (1, 2):
             raise ValueError("目标分组格式版本无效，请检查版本或恢复备份。")
         groups = data.get("groups")
@@ -150,26 +153,4 @@ class CrackStateStore:
         data["root_order"] = list(root_order) if root_order is not None else (
             [t["target_id"] for t in targets if not t["group_id"]] + [g["group_id"] for g in groups])
         self.validate(data)
-        with _state_io_lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self.path.with_name(self.path.name + f".{uuid4().hex}.tmp")
-            try:
-                with temporary.open("x", encoding="utf-8") as stream:
-                    json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
-                    stream.write("\n")
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                try:
-                    temporary.replace(self.path)
-                except PermissionError as exc:
-                    try:
-                        readonly = bool(getattr(self.path.stat(), "st_file_attributes", 0)
-                                        & stat.FILE_ATTRIBUTE_READONLY)
-                    except OSError:
-                        readonly = False
-                    hint = ("目标文件具有只读属性，请核实来源并手动解除只读后重新开始。" if readonly else
-                            "无法仅凭此错误确定权限原因；请检查目标文件是否被其他进程占用、"
-                            "文件及目录的替换/删除权限和安全软件拦截记录，处理后重新开始。")
-                    raise PermissionError(f"状态文件原子替换失败：{self.path}；{exc}。{hint}") from exc
-            finally:
-                temporary.unlink(missing_ok=True)
+        return self._snapshots.save(data)

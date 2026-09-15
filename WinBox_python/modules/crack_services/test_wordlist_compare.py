@@ -199,6 +199,59 @@ class WordlistCompareTests(unittest.TestCase):
         self.assertEqual(existing.read_bytes(), b"user backup")
         self.assertEqual(list(self.root.rglob("*.bak")), [existing])
 
+    def run_multi(self, refs, targets, **options):
+        request = engine.WordlistRequest("compare", tuple(map(str, refs)),
+                                         output_dir=str(self.output), memory_mb=16,
+                                         targets=tuple(map(str, targets)), **options)
+        return engine.run_wordlist_operation(request, self.cancel, None)
+
+    def test_multi_target_each_filtered_and_named(self):
+        ref = self.root / "ref.txt"
+        ref.write_bytes(b"shared\n")
+        first = self.root / "one.txt"
+        first.write_bytes(b"shared\nkeep-one\n")
+        second = self.root / "two.txt"
+        second.write_bytes(b"shared\nkeep-two\nkeep-two\n")
+        result = self.run_multi([ref], [first, second])
+        outputs = {Path(path).name: Path(path).read_bytes() for path in result["files"]}
+        self.assertEqual(outputs["去重_one.txt"], b"keep-one\n")
+        # 未勾选内部去重时，目标文件内部重复保留。
+        self.assertEqual(outputs["去重_two.txt"], b"keep-two\nkeep-two\n")
+        self.assertEqual((result["input_lines"], result["output_lines"], result["removed_lines"]), (5, 3, 2))
+        self.assertEqual(first.read_bytes(), b"shared\nkeep-one\n")
+        self.assertEqual(second.read_bytes(), b"shared\nkeep-two\nkeep-two\n")
+        self.assert_no_stage()
+
+    def test_multi_target_inner_dedup_prefers_larger_file(self):
+        ref = self.root / "ref.txt"
+        ref.write_bytes(b"shared\n")
+        big = self.root / "big.txt"
+        big.write_bytes(b"dup\nbig-only\n")
+        small = self.root / "small.txt"
+        small.write_bytes(b"dup\n")
+        result = self.run_multi([ref], [small, big], compare_inner_dedup=True)
+        outputs = {Path(path).name: Path(path).read_bytes() for path in result["files"]}
+        self.assertEqual(outputs["去重_big.txt"], b"dup\nbig-only\n")
+        self.assertEqual(outputs["去重_small.txt"], b"")
+        self.assert_no_stage()
+
+    def test_file_level_duplicates_on_both_sides(self):
+        ref = self.root / "ref.txt"
+        ref.write_bytes(b"shared\n")
+        ref_copy = self.root / "ref-copy.txt"
+        ref_copy.write_bytes(b"shared\n")
+        target = self.root / "t.txt"
+        target.write_bytes(b"shared\nkeep\n")
+        target_copy = self.root / "t-copy.txt"
+        target_copy.write_bytes(b"shared\nkeep\n")
+        result = self.run_multi([ref, ref_copy], [target, target_copy])
+        outputs = {Path(path).name: Path(path).read_bytes() for path in result["files"]}
+        self.assertEqual(outputs["去重_t.txt"], b"keep\n")
+        # 目标侧重复文件不参与对比，保留空输出占位。
+        self.assertEqual(outputs["去重_t-copy.txt"], b"")
+        self.assertEqual(result["duplicate_files"], 2)
+        self.assert_no_stage()
+
 
 if __name__ == "__main__":
     unittest.main()

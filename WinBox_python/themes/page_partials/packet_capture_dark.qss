@@ -61,11 +61,13 @@ QTreeWidget#crackTargetTable::item, QTableWidget#crackActiveRowPalette::item { p
 QTreeWidget#crackTargetTable::branch { image: none; }
 QTreeWidget#crackTargetTable QRubberBand#crackSelectionBand { border: 1px dashed #8596ad; background-color: rgba(74, 141, 183, 45); }
 QTreeWidget#crackTargetTable::item:selected { background: #26364c; color: #ffffff; }
-QTableWidget#crackActiveRowPalette { color: #d6f5df; background-color: #214732; }
-QTableWidget#crackActiveRowPalette::item { color: #d6f5df; background-color: #214732; }
+QTableWidget#crackRunningRowPalette { color: #fff1bc; background-color: #5a4513; }
+QTableWidget#crackRunningRowPalette::item { color: #fff1bc; background-color: #5a4513; }
+QTableWidget#crackCrackedRowPalette { color: #d6f5df; background-color: #214732; }
+QTableWidget#crackCrackedRowPalette::item { color: #d6f5df; background-color: #214732; }
 QListWidget#crackDictionaryList, QTreeWidget#crackDictionaryList { background: #1d2126; color: #f4f6f8; border: 1px solid #39414c; border-radius: 5px; padding: 6px; outline: none; }
-QListWidget#crackDictionaryList::item, QTreeWidget#crackDictionaryList::item { min-height: 28px; padding: 3px 6px; border-radius: 4px; }
-QListWidget#crackDictionaryList::item:hover, QTreeWidget#crackDictionaryList::item:hover { background: #24282e; }
+QListWidget#crackDictionaryList::item, QTreeWidget#crackDictionaryList::item { min-height: 22px; padding: 2px 6px; border-radius: 4px; }
+QListWidget#crackDictionaryList::item:hover, QTreeWidget#crackDictionaryList::item:hover { background: #24282e; min-height: 22px; padding: 2px 6px; border-radius: 4px; }
 QListWidget#crackDictionaryList::item:selected, QTreeWidget#crackDictionaryList::item:selected { background: #26364c; color: #f4f6f8; }
 QListWidget#crackDictionaryList::indicator, QTreeWidget#crackDictionaryList::indicator { border: 1px solid rgb(62, 70, 84); width: 14px; height: 14px; border-radius: 7px; background: rgb(44, 49, 60); }
 QListWidget#crackDictionaryList::indicator:hover, QTreeWidget#crackDictionaryList::indicator:hover { border: 1px solid rgb(58, 66, 81); }
@@ -78,6 +80,8 @@ QTableWidget#captureAccessPointTable QTableCornerButton::section { background: #
 QLabel#captureProgressTitle { color: #f4f6f8; font: __BODY_PT__pt "__FONT_FAMILY__"; }
 QProgressBar#captureProgressBar { min-height: 8px; max-height: 8px; background: #111315; border: none; border-radius: 4px; }
 QProgressBar#captureProgressBar::chunk { background: #1687d8; border-radius: 4px; }
+QProgressBar#wordlistToolsProgressBar { min-height: 20px; max-height: 20px; background: #111315; border: none; border-radius: 5px; color: #f4f6f8; text-align: center; }
+QProgressBar#wordlistToolsProgressBar::chunk { background: #1687d8; border-radius: 5px; }
 QFrame#downloadInfoZoomOverlay { background: rgba(36, 40, 46, 225); border: 1px solid #343b45; border-radius: 6px; }
 QFrame#downloadInfoZoomOverlay QLabel#downloadInfoZoomLabel { background: transparent; border: none; color: #c7d0dc; }
 QFrame#downloadInfoZoomOverlay QToolButton#downloadInfoZoomButton { background: transparent; border: none; border-radius: 4px; min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; padding: 0; margin: 0; }

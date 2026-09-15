@@ -1,0 +1,12 @@
+[23:02:59] [build] phase start: source_snapshot
+[23:03:00] [build] phase end: source_snapshot: 1.279s
+[23:03:00] [build] phase start: environment_cache
+[23:03:03] [build] invalidate analysis cache: explicit clean or changed environment/spec/module inventory
+[23:03:04] [build] phase end: environment_cache: 3.266s
+[23:03:04] [build] phase start: hashcat_arguments
+[23:03:06] [build] Hashcat actual backend arguments accepted: OpenCL, CUDA and CPU policy
+[23:03:06] [build] phase end: hashcat_arguments: 2.070s
+[23:03:06] [build] phase start: clean_release
+[23:03:07] [build] clean old build outputs
+[23:03:11] [build] phase end: clean_release: 5.505s
+[23:03:11] [build] phase start: pyinstaller

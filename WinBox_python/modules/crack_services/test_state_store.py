@@ -1,6 +1,7 @@
 """状态存储回归；只使用临时文件，不访问用户配置或修改其权限。"""
 
 import ctypes
+import json
 import os
 import stat
 import tempfile
@@ -29,12 +30,12 @@ class StateStoreTests(unittest.TestCase):
         previous = self.store.path.read_bytes()
         error = ctypes.WinError(5) if os.name == "nt" else PermissionError("access denied")
         with patch.object(Path, "replace", side_effect=error) as replace:
-            with self.assertRaises(PermissionError) as caught:
+            with self.assertRaises(OSError) as caught:
                 self.store.save([dict(self.record, status="failed")])
-        self.assertIs(caught.exception.__cause__, error)
+        self.assertIs(caught.exception.__cause__.__cause__, error)
         self.assertIn("无法仅凭此错误确定权限原因", str(caught.exception))
         self.assertNotIn("具有只读属性", str(caught.exception))
-        self.assertEqual(replace.call_count, 1)
+        self.assertEqual(replace.call_count, 2)
         self.assertEqual(self.store.path.read_bytes(), previous)
         self.assertEqual(list(self.store.path.parent.glob("*.tmp")), [])
 
@@ -43,16 +44,18 @@ class StateStoreTests(unittest.TestCase):
         # Python 普通 open 不共享删除；即使文件可写也会阻止 Windows 替换。
         with self.store.path.open("rb") as reader:
             previous = reader.read()
-            with self.assertRaises(PermissionError) as caught:
-                self.store.save([dict(self.record, status="failed")])
-            self.assertIn(caught.exception.__cause__.winerror, (5, 32))
+            warning = self.store.save([dict(self.record, status="failed")])
+            self.assertTrue(warning)
+            self.assertTrue(self.store.recovery_path.exists())
+            self.assertEqual(CrackStateStore(self.manager).load(), [dict(self.record, status="failed")])
         self.assertEqual(self.store.path.read_bytes(), previous)
         self.store.save([dict(self.record, status="failed")])
+        self.assertFalse(self.store.recovery_path.exists())
         self.assertEqual(self.store.load(), [dict(self.record, status="failed")])
 
     def test_fsync_failure_preserves_previous_file(self):
         previous = self.store.path.read_bytes()
-        with patch("modules.crack_services.state_store.os.fsync", side_effect=OSError("disk full")):
+        with patch("modules.crack_services.atomic_json.os.fsync", side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
                 self.store.save([])
         self.assertEqual(self.store.path.read_bytes(), previous)
@@ -64,8 +67,8 @@ class StateStoreTests(unittest.TestCase):
         previous = path.read_bytes()
         path.chmod(stat.S_IREAD)
         try:
-            with self.assertRaisesRegex(PermissionError, "具有只读属性"):
-                self.store.save([])
+            self.assertTrue(self.store.save([]))
+            self.assertEqual(CrackStateStore(self.manager).load(), [])
             self.assertTrue(path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
             self.assertEqual(path.read_bytes(), previous)
             self.assertEqual(list(path.parent.glob("*.tmp")), [])
@@ -128,6 +131,70 @@ class StateStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.load()
         self.assertIn('"version": 2', self.store.path.read_text(encoding="utf-8"))
+
+    def save_to_recovery(self, records):
+        """仅模拟主文件替换失败，备用文件使用真实写入。"""
+        original = Path.replace
+        def replace(path, target):
+            if target == self.store.path:
+                raise PermissionError("synthetic primary lock")
+            return original(path, target)
+        with patch.object(Path, "replace", replace):
+            self.store.save(records)
+
+    def test_recovery_is_latest_bounded_and_preserves_password_and_history(self):
+        old = self.store.path.read_bytes()
+        for index in range(4):
+            records = [dict(self.record, final_password="synthetic", completed_preset_ids=["p1"], serial=index)]
+            self.save_to_recovery(records)
+        self.assertEqual(self.store.path.read_bytes(), old)
+        self.assertEqual(CrackStateStore(self.manager).load(), records)
+        self.assertEqual(len(list(self.store.path.parent.glob("*.recovery.json"))), 1)
+        self.assertEqual(list(self.store.path.parent.glob("*.tmp")), [])
+        self.store.save(records)
+        self.assertFalse(self.store.recovery_path.exists())
+        self.assertEqual(CrackStateStore(self.manager).load(), records)
+
+    def test_both_slots_failed_preserves_last_committed_recovery(self):
+        self.save_to_recovery([])
+        previous = self.store.recovery_path.read_bytes()
+        with patch.object(Path, "replace", side_effect=PermissionError("both locked")):
+            with self.assertRaises(OSError):
+                self.store.save([self.record])
+        self.assertEqual(self.store.recovery_path.read_bytes(), previous)
+        self.assertEqual(CrackStateStore(self.manager).load(), [])
+
+    def test_new_primary_wins_even_when_stale_recovery_cannot_be_deleted(self):
+        self.save_to_recovery([])
+        original = Path.unlink
+        def unlink(path, *args, **kwargs):
+            if path == self.store.recovery_path:
+                raise PermissionError("old recovery held open")
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "unlink", unlink):
+            self.assertTrue(self.store.save([self.record]))
+        self.assertTrue(self.store.recovery_path.exists())
+        self.assertEqual(CrackStateStore(self.manager).load(), [self.record])
+
+    def test_missing_or_corrupt_primary_recovers_valid_backup(self):
+        self.save_to_recovery([])
+        self.store.path.unlink()
+        self.assertEqual(CrackStateStore(self.manager).load(), [])
+        self.store.path.write_bytes(b"incomplete-json")
+        recovered = CrackStateStore(self.manager)
+        self.assertEqual(recovered.load(), [])
+        self.assertTrue(recovered.warning)
+        self.assertEqual(self.store.path.read_bytes(), b"incomplete-json")
+
+    def test_revision_survives_restart_and_clock_rollback(self):
+        self.save_to_recovery([])
+        revision = json.loads(self.store.recovery_path.read_text(encoding="utf-8"))["revision"]
+        restarted = CrackStateStore(self.manager)
+        self.assertEqual(restarted.load(), [])
+        with patch("modules.crack_services.atomic_json.time.time_ns", return_value=0):
+            restarted.save([self.record])
+        self.assertGreater(json.loads(self.store.path.read_text(encoding="utf-8"))["revision"], revision)
+        self.assertEqual(restarted.load(), [self.record])
 
 
 if __name__ == "__main__":

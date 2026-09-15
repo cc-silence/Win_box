@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
@@ -12,7 +13,7 @@ from unittest.mock import Mock
 from unittest.mock import patch
 
 from .models import CrackTarget
-from .hashcat_runner import HashcatPlan
+from .hashcat_runner import HashcatPlan, HashcatRunner
 from .native_cpu_runner import NativeCpuRunner
 from .ssid_candidate import candidate_for_target, dictionary_for_plan
 from .timeout_recovery import TimeoutRecovery
@@ -47,7 +48,7 @@ class SsidCandidateTests(unittest.TestCase):
 
     def test_matching_name_stops_before_dictionary(self):
         result = TimeoutRecovery().run(self.worker, self.plan, self.factory)
-        self.assertEqual(self.calls, [-1])
+        self.assertEqual(self.calls, [1])
         self.assertTrue(result["cracked"])
         self.assertEqual(result["password"], "SSIDTest")
         self.assertEqual(result["found_dictionary"], "信号名称")
@@ -55,7 +56,7 @@ class SsidCandidateTests(unittest.TestCase):
     def test_missed_name_continues_to_selected_dictionary(self):
         self.hash.write_text(hash_line(password=b"otherpass"), encoding="ascii")
         result = TimeoutRecovery().run(self.worker, self.plan, self.factory)
-        self.assertEqual(self.calls, [-1, 1])
+        self.assertEqual(self.calls, [1])
         self.assertEqual(result["password"], "otherpass")
         self.assertEqual(result["found_dictionary"], "dictionary.txt")
 
@@ -96,17 +97,96 @@ class SsidCandidateTests(unittest.TestCase):
         self.assertFalse(result["exhausted"])
         self.assertFalse(self.calls)
 
+    def test_only_first_dictionary_receives_name_candidate(self):
+        plans = []
+        def factory(plan, progress, message):
+            plans.append(plan)
+            return Mock(run=Mock(return_value={"exhausted": True}))
+        plan = replace(self.plan, dictionaries=(str(self.dictionary), "second.txt"))
+        TimeoutRecovery().run(self.worker, plan, factory)
+        self.assertEqual([p.selected_job for p in plans], [1, 2])
+        self.assertEqual([p.ssid_candidate for p in plans], [b"SSIDTest", b""])
+
+
+class GpuMergedPlanTests(unittest.TestCase):
+    """合成进程验证合并输入、结果归属及取消后的恢复身份。"""
+    setUp = SsidCandidateTests.setUp
+
+    def run_once(self, plan, cancel=False, password=b""):
+        args = []
+        def progress(payload):
+            if cancel and payload.get("phase_id", "").endswith(":startup"):
+                runner.request_stop()
+        def spawn(command, **kwargs):
+            args.append(command)
+            return queue_fixtures.FakeProcess(code=0 if password else 1)
+        runner = HashcatRunner(plan, progress)
+        with patch("modules.crack_services.hashcat_runner.is_windows", return_value=False), \
+                patch("modules.crack_services.hashcat_runner.subprocess_creationflags", return_value=0), \
+                patch("modules.crack_services.hashcat_runner.subprocess.Popen", side_effect=spawn), \
+                patch("modules.crack_services.hashcat_runner.capture_process", return_value=
+                      subprocess.CompletedProcess([], 0, password.hex().encode())):
+            result = runner.run()
+        self.assertIsNone(runner._process)
+        self.assertIsNone(runner._pump)
+        self.assertEqual(len(args), 1)
+        return result, args[0]
+
+    def gpu_plan(self):
+        exe = self.root / "fake.exe"
+        exe.write_bytes(b"synthetic executable")
+        return replace(self.plan, exe=str(exe), cpu_only=False, selected_job=1,
+                       potfile=self.plan.session_dir / "test.potfile")
+
+    def test_name_hit_in_same_process_has_correct_origin(self):
+        result, args = self.run_once(self.gpu_plan(), password=b"SSIDTest")
+        self.assertTrue(result["cracked"])
+        self.assertEqual(result["found_dictionary"], "信号名称")
+        self.assertEqual(args[-1], str(self.dictionary))
+        self.assertEqual(Path(args[-2]).read_bytes(), b"$HEX[5353494454657374]\n")
+
+    def test_dictionary_hit_in_same_process_has_correct_origin(self):
+        result, _ = self.run_once(self.gpu_plan(), password=b"otherpass")
+        self.assertTrue(result["cracked"])
+        self.assertEqual(result["found_dictionary"], "dictionary.txt")
+
+    def test_cancel_then_restore_keeps_identity_and_no_false_completion(self):
+        plan = self.gpu_plan()
+        result, args = self.run_once(plan, cancel=True)
+        self.assertTrue(result["cancelled"])
+        self.assertFalse(list(plan.session_dir.glob("*.exhausted")))
+        restore = Path(args[args.index("--restore-file-path") + 1])
+        restore.write_bytes(b"synthetic safe checkpoint")
+        result, resumed = self.run_once(plan, cancel=True)
+        self.assertTrue(result["cancelled"])
+        self.assertIn("--restore", resumed)
+        self.assertEqual(resumed[resumed.index("--restore-file-path") + 1], str(restore))
+        self.assertEqual(restore.read_bytes(), b"synthetic safe checkpoint")
+        self.assertFalse(list(plan.session_dir.glob("*.exhausted")))
+        result, changed = self.run_once(replace(plan, ssid_candidate=b"ChangedSSID"), cancel=True)
+        self.assertTrue(result["cancelled"])
+        self.assertNotIn("--restore", changed)
+        self.assertNotEqual(changed[changed.index("--restore-file-path") + 1], str(restore))
+
 
 class GpuSsidQueueTests(queue_fixtures.CrackQueueFixture):
+    def spawn(self, args, **kwargs):
+        """在会话清理前记录临时候选，用于验证同一进程的两个输入。"""
+        if "-a" in args and len(args) > args.index("-a") + 3:
+            self.candidate_bytes = Path(args[-2]).read_bytes()
+        return super().spawn(args, **kwargs)
+
     def test_gpu_attempt_uses_name_before_regular_dictionary(self):
         target = self.service.snapshot.targets[0]
         self.service.snapshot = replace(self.service.snapshot, targets=(replace(target, ssid="SSIDTest", ssid_hex=b"SSIDTest".hex()),))
-        with patch("modules.crack_services.gpu_backend.GpuBackendPolicy.prepare", return_value=()):
+        with patch("modules.crack_services.gpu_backend.GpuBackendPolicy.prepare", return_value=()), \
+                patch("modules.crack_services.gpu_backend.GpuBackendPolicy.bind", return_value=None):
             self.assertTrue(self.service.start_async(self.options))
             self.finish()
-        self.assertEqual(len(self.args), 2)
-        self.assertEqual(Path(self.args[0][-1]).read_bytes(), b"$HEX[5353494454657374]\n")
-        self.assertEqual(Path(self.args[1][-1]), self.root / "dict.txt")
+        self.assertEqual(len(self.args), 1)
+        self.assertEqual(self.candidate_bytes, b"$HEX[5353494454657374]\n")
+        self.assertEqual(Path(self.args[0][-1]), self.root / "dict.txt")
+        self.assertEqual((self.root / "dict.txt").read_text(), "synthetic fixture")
         self.assertTrue(all("--backend-ignore-metal" not in args for args in self.args))
         self.assertEqual(self.service.snapshot.targets[0].status, "exhausted")
 

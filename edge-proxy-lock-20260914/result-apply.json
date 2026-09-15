@@ -1,0 +1,5 @@
+{
+  "success": false,
+  "mode": "apply",
+  "error": "Traceback (most recent call last):\n  File \"C:\\Users\\CC\\Desktop\\Work\\Win_box\\edge-proxy-lock-20260914\\manage.py\", line 102, in <module>\n    details = main(mode)\n  File \"C:\\Users\\CC\\Desktop\\Work\\Win_box\\edge-proxy-lock-20260914\\manage.py\", line 86, in main\n    raise RuntimeError('Expected one active task-owned rule')\nRuntimeError: Expected one active task-owned rule\n"
+}

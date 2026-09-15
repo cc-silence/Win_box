@@ -63,6 +63,7 @@ class GpuBackendPolicy:
         self.device_ids = ()
         self.diagnostics = []
         self.probe_text = ""
+        self.probe_exit_code = None
 
     def enumerate(self, exe, cancel):
         """按当前策略读取清单，返回退出码、GPU 和原文；不启动基准或破解。"""
@@ -70,6 +71,7 @@ class GpuBackendPolicy:
         if cancel is not None and cancel.is_set():
             raise InterruptedError("设备操作已取消。")
         code, text = _run_capture(exe, ["-I", *backend_arguments(self.use_cuda)], cancel)
+        self.probe_exit_code = code
         backend = "cuda" if self.use_cuda else "opencl"
         devices = tuple(d for d in _parse_devices(text) if d.kind == "gpu" and d.backend.lower() == backend)
         return code, devices, text

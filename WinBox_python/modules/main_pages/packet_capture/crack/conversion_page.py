@@ -42,13 +42,17 @@ class ConversionPage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         layout.setSizeConstraint(QLayout.SetMinimumSize)
-        outer.addWidget(self.scroll)
+        outer.addWidget(self.scroll, 1)
         input_row = QHBoxLayout()
         input_row.setSpacing(8)
         layout.addLayout(input_row, 1)
         card, form = create_capture_card(self.content, "添加握手包",
             "支持从资源管理器拖入多个本地文件。")
         self.input_card = card
+        for growing in (card,):
+            policy = growing.sizePolicy()
+            policy.setVerticalPolicy(QSizePolicy.Expanding)
+            growing.setSizePolicy(policy)
         self.inputs, self.add_button, self.remove_button = add_source_file_list(
             card, form, self._append_paths, self._choose_inputs, self._remove_inputs,
             "可拖入多个本地文件或多选添加；Ctrl/Shift 可多选，Delete 移除引用，不删除源文件。HCCAP 暂不支持。",
@@ -61,6 +65,9 @@ class ConversionPage(QWidget):
         card, form = create_capture_card(self.content, "输出格式（可多选）",
             "勾选需要的格式，开始转换时会自动检查。")
         self.format_card = card
+        policy = card.sizePolicy()
+        policy.setVerticalPolicy(QSizePolicy.Expanding)
+        card.setSizePolicy(policy)
         self.formats = {}
         for fmt, label, tip in (
             ("22000", "HC22000 / 22000", "用于本软件或新版 Hashcat 跑包，通常选这个。不完整的包可能无法转换。"),
@@ -122,8 +129,9 @@ class ConversionPage(QWidget):
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 1)
         data = self.service.preferences
-        self.input_panel.set_panel_height(data["input_table_height"])
-        layout.setStretch(0, int(data["input_table_height"] is None))
+        self._apply_panel_height(data["input_table_height"])
+        layout.setStretch(0, 1)
+        layout.setStretch(2, 0)
         layout.setStretch(2, int(data["input_table_height"] is not None))
         self.input_panel.heightChanged.connect(self._save)
         self.splitter.setSizes(data["splitter_sizes"])
@@ -148,6 +156,18 @@ class ConversionPage(QWidget):
         for message in self.service.messages:
             self._append_message(*message)
         self.apply_snapshot(self.service.snapshot)
+
+    def _apply_panel_height(self, height):
+        """显式高度只作最小值，窗口增高时列表继续伸展；None 仍为完全填充。"""
+        self.input_panel.set_panel_height(height)
+        if height is None:
+            return
+        explicit = self.input_panel.panel_height
+        self.inputs.setMinimumHeight(explicit)
+        self.inputs.setMaximumHeight(16777215)
+        self.input_panel.setMinimumHeight(explicit + self.input_panel.handle.height())
+        self.input_panel.setMaximumHeight(16777215)
+        self.input_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def refresh_layout_metrics(self):
         """按当前字体和样式内容区约束单行按钮；仅来源卡接收剩余宽度。"""
@@ -243,9 +263,10 @@ class ConversionPage(QWidget):
             self._save()
 
     def _save(self, *_):
-        automatic = self.input_panel.panel_height is None
-        self.content.layout().setStretch(0, int(automatic))
-        self.content.layout().setStretch(2, int(not automatic))
+        # 显式高度只作最小值，两卡始终随主窗口增高而伸展。
+        self.content.layout().setStretch(0, 1)
+        self.content.layout().setStretch(2, 0)
+        self._apply_panel_height(self.input_panel.panel_height)
         try:
             self.service.set_preferences(self.collect_preferences())
         except (OSError, ValueError) as exc:

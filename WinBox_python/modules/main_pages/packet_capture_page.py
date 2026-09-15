@@ -136,6 +136,7 @@ class PacketCapturePage(QFrame):
         self.crack_tab.exportTargets.connect(self._export_crack_targets)
         self.crack_service.messageGenerated.connect(self.crack_info_panel.append_info)
         self.crack_service.settingsMessageGenerated.connect(self._append_crack_settings_info)
+        self.crack_service.presetsCompleted.connect(self._show_presets_completed_notice)
         self.crack_service.taskFinishedNotice.connect(self._show_crack_result_notice)
         self.crack_service.passwordFound.connect(self._show_crack_password)
         self.crack_service.targetsChanged.connect(self._save_crack_settings)
@@ -419,6 +420,11 @@ class PacketCapturePage(QFrame):
     def _show_crack_result_notice(self, title, text):
         """完成摘要非模态显示，不阻塞服务终局和电源倒计时。"""
         self.crack_service.completion_action.show_result(MessageDialog(str(title), str(text)))
+
+    def _show_presets_completed_notice(self):
+        """勾选预设全部已跑过时弹窗告知，避免误以为任务已启动。"""
+        self.crack_service.completion_action.show_result(
+            MessageDialog("跳过跑包", "已勾选的预设均已跑完，跳过跑包。\n需要重跑请先清除已跑字典预设记录。"))
 
     def _open_crack_result_directory(self, directory):
         """响应已保存结果的目录请求，打开失败只在信息窗报告。"""

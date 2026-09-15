@@ -71,7 +71,7 @@ class RemainingTimeTests(unittest.TestCase):
         ledger.begin(1, self.provenance(1))
         self.sample(ledger, 50, eta="00:00:05")
         self.assertEqual(self.events[-1]["target_eta"], "约 00:00:15")
-        self.assertIn("00:00:05", self.events[-1]["detail"])
+        self.assertIn("0 时 0 分 5 秒", self.events[-1]["detail"])
         self.assertIn("初始化时间未计入", self.events[-1]["detail"])
         ledger.completed()
         ledger.begin(2, self.provenance(2))
@@ -161,6 +161,88 @@ class RemainingTimeTests(unittest.TestCase):
         self.sample(ledger, 0, 0)
         ledger.completed()
         self.assertFalse(self.plan.eta_stats)
+
+    def test_split_speed_and_counters_work_in_either_order(self):
+        fragments = ({"speed": "100.0 kH/s"}, {"current": 500000, "total": 1000000})
+        for sequence in (fragments, fragments[::-1]):
+            with self.subTest(sequence=sequence):
+                ledger = self.ledger()
+                ledger.begin(1, self.provenance(1))
+                for fragment in sequence:
+                    ledger.progress(dict(phase_id="job:compute", **fragment))
+                self.assertEqual(self.events[-1]["target_eta"], "\u7ea6 00:00:15")
+                self.assertEqual(ledger.measured_work, 0)
+                self.assertEqual(ledger.measured_seconds, 0)
+
+    def test_split_engine_eta_and_counters_work_in_either_order(self):
+        fragments = ({"eta": "00:00:05"}, {"current": 50, "total": 100})
+        for sequence in (fragments, fragments[::-1]):
+            with self.subTest(sequence=sequence):
+                ledger = self.ledger()
+                ledger.begin(1, self.provenance(1))
+                for fragment in sequence:
+                    ledger.progress(dict(phase_id="job:compute", **fragment))
+                self.assertEqual(self.events[-1]["target_eta"], "\u7ea6 00:00:15")
+                ledger.progress({"phase_id": "job:compute", "temperature": "50 C"})
+                self.assertEqual(self.events[-1]["target_eta"], "\u7ea6 00:00:15")
+
+    def test_actual_status_parser_merges_fragments_without_content_scan(self):
+        original = Path.open
+        def checked_open(path, *args, **kwargs):
+            self.assertNotEqual(path.suffix, ".txt")
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "open", checked_open):
+            ledger = self.ledger()
+            ledger.begin(1, self.provenance(1))
+            runner = HashcatRunner(self.plan, ledger.progress)
+            runner._block, runner._recent_lines = {}, deque(maxlen=200)
+            runner._last_emit = 0
+            for line in ("Speed.#1.........: 100.0 kH/s (1.00ms)",
+                         "Progress.........: 500000/1000000"):
+                runner._parse_status_line(line, "sample")
+            self.assertEqual(self.events[-1]["target_eta"], "\u7ea6 00:00:15")
+            runner._parse_status_line("Time.Estimated...: arbitrary date (10 secs)", "sample")
+            self.assertEqual(self.events[-1]["target_eta"], "\u7ea6 00:00:30")
+            self.assertEqual(ledger.measured_seconds, 0)
+
+    def test_backend_change_and_invalid_total_do_not_reuse_old_fragments(self):
+        ledger = self.ledger()
+        ledger.begin(1, self.provenance(1))
+        self.sample(ledger, 50, speed="10.0 H/s")
+        self.assertEqual(self.events[-1]["target_eta"], "\u7ea6 00:00:15")
+        ledger.progress({"event": "backend_changed"})
+        self.sample(ledger, 50)
+        self.assertEqual(self.events[-1]["target_eta"], "\u4f30\u7b97\u4e2d")
+        ledger.progress({"phase_id": "job:compute", "speed": "10.0 H/s"})
+        self.assertEqual(self.events[-1]["target_eta"], "\u7ea6 00:00:15")
+        self.sample(ledger, 0, 0)
+        self.assertEqual(self.events[-1]["target_eta"], "\u4f30\u7b97\u4e2d")
+
+    def test_current_round_all_presets_and_selected_job_scope(self):
+        third = self.root / "c.txt"
+        third.write_bytes(self.files[0].read_bytes())
+        full = replace(self.plan, dictionaries=(*self.plan.dictionaries, str(third)))
+        cases = ((full, 1, "\u7ea6 00:00:25"),
+                 (self.plan, 1, "\u7ea6 00:00:15"),
+                 (replace(full, selected_job=2), 2, "\u7ea6 00:00:15"),
+                 (replace(full, dictionaries=(str(self.files[0]),)), 1, "\u7ea6 00:00:05"))
+        for plan, index, expected in cases:
+            with self.subTest(index=index, dictionaries=plan.dictionaries):
+                ledger = self.ledger(plan)
+                ledger.begin(index, self.provenance(index))
+                self.sample(ledger, 50, speed="10.0 H/s")
+                self.assertEqual(self.events[-1]["target_eta"], expected)
+
+    def test_new_job_does_not_reuse_current_count_or_speed(self):
+        ledger = self.ledger()
+        ledger.begin(1, self.provenance(1))
+        self.sample(ledger, 50, speed="10.0 H/s")
+        ledger.completed()
+        ledger.begin(2, self.provenance(2))
+        ledger.progress({"phase_id": "job:compute", "speed": "10.0 H/s"})
+        self.assertEqual(self.events[-1]["target_eta"], "\u4f30\u7b97\u4e2d")
+        self.sample(ledger, 50)
+        self.assertEqual(self.events[-1]["target_eta"], "\u7ea6 00:00:05")
 
     def test_cached_count_invalidates_on_source_and_backend_change(self):
         self.seed_second()

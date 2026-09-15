@@ -88,8 +88,11 @@ class TargetGroupsMixin:
     """服务主线程上的结构事务，失败回滚并回放原结构。"""
 
     def _commit_structure(self, targets=None, groups=None, allow_busy=False, root_order=None):
-        if self._shutting_down or (self.is_busy and not allow_busy) or self._state_error:
+        if self._shutting_down or (self.is_busy and not allow_busy):
             self.snapshotChanged.emit(self.snapshot)
+            return False
+        if self._state_error and self._state_store is None:
+            self.messageGenerated.emit(self._state_error, "error")
             return False
         previous = self.snapshot
         groups = tuple(groups if groups is not None else previous.groups)
@@ -113,7 +116,7 @@ class TargetGroupsMixin:
         active = previous.targets[previous.current_index].target_id if 0 <= previous.current_index < len(previous.targets) else ""
         self.snapshot = replace(previous, groups=groups, targets=ordered, root_order=roots,
                                 current_index=next((i for i, t in enumerate(ordered) if t.target_id == active), -1))
-        if not self._persist_targets():
+        if not self._persist_targets(recover=True):
             self.snapshot = replace(previous, last_error=self._state_error,
                                     task_state=self.snapshot.task_state)
             self.snapshotChanged.emit(self.snapshot)
@@ -121,11 +124,12 @@ class TargetGroupsMixin:
         retained = {t.target_id for t in ordered}
         self._final_passwords = {identity: password for identity, password in self._final_passwords.items()
                                  if identity in retained}
+        self._encoded_passwords.intersection_update(retained)
         removed = tuple(t for t in previous.targets if t.target_id not in retained)
         if removed:
             from .cache_cleanup import cleanup_removed_targets
             # 发布信号前先占维护槽，避免回调启动新任务或重用刚删除的输入。
-            root = Path.home() / "AppData" / "Local" / "WinBox" / "crack-work"
+            root = self.work_dir()
             self._cleanup_protected = tuple(dict.fromkeys((*self._cleanup_protected,
                 *(value for t in previous.targets for value in (t.source, t.result_file) if value))))
             protected = self._cleanup_protected
@@ -177,6 +181,21 @@ class TargetGroupsMixin:
         return self.start_async(settings, target_ids=tuple(
             t.target_id for t in self.snapshot.targets if t.group_id == group_id))
 
+    def export_group_passwords_async(self, group_id, settings):
+        """按右击分组冻结已保存密码，复用辅助任务槽重新导出文档。"""
+        if self.is_busy or self._shutting_down or group_id not in {g.group_id for g in self.snapshot.groups}:
+            return False
+        from .password_export import PasswordExportJob
+        rows = tuple((t, self.password_for_display(t), t.target_id in self._encoded_passwords)
+                     for t in self.snapshot.targets if t.group_id == group_id
+                     and (t.status == "cracked" or self._final_passwords.get(t.target_id)))
+        if not rows:
+            self.messageGenerated.emit("这个文件夹里还没有已跑出的密码。", "info")
+            self.taskFinishedNotice.emit("密码文档导出", "这个文件夹里还没有已跑出的密码。")
+            return False
+        return PasswordExportJob("password_export", (rows, settings.get("output_dir", ""),
+                                 self.snapshot.groups)).start_for(self)
+
     def sort_targets(self, column, descending=False, passwords=None):
         """只排序各组内部；密码来自显示内存，缺失值始终排末尾。"""
         if column not in (1, 4):
@@ -218,7 +237,7 @@ class TargetGroupsMixin:
         return True
 
     def set_group_selected(self, group_id, selected):
-        return self._commit_structure(targets=tuple(replace(t, selected=bool(selected)) if t.group_id == group_id else t
+        return self._commit_structure(targets=tuple(replace(t, selected=bool(selected) and t.status != "cracked") if t.group_id == group_id else t
                                                     for t in self.snapshot.targets))
 
     def select_password_status(self, cracked):

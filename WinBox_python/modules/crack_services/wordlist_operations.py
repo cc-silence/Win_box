@@ -24,6 +24,8 @@ import tempfile
 import time
 import uuid
 
+from .progress_metrics import format_duration_hms
+
 
 _CHUNK = 64 * 1024
 _MAX_LINE = 1024 * 1024
@@ -48,16 +50,27 @@ class WordlistRequest:
     split_value: int = 2
     timeout_seconds: int = 86400
     target: str = ""
+    targets: tuple[str, ...] = ()
+    compare_inner_dedup: bool = False
+    dedup_prefer_large: bool = True
     performance: str = "balanced"
     filter_length: bool = False
     min_length: int = 8
-    max_length: int = 32
+    max_length: int = 64
     filter_chinese: bool = False
     resume_dir: str = ""
 
 
 class WordlistCancelled(InterruptedError):
     """合作取消；引擎清理自己创建的暂存目录后抛出。"""
+
+
+class WordlistEncodingError(ValueError):
+    """当前记录无法可靠解码；自动/合并去重仅跳过这一行。"""
+
+
+class WordlistSourceMissing(FileNotFoundError):
+    """明确来自输入读取的缺失错误，不与输出及检查点写入失败混淆。"""
 
 
 class _Control:
@@ -70,6 +83,17 @@ class _Control:
         self.callback = callback
         self.phase = ""
         self.last = float("-inf")
+        self.skipped_sources = []
+        self.source_aliases = {}
+        self.line_issues = {}
+        self.allow_missing_sources = request.operation in ("auto", "merge")
+        self.recovery_note = ""
+
+    def skip_source(self, path, reason):
+        """记录来源级跳过原因，完成时统一告知，不回显密码正文。"""
+        record = dict(path=str(path), reason=str(reason))
+        if record not in self.skipped_sources:
+            self.skipped_sources.append(record)
 
     def check(self):
         if self.event is not None and self.event.is_set():
@@ -84,7 +108,7 @@ class _Control:
             self.phase, self.last = phase, now
             if self.callback is not None:
                 self.callback(dict(phase=phase, current=int(current), total=int(total),
-                                   detail=f"{detail}；耗时 {now - self.started:.1f} 秒"))
+                                   detail=f"{detail}；耗时 {format_duration_hms(now - self.started)}"))
             self.check()
 
 
@@ -107,6 +131,16 @@ def _signature(info):
 
 @contextmanager
 def _source(item):
+    """为来源文件缺失加类型边界，调用方不得吞掉其他位置的文件错误。"""
+    try:
+        with _checked_source(item) as stream:
+            yield stream
+    except FileNotFoundError as exc:
+        raise WordlistSourceMissing(exc.errno, str(exc), str(item[0])) from exc
+
+
+@contextmanager
+def _checked_source(item):
     """每次打开及读完核对来源身份和时间，输入变化时停止发布。"""
     path, expected = item
     _plain_path(path)
@@ -121,8 +155,17 @@ def _source(item):
             raise ValueError(f"读取期间输入已变化：{path}；请重新执行。")
 
 
+def _compare_target_raws(request):
+    """合并新多目标与旧单目标字段，去重保序；只读请求不做路径解析。"""
+    raws = [raw for raw in (request.targets if isinstance(request.targets, (list, tuple)) else ())
+            if isinstance(raw, str) and raw.strip()]
+    if isinstance(request.target, str) and request.target.strip() and request.target not in raws:
+        raws.append(request.target)
+    return tuple(dict.fromkeys(raws))
+
+
 def _validate(request, control):
-    """后台验证所有输入、别名和 BOM；不加载字典内容。"""
+    """后台验证输入路径、身份及参数；不读取字典内容。"""
     if request.operation not in ("merge", "concatenate", "auto", "split", "compare"):
         raise ValueError("operation 必须为 merge、concatenate、auto、split 或 compare。")
     if request.performance not in ("low", "balanced", "high"):
@@ -130,8 +173,8 @@ def _validate(request, control):
     if type(request.filter_length) is not bool or type(request.filter_chinese) is not bool:
         raise ValueError("密码过滤开关必须为布尔值。")
     if request.filter_length or request.filter_chinese:
-        if request.operation not in ("merge", "auto"):
-            raise ValueError("密码过滤仅适用于合并去重和多文件自动去重。")
+        if request.operation not in ("merge", "auto", "compare"):
+            raise ValueError("密码过滤仅适用于合并去重、多文件自动去重和多文件对比去重。")
     if request.filter_length and (type(request.min_length) is not int or type(request.max_length) is not int
             or not 0 <= request.min_length <= request.max_length <= _MAX_LINE):
         raise ValueError("位数范围无效：需满足 0 <= 小于阈值 <= 大于阈值 <= 1048576。")
@@ -144,25 +187,45 @@ def _validate(request, control):
             raise ValueError("拆分模式必须为 parts/size，split_value 必须为正整数。")
         if request.split_mode == "parts" and request.split_value > _MAX_PARTS:
             raise ValueError("每个输入最多拆分 10000 份；请减少份数。")
+    if type(getattr(request, "compare_inner_dedup", False)) is not bool:
+        raise ValueError("内部去重开关必须为布尔值。")
+    if getattr(request, "compare_inner_dedup", False) and request.operation != "compare":
+        raise ValueError("目标内部去重仅适用于字典对比。")
+    if type(getattr(request, "dedup_prefer_large", True)) is not bool:
+        raise ValueError("去重优先级必须为布尔值。")
+    compare_targets = _compare_target_raws(request) if request.operation == "compare" else ()
+    if request.operation == "compare" and not compare_targets:
+        raise ValueError("目标字典为空，请添加至少一个要过滤并另存结果的字典文件。")
     identities, groups = set(), []
-    source_groups = (request.inputs, (request.target,)) if request.operation == "compare" else (request.inputs,)
+    source_groups = (request.inputs, compare_targets) if request.operation == "compare" else (request.inputs,)
     total = sum(map(len, source_groups))
+    checked = 0
     for group in source_groups:
         items = []
         for raw in group:
-            control.report("校验输入", len(identities), total)
+            control.report("校验输入", checked, total)
             if not isinstance(raw, str) or not raw:
                 raise ValueError("输入路径必须为非空字符串；请重新选择文件。")
             path = _plain_path(raw)
-            info = path.stat()
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                if request.operation not in ("auto", "merge"):
+                    raise
+                control.skip_source(path, "文件不存在或网络路径当前不可用。")
+                checked += 1
+                continue
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError(f"输入不是普通文件：{path}；请选择普通文件。")
             identity = info.st_dev, info.st_ino
-            if identity in identities:
+            path_key = os.path.normcase(os.path.abspath(path))
+            if identity in identities or path_key in identities:
                 raise ValueError(f"输入身份重复（包括硬链接）：{path}；请移除重复来源。")
             identities.add(identity)
+            identities.add(path_key)
             item = path, _signature(info)
             items.append(item)
+            checked += 1
         groups.append(items)
     control.report("校验输入", total, total, force=True)
     return groups
@@ -224,26 +287,38 @@ def _spool_records(path, control):
 def _deduplicate(groups, folder, outputs, request, control, counts):
     """预算内保留精确键；溢出后释放字典并递归重分区，不用指纹判等。"""
     items = list(enumerate(groups[0]))
-    if request.operation == "auto":
-        items.sort(key=lambda entry: -entry[1][1][2])
+    if request.operation in ("auto", "merge"):
+        prefer_large = bool(getattr(request, "dedup_prefer_large", True))
+        items.sort(key=lambda entry: (-entry[1][1][2] if prefer_large else entry[1][1][2]))
     from .wordlist_sources import unique_sources
     items = unique_sources(items, control, counts)
     filtering = request.filter_length or request.filter_chinese
+    from .wordlist_source_policy import skip_group
+    invalid = set()
     if filtering:
         counts["filtered_lines"] = 0
 
     def incoming():
         # 分区与递归均保持读入顺序；首个精确键的来源就是冻结优先级的赢家。
-        for index, item, multiplicity in items:
-            with closing(_records(item, control)) as records:
-                for line_number, record in enumerate(records, 1):
-                    counts["input_lines"] += multiplicity
-                    if filtering:
-                        control.report("筛选密码", counts["input_lines"], detail=f"已按规则过滤 {counts['filtered_lines']} 行")
-                        if _filtered(record, request, item[0], line_number):
-                            counts["filtered_lines"] += multiplicity
+        for position, (index, item, multiplicity) in enumerate(items):
+            baseline = counts.copy()
+            try:
+                with closing(_records(item, control)) as records:
+                    for line_number, record in enumerate(records, 1):
+                        counts["input_lines"] += multiplicity
+                        if filtering:
+                            control.report("筛选密码", counts["input_lines"], detail=f"已按规则过滤 {counts['filtered_lines']} 行")
+                        if not _accept_record(record, request, item[0], line_number, control, counts, multiplicity):
                             continue
-                    yield index if request.operation == "auto" else 0, record
+                        # 合并也保留真实来源标签，坏文件不能抢占正常文件的密码键。
+                        yield index, record
+            except WordlistSourceMissing as exc:
+                counts.clear()
+                counts.update(baseline)
+                control.line_issues.pop(str(item[0]), None)
+                rejected, retries = skip_group(index, groups[0], control, counts, exc)
+                invalid.update(rejected)
+                items[position + 1:position + 1] = retries
 
     # 保留读写缓冲、最大行及临时 bytes 的余量；每键 256 含对象、哈希表
     # 扩容峰值和分配器开销；另有限制记录数，避免短行耗尽内存。
@@ -280,6 +355,8 @@ def _deduplicate(groups, folder, outputs, request, control, counts):
             unique, used, overflow = {}, 0, False
             with closing(_spool_records(path, control)) as records:
                 for tag, record in records:
+                    if tag in invalid:
+                        continue
                     control.report("精确去重", counts["output_lines"], counts["input_lines"])
                     if record not in unique:
                         cost = len(record) + 256
@@ -297,6 +374,8 @@ def _deduplicate(groups, folder, outputs, request, control, counts):
                 pending.extend((child, depth + 1) for child in children)
             else:
                 for record, tag in unique.items():
+                    if request.operation == "merge":
+                        tag = 0
                     control.report("写入结果", counts["output_lines"], counts["input_lines"])
                     if tag >= len(outputs):
                         raise ValueError("暂存来源编号异常；请检查磁盘后重试。")
@@ -324,12 +403,37 @@ def _deduplicate(groups, folder, outputs, request, control, counts):
         validate_marked_output(outputs[tag], control)
 
 
-def _filtered(record, request, path, line_number):
-    """按实际口令字符过滤，保留原始输出键；未知编码明确拒绝而不猜测。"""
+def _note_line_issue(kind, path, line_number, control, counts, multiplicity):
+    counts[kind] = counts.get(kind, 0) + multiplicity
+    detail = control.line_issues.setdefault(str(path), dict(skipped_lines=0, legacy_lines=0, sample_lines=[]))
+    detail[kind] += 1
+    if kind == "skipped_lines" and len(detail["sample_lines"]) < 10:
+        detail["sample_lines"].append(line_number)
+
+
+def _accept_record(record, request, path, line_number, control, counts, multiplicity=1):
+    """一行一个错误边界；不结束读取器，不撤销同一字典内的其他密码。"""
+    try:
+        if record is None:
+            raise WordlistEncodingError("当前行与文件声明的编码不符。")
+        if request.filter_length or request.filter_chinese:
+            legacy = (None if record.isascii() and not record.startswith(b"$HEX[") else
+                      lambda: _note_line_issue("legacy_lines", path, line_number, control, counts, multiplicity))
+            if _filtered(record, request, path, line_number, legacy):
+                counts["filtered_lines"] = counts.get("filtered_lines", 0) + multiplicity
+                return False
+    except WordlistEncodingError:
+        _note_line_issue("skipped_lines", path, line_number, control, counts, multiplicity)
+        return False
+    return True
+
+
+def _filtered(record, request, path, line_number, legacy_callback=None):
+    """按字符过滤并保留原字节；去重可兼容读取 GB18030，其他调用维持严格模式。"""
     value = record
     if value.startswith(b"$HEX["):
         if not re.fullmatch(rb"\$HEX\[(?:[0-9a-fA-F]{2})*\]", value):
-            raise ValueError(f"{path} 第 {line_number} 行的 $HEX 表示无效；请修正后再启用字符过滤。")
+            raise WordlistEncodingError(f"{path} 第 {line_number} 行的 $HEX 表示无效；请修正后再启用字符过滤。")
         value = bytes.fromhex(value[5:-1].decode("ascii"))
     if value.isascii():
         length, chinese = len(value), False
@@ -337,8 +441,14 @@ def _filtered(record, request, path, line_number):
         try:
             text = value.decode("utf-8")
         except UnicodeError:
-            raise ValueError(f"{path} 第 {line_number} 行不是有效 UTF-8，无法可靠执行字符过滤；"
-                             "请将来源转换为 UTF-8 或带 BOM 的 UTF-16/32 后重试，原文件未修改。") from None
+            if legacy_callback is None:
+                raise WordlistEncodingError(f"{path} 第 {line_number} 行不是有效 UTF-8。") from None
+            try:
+                text = value.decode("gb18030", errors="strict")
+            except UnicodeError:
+                raise WordlistEncodingError(f"{path} 第 {line_number} 行无法按 UTF-8 或 GB18030 解码。") from None
+            # 仅解读字符规则，比较与输出仍使用原始字节，绝不猜测后改写密码。
+            legacy_callback()
         length = len(text)
         chinese = request.filter_chinese and _CHINESE.search(text) is not None
     return (request.filter_length and not request.min_length <= length <= request.max_length) or chinese
@@ -405,12 +515,12 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
     control.report("检查磁盘", min(free, estimate), estimate, detail, force=True)
     stage = Path(tempfile.mkdtemp(prefix=".wordlist-", dir=parent))
     stage_identity = _signature(stage.stat())[:2]
-    counts = dict(input_lines=0, output_lines=0)
+    counts = dict(input_lines=0, output_lines=0, skipped_lines=0)
     try:
         if request.operation == "compare":
             from .wordlist_compare import compare_wordlists
-            files = _dedup_output_paths(stage, (groups[1][0][0],))
-            compare_wordlists(groups, stage, files[0], request, control, counts)
+            files = _dedup_output_paths(stage, [item[0] for item in groups[1]])
+            compare_wordlists(groups, stage, files, request, control, counts)
         elif request.operation == "concatenate":
             from .wordlist_encoding import concatenate
             files = [stage / f"合并_{date.today():%Y%m%d}.txt"]
@@ -428,10 +538,18 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
                 with output.open("xb"):
                     pass
             _deduplicate(groups, stage, files, request, control, counts)
+            from .wordlist_source_policy import skipped_paths
+            skipped = skipped_paths(control)
+            excluded = ([path for item, path in zip(groups[0], files) if str(item[0]) in skipped]
+                        if request.operation == "auto" else
+                        files[:] if all(str(item[0]) in skipped for item in groups[0]) else [])
+            for path in excluded:
+                path.unlink()
+            files = [path for path in files if path not in excluded]
         # 回调异常或取消必须发生在发布前；成功重命名后不再调用外部代码。
         detail = "处理完成，准备发布结果。"
         if "filtered_lines" in counts:
-            counts["duplicate_lines"] = counts["input_lines"] - counts["filtered_lines"] - counts["output_lines"]
+            counts["duplicate_lines"] = counts["input_lines"] - counts["filtered_lines"] - counts["output_lines"] - counts.get("skipped_lines", 0)
             detail += f" 规则过滤 {counts['filtered_lines']} 行，重复移除 {counts['duplicate_lines']} 行。"
         if "duplicate_files" in counts:
             detail += (f" 跳过{counts['duplicate_files']}个完全相同文件；"
@@ -439,8 +557,11 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
                        f"哈希读取 {counts['hashed_input_bytes']} 字节，"
                        f"逐块核对读取 {counts['verified_input_bytes']} 字节。")
         control.report("完成", counts["output_lines"], counts["output_lines"], detail, force=True)
+        skipped = {row["path"] for row in control.skipped_sources}
         for group in groups:
             for item in group:
+                if str(item[0]) in skipped:
+                    continue
                 control.check()
                 with _source(item):
                     pass
@@ -453,6 +574,10 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
         result = dict(output_dir=str(destination), files=[str(destination / p.name) for p in files],
                       **counts, removed_lines=counts["input_lines"] - counts["output_lines"],
                       elapsed_seconds=time.monotonic() - control.started, input_bytes=input_bytes)
+        if control.skipped_sources:
+            result["skipped_sources"] = control.skipped_sources
+        if control.line_issues:
+            result["line_issues"] = control.line_issues
         control.check()
         stage.rename(destination)
         return result

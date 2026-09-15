@@ -2,7 +2,6 @@
 
 import hashlib
 import hmac
-import json
 import os
 import re
 import time
@@ -14,12 +13,17 @@ from .hash_records import read_hash_records
 from .progress_metrics import format_duration
 from .dictionary_completion import DictionaryCompletion
 from .dictionary_availability import DictionarySourceUnavailable, source_call
+from .atomic_json import AtomicJsonSnapshots
 
 
 def worker_count(selected=0):
     """返回实际并行线程数；0 使用可见逻辑处理器，最多 64 个，不设置亲和性。"""
     available = max(1, min(os.cpu_count() or 1, 64))
     return min(available, max(1, int(selected))) if selected else available
+
+
+class CpuUnsupportedError(ValueError):
+    """输入与当前 CPU 后端能力不匹配；重试不能改变结论，调用方应跳过并继续队列。"""
 
 
 def load_cpu_records(path):
@@ -40,14 +44,14 @@ def load_cpu_records(path):
         info = int.from_bytes(eapol[5:7], "big")
         version = info & 7
         if pair not in (0, 2):
-            raise ValueError(f"CPU 第 {number} 条消息对 0x{pair:02x} 不支持；仅支持 00/02，不执行 nonce 修正。请使用 GPU 或重新导入准确的 M2 组合。")
+            raise CpuUnsupportedError(f"CPU 第 {number} 条消息对 0x{pair:02x} 不支持；仅支持 00/02，不执行 nonce 修正。请使用 GPU 或重新导入准确的 M2 组合。")
         if version not in (1, 2):
-            raise ValueError(f"CPU 第 {number} 条密钥版本 {version} 不支持；版本 3 需要 SHA256 PTK 派生及 AES-CMAC，本后端未实现，请使用 GPU。")
+            raise CpuUnsupportedError(f"CPU 第 {number} 条密钥版本 {version} 不支持；版本 3 需要 SHA256 PTK 派生及 AES-CMAC，本后端未实现，请使用 GPU。")
         if (eapol[4] not in (2, 254) or not info & 8 or not info & 0x100
                 or info & (0x40 | 0x80 | 0x200 | 0x400 | 0x800 | 0x1000)
                 or not any(nonce) or not any(eapol[17:49])
                 or int.from_bytes(eapol[97:99], "big") != len(eapol) - 99):
-            raise ValueError(f"CPU 第 {number} 条不是完整的客户端 M2，请从原始包重新导入。")
+            raise CpuUnsupportedError(f"CPU 第 {number} 条不是完整的客户端 M2，请从原始包重新导入。")
         snonce = eapol[17:49]
         context = min(ap, sta) + max(ap, sta) + min(nonce, snonce) + max(nonce, snonce)
         records.append((ssid, digest, version, b"Pairwise key expansion\0" + context + b"\0", eapol))
@@ -148,19 +152,21 @@ class NativeCpuRunner:
             if not self.plan.dictionaries and self.plan.selected_job != -1:
                 raise ValueError("CPU 没有可用字典，请启用文本字典。")
             records = load_cpu_records(Path(self.plan.hash_file))
-            if self.plan.selected_job == -1:
+            if self.plan.ssid_candidate and self.plan.selected_job in (-1, 0, 1):
                 from .ssid_candidate import result_password
-                self._progress({"title": "正在尝试信号名称", "phase_id": "ssid:compute",
-                                "current": 0, "total": 1, "indeterminate": False})
+                if self.plan.selected_job == -1:
+                    self._progress({"title": "正在尝试信号名称", "phase_id": "ssid:compute",
+                                    "current": 0, "total": 1, "indeterminate": False})
                 self._check()
                 matched = verify_candidate(self.plan.ssid_candidate, records)
                 self._worked = True
                 self._check()
                 password = result_password(self.plan.ssid_candidate) if matched else ""
-                return {"cracked": matched, "exhausted": not matched, "error": "",
-                        "password": password,
-                        "password_encoded": matched and password.encode("utf-8") != self.plan.ssid_candidate,
-                        "found_dictionary": "信号名称", "worked": True}
+                if matched or self.plan.selected_job == -1:
+                    return {"cracked": matched, "exhausted": not matched, "error": "",
+                            "password": password,
+                            "password_encoded": matched and password.encode("utf-8") != self.plan.ssid_candidate,
+                            "found_dictionary": "信号名称", "worked": True}
             self.error_scope = "job"
             from .remaining_time import RemainingTime
             ledger = RemainingTime(self.plan, self._progress, self._stop_event)
@@ -209,8 +215,10 @@ class NativeCpuRunner:
         except Exception as exc:
             if self._stop_event.is_set():
                 return {"cracked": False, "cancelled": True, "exhausted": False, "worked": self._worked, "error": ""}
+            unsupported = isinstance(exc, CpuUnsupportedError)
             return {"cracked": False, "exhausted": False, "error": f"CPU 后端失败：{exc}",
-                    "error_scope": self.error_scope, "retry_allowed": self.retry_allowed}
+                    "error_scope": self.error_scope, "retry_allowed": self.retry_allowed and not unsupported,
+                    "unsupported_cpu": unsupported}
         finally:
             self._progress = original_progress
 
@@ -227,15 +235,22 @@ class NativeCpuRunner:
         key = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
         checkpoint = self.plan.session_dir / f"cpu-{key}.json"
         offset = checked = skipped = 0
-        if checkpoint.exists():
-            if checkpoint.stat().st_size > 4096:
-                raise ValueError("CPU 检查点过大，请移开损坏的会话文件后重试。")
-            saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+
+        def validate_checkpoint(saved):
+            """主、备用检查点共用输入身份与偏移验证，不接受未提交批次。"""
             if (not isinstance(saved, dict) or saved.get("key") != key
                     or any(type(saved.get(k)) is not int or saved[k] < 0 for k in ("offset", "checked", "skipped"))
                     or saved["offset"] > stamp.st_size):
                 raise ValueError("CPU 检查点无效，请移开损坏的会话文件后重试。")
+            return saved
+
+        snapshots = AtomicJsonSnapshots(checkpoint, validate_checkpoint, label="CPU 检查点", max_bytes=4096)
+        saved = snapshots.load()
+        if saved is not None:
             offset, checked, skipped = (saved[k] for k in ("offset", "checked", "skipped"))
+        checkpoint_warning = snapshots.warning
+        if checkpoint_warning:
+            self._message(checkpoint_warning, "warning")
         title = f"CPU 字典：{path.name}"
         job = self._job_text
         self._message(f"当前{job}，从字节 {offset} 开始。", "info")
@@ -328,16 +343,10 @@ class NativeCpuRunner:
                 now = time.monotonic()
                 # 只提交全部验证完且未命中的批次；取消不能丢掉已计算的偏移。
                 self.retry_allowed = False
-                self.plan.session_dir.mkdir(parents=True, exist_ok=True)
-                temporary = checkpoint.with_suffix(".tmp")
-                try:
-                    with temporary.open("w", encoding="utf-8") as saved:
-                        json.dump({"key": key, "offset": offset, "checked": checked, "skipped": skipped}, saved)
-                        saved.flush()
-                        os.fsync(saved.fileno())
-                    temporary.replace(checkpoint)
-                finally:
-                    temporary.unlink(missing_ok=True)
+                warning = snapshots.save({"key": key, "offset": offset, "checked": checked, "skipped": skipped})
+                if warning and warning != checkpoint_warning:
+                    self._message(warning, "warning")
+                checkpoint_warning = warning
                 self.retry_allowed = True
                 self._check()
                 if now - last_emit >= 0.5 or offset == stamp.st_size:

@@ -275,6 +275,19 @@ QProgressBar#downloadProgressBar::chunk {
     border-radius: 4px;
 }
 
+QProgressBar#dictionaryTaskProgressBar {
+    background-color: #e2e8f2;
+    border: 1px solid #c5cfde;
+    border-radius: 5px;
+    min-height: 10px;
+    max-height: 10px;
+}
+
+QProgressBar#dictionaryTaskProgressBar::chunk {
+    background-color: #5ba0e0;
+    border-radius: 4px;
+}
+
 QToolButton#downloadMiniButton {
     background-image: none;
     background-color: #eef6ff;

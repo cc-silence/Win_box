@@ -109,6 +109,7 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_
         existing.append((target, identity))
     seen = {identity for _target, identity in existing if identity is not None}
     skipped = 0
+    skipped_names = []
     successful, failed = [], []
     for order, raw in enumerate(paths or (), 1):
         if cancel_event is not None and cancel_event.is_set():
@@ -148,6 +149,7 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_
                     if identity is not None and identity in seen:
                         skipped += 1
                         duplicate_count += 1
+                        skipped_names.append(candidate.ssid or Path(source).name or candidate.bssid or "未知信号")
                         continue
                     out = work / f"target-{order:03d}-{index:04d}.22000"
                     handle = out.open("x", encoding="ascii")
@@ -166,7 +168,8 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_
             notes.append(f"{source}：{exc or type(exc).__name__}")
             failed.append(str(source))
             continue
-    return ImportResult(tuple(targets), tuple(notes), skipped, tuple(existing), tuple(owned), tuple(successful), tuple(failed))
+    return ImportResult(tuple(targets), tuple(notes), skipped, tuple(existing), tuple(owned), tuple(successful), tuple(failed),
+                        tuple(skipped_names))
 
 
 def suggest_cap_ssids(paths):

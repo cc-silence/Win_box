@@ -2,7 +2,7 @@
 
 import gc
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtGui import QIcon, QPixmapCache
 from PySide6.QtWidgets import QApplication
 
@@ -59,6 +59,7 @@ class ResidentRuntime(QObject):
         self.main_window = None
         self._exiting = False
         self._background_mode = False
+        self._tray_resident_requested = False
         self.config_manager = ConfigManager(); self.config = self.config_manager.load()
         self.theme_name = self.config.get("ui", "theme", fallback=self.config_manager.DEFAULT_THEME_LABEL)
         # 下载和版本检测只服务完整主界面；纯快捷命令后台模式不应为它们加载对象和缓存。
@@ -113,9 +114,9 @@ class ResidentRuntime(QObject):
             from modules.crack_services.crack_service import CrackService
             from modules.config_services.capture_settings_manager import CaptureSettingsManager
             self._crack_service = CrackService(self)
-            self._crack_service.startup_maintenance = self.cache_maintenance
-            self.cache_maintenance.activityChanged.connect(self._crack_service._on_maintenance_activity)
-            self.cache_maintenance.warning.connect(self._crack_service.messageGenerated)
+            self._crack_service.completion_action.set_window_owner(self.main_window)
+            # 启动清理仅是后台维护，不与跑包页面的可用性绑定；服务内删除清理仍保留。
+            self._crack_service.startup_maintenance = None
             self._crack_service.configure_state(CaptureSettingsManager())
             self._crack_service.activityChanged.connect(self.notify_activity_changed)
         return self._crack_service
@@ -221,20 +222,28 @@ class ResidentRuntime(QObject):
             self.quick_feature().hotkey.register(text)
         else:
             self.quick_feature().hotkey.unregister()
-    def attach_main_window(self, window): self._timer.stop(); self.main_window = window
+    def attach_main_window(self, window):
+        """登记当前主窗口，并为常驻跑包通知更新原生所属窗口。"""
+        self._timer.stop()
+        self.main_window = window
+        if self._crack_service is not None:
+            self._crack_service.completion_action.set_window_owner(window)
     def show_main_window(self):
         if self._exiting: return
         self._timer.stop()
         if self.main_window is None: self.main_window = self._main_window_factory()
-        self._background_mode = False; self.main_window.showNormal() if self.main_window.isMinimized() else self.main_window.show(); self.main_window.raise_(); self.main_window.activateWindow()
+        self._background_mode = False
+        if self.main_window.isMinimized():
+            self.main_window.setWindowState(self.main_window.windowState() & ~Qt.WindowMinimized)
+        self.main_window.show(); self.main_window.raise_(); self.main_window.activateWindow()
     def request_hide_main_window(self, window):
         if window is not self.main_window or self._exiting: return
+        if not self.tray_controller.available:
+            window.showMinimized()
+            return
+        self._tray_resident_requested = True
         window.hide()
-        # 用户可能关闭了快捷命令常驻，但抓包会话仍需在托盘后台继续。只有既没有
-        # 常驻功能、也没有抓包活动时才直接退出，不能因隐藏主窗口中断抓包。
-        capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
-        crack_busy = bool(self._crack_service is not None and self._crack_service.has_activity)
-        if not self.has_features() and not capture_busy and not crack_busy: self.exit_application(); return
+        # 用户主动选择托盘时独立常驻，不依赖快捷命令功能是否开启。
         self.notify_activity_finished()
     def notify_activity_finished(self):
         if not self._memory_optimization_enabled():
@@ -248,7 +257,7 @@ class ResidentRuntime(QObject):
             return
         capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
         crack_busy = bool(self._crack_service is not None and self._crack_service.has_activity)
-        if not self.has_features() and not capture_busy and not crack_busy:
+        if not self.has_features() and not capture_busy and not crack_busy and not getattr(self, "_tray_resident_requested", False):
             # 抓包是唯一临时后台活动时，任务结束后应恢复“无常驻功能则退出”的约定，
             # 不能留下用户无法从任务状态理解的空托盘进程。
             self.exit_application()

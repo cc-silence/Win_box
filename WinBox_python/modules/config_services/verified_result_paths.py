@@ -40,6 +40,16 @@ def resolve_result_path(value, *, base=""):
             return ""
         text = ntpath.join(ntpath.dirname(root), text)
     path = PureWindowsPath(text)
+    if text.startswith("\\\\"):
+        rest = text[2:].split("\\")
+        if len(rest) < 3 or not rest[0] or not rest[1] or not any(rest[2:]):
+            return ""
+        for part in rest:
+            if (part in {".", ".."} or part.endswith((" ", "."))
+                    or any(c in '<>:"|?*{}' for c in part)
+                    or PureWindowsPath(part).is_reserved()):
+                return ""
+        return str(path)
     if not path.is_absolute() or len(path.drive) != 2 or path.drive[1] != ":":
         return ""
     if not path.parts[1:]:

@@ -18,7 +18,7 @@ QCheckBox::indicator:checked, QAbstractItemView::indicator:checked {
 }
 QCheckBox::indicator:indeterminate, QAbstractItemView::indicator:indeterminate,
 QTreeWidget#crackTargetTable::indicator:indeterminate {
-    background: #ffffff;
+    background: #b8d4f0;
     background-image: none;
-    border: 1px solid #26b6c8;
+    border: 1px solid #7eaed2;
 }

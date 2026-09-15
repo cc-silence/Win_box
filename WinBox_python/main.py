@@ -1,19 +1,3 @@
-# ///////////////////////////////////////////////////////////////
-#
-# 作者：WANDERSON M.PIMENTA
-# 项目使用 Qt Designer 和 PySide6 制作
-# V: 1.0.0
-#
-# 只要在 Python 脚本中保留相应署名，本项目可自由用于任何用途。
-# 可视化界面（GUI）中的任何信息都可以修改，
-# 不会产生额外限制。
-#
-# 如果要将产品用于商业用途，需要注意 Qt 许可证限制，
-# 建议到官方网站阅读相关说明：
-# https://doc.qt.io/qtforpython/licenses.html
-#
-# ///////////////////////////////////////////////////////////////
-
 import sys
 import os
 
@@ -1557,7 +1541,7 @@ class MainWindow(QMainWindow):
         for icon_path, obj_name in [
             (":/icons/images/icons/icon_settings.png", "settingsTopBtn"),
             (":/icons/images/icons/icon_minimize.png", "minimizeAppBtn"),
-            (":/icons/images/icons/icon_maximize.png", "maximizeRestoreAppBtn"),
+            (":/icons/images/icons/icon_restore.png" if self.isMaximized() else ":/icons/images/icons/icon_maximize.png", "maximizeRestoreAppBtn"),
             (":/icons/images/icons/icon_close.png", "closeAppBtn"),
         ]:
             btn = getattr(widgets, obj_name, None)
@@ -1623,13 +1607,7 @@ class MainWindow(QMainWindow):
 
 
     def minimize_to_tray(self):
-        """处理标题栏最小化按钮，常驻模式下隐藏到托盘并启动待机释放判断。
-
-        返回值：无。
-        副作用：有 ResidentRuntime 时隐藏窗口；无常驻运行时的兼容模式仅最小化到任务栏。
-        调用限制：不能直接调用 showMinimized() 替代常驻路径，否则窗口仍处于可见状态，
-        ResidentRuntime 不会释放主页面内存。
-        """
+        """显式隐藏到托盘；无常驻运行时时退回任务栏，避免窗口无法找回。"""
         if self.runtime is not None:
             self.runtime.request_hide_main_window(self)
         else:
@@ -1718,11 +1696,7 @@ class MainWindow(QMainWindow):
         if maximized:
             UIFunctions.maximize_restore(self)
             return
-        minimize_handler = getattr(self, "minimize_to_tray", None)
-        if callable(minimize_handler):
-            minimize_handler()
-        else:
-            self.showMinimized()
+        self.showMinimized()
 
     def _stop_window_control_hotkeys(self):
         """卸载窗口控制钩子；待机释放和退出前必须调用。"""
@@ -1733,9 +1707,9 @@ class MainWindow(QMainWindow):
             self._window_control_hotkeys = None
 
     def _close_button_action(self):
-        """读取关闭按钮的持久化行为，旧配置或无效值回退为首次询问。"""
-        action = self.config_manager.load().get("runtime", "close_button_action", fallback=CLOSE_ACTION_ASK)
-        return action if action in {CLOSE_ACTION_ASK, CLOSE_ACTION_EXIT, CLOSE_ACTION_TRAY} else CLOSE_ACTION_ASK
+        """读取关闭行为，缺失或无效值默认隐藏到托盘，保留显式用户设置。"""
+        action = self.config_manager.load().get("runtime", "close_button_action", fallback=CLOSE_ACTION_TRAY)
+        return action if action in {CLOSE_ACTION_ASK, CLOSE_ACTION_EXIT, CLOSE_ACTION_TRAY} else CLOSE_ACTION_TRAY
 
     def _save_close_button_action(self, action):
         """保存用户首次选择的关闭行为，后续关闭按钮直接按该选择执行。"""

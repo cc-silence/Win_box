@@ -121,7 +121,7 @@ class CrackQueueFixture(unittest.TestCase):
         deadline.timeout.connect(loop.quit)
         self.service.activityChanged.connect(loop.quit)
         deadline.start(4000)
-        if self.service.is_busy:
+        while self.service.is_busy and deadline.isActive():
             loop.exec()
         self.service.activityChanged.disconnect(loop.quit)
         deadline.stop()
@@ -464,8 +464,9 @@ class CrackQueueTests(CrackQueueFixture):
             self.assertTrue(self.service.start_async(self.options))
             self.finish()
         self.assertEqual(self.service.snapshot.task_state, "failed")
-        self.assertEqual(self.service.snapshot.found_count, 0)
-        self.assertEqual(self.service.snapshot.targets[0].status, "failed")
+        self.assertEqual(self.service.snapshot.found_count, 1)
+        self.assertEqual(self.service.snapshot.targets[0].status, "cracked")
+        self.assertEqual(self.service.password_for_display(self.service.snapshot.targets[0]), "synthetic-password")
         self.assertIn("fake disk denied", self.service.snapshot.last_error)
         self.service._run_after_action.assert_not_called()
 

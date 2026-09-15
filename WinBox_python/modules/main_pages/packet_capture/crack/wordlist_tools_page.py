@@ -4,14 +4,15 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QUrl, Slot
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidgetItem, QProgressBar,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QHBoxLayout,
+                               QLabel, QLineEdit, QListWidgetItem, QProgressBar, QScrollArea,
                                QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
 from modules.common_widgets.bounce_scroll_area import BounceScrollArea
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
-from modules.common_widgets.common_dialogs import MessageDialog
+from modules.common_widgets.common_dialogs import ConfirmDialog, MessageDialog
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
+from modules.crack_services.progress_metrics import format_duration_hms
 from modules.main_pages.page_action_buttons import create_page_icon_button, create_page_text_button
 from ..ui_helpers import create_capture_card, create_form_row, create_path_row, set_row_visible
 from .crack_settings_page import add_source_file_list
@@ -48,7 +49,17 @@ class WordlistToolsPage(QWidget):
         right = QWidget(self.splitter)
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.addWidget(info_panel, 1)
+        self.right_splitter = QSplitter(Qt.Vertical, right)
+        self.right_splitter.setHandleWidth(5)
+        self.right_splitter.setChildrenCollapsible(False)
+        right_layout.addWidget(self.right_splitter, 1)
+        self.right_splitter.addWidget(info_panel)
+        self.status_pane = QWidget(self.right_splitter)
+        status_layout = QVBoxLayout(self.status_pane)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        self.right_splitter.addWidget(self.status_pane)
+        self.right_splitter.setStretchFactor(0, 1)
+        self.right_splitter.setStretchFactor(1, 0)
         self.splitter.addWidget(right)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 1)
@@ -64,15 +75,16 @@ class WordlistToolsPage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
         self.scroll_area.setWidget(self.content)
-        outer.addWidget(self.scroll_area)
+        outer.addWidget(self.scroll_area, 1)
 
         card, layout = create_capture_card(self.content, "")
         card.findChild(QLabel, "captureGroupTitle").hide()
+        self.mode_card = card
         margins = card.layout().contentsMargins()
         card.layout().setContentsMargins(margins.left(), margins.top(), margins.right(), margins.bottom() - 5)
         self.operation = QComboBox(card)
         self.operation.setObjectName("captureComboBox")
-        for label, key in (("多文件自动去重", "auto"), ("合并去重", "merge"), ("字典对比", "compare"),
+        for label, key in (("多文件自动去重", "auto"), ("合并去重", "merge"), ("多文件对比去重", "compare"),
                            ("字典合并", "concatenate"), ("字典拆分", "split")):
             self.operation.addItem(label, key)
         layout.addLayout(create_form_row(card, "处理方式", self.operation,
@@ -82,48 +94,64 @@ class WordlistToolsPage(QWidget):
         self.rules.setWordWrap(True)
         self.rules.setToolTip("每行填写一个密码。处理结果另存，原字典不变；去重后密码顺序可能改变。若提示文字编码不支持，请先将字典另存为 UTF-8 文本再试。")
         layout.addWidget(self.rules)
-        self.rules_detail = QLabel(card)
-        self.rules_detail.setObjectName("captureDescription")
-        self.rules_detail.setWordWrap(True)
-        layout.addWidget(self.rules_detail)
         filter_layout = QHBoxLayout()
         layout.addLayout(filter_layout)
         root.addWidget(card)
         pair = QHBoxLayout()
         pair.setSpacing(8)
         root.addLayout(pair)
+        self.pair = pair
+        self._panels = {}
+        self._list_action_buttons = {}
         self.input_card, self.inputs = self._build_list(pair, "待处理字典", "参与处理的文本字典，可多选添加或拖入文件。", "inputs")
         pair.setStretch(0, 1)
         self.input_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        root.setStretch(1, 1)
         options = QWidget(self.content)
+        self.options = options
+        self.options.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         options_layout = QVBoxLayout(options)
         options_layout.setContentsMargins(0, 0, 0, 0)
         options_layout.setSpacing(8)
+        self.options_layout = options_layout
         pair.addWidget(options, 1)
-        self.target_card, target_layout = create_capture_card(self.content, "目标字典", "选择要过滤的文件，结果另存，原文件不变。")
-        self.target_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        self.target = QLineEdit(self.target_card)
-        self.target.setObjectName("captureLineEdit")
-        self.target_button = create_page_icon_button(self, ":/icons/images/icons/cil-folder-open.png", "选择一个要过滤并另存结果的目标字典。")
-        target_layout.addLayout(create_path_row(self.target_card, "目标文件", self.target, self.target_button,
-            "只选一个文件。结果另存到输出目录，参考字典和目标字典均不修改。"))
-        options_layout.addWidget(self.target_card, 0, Qt.AlignTop)
+        self.target_card, self.targets = self._build_list(
+            options_layout, "目标字典", "要过滤并另存结果的字典，可多选添加或拖入文件，原文件不变。",
+            "targets", minimum_height=200)
+        self.compare_inner_dedup = QCheckBox("同时进行内部核对去重", self.target_card)
+        self.compare_inner_dedup.setToolTip("勾选后，目标字典之间也按多文件自动去重规则去重，再去掉参考字典中已有的密码，结果另存。")
+        self.target_card.layout().addWidget(self.compare_inner_dedup)
 
         self.options_card, layout = create_capture_card(self.content, "输出与资源", "临时文件放在输出目录下；大字典需要足够的磁盘空间。")
+        self.options_card_layout = layout
+        self.options_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        # 内容区拉伸顶住标题与说明，卡片长高时行位置不动；按对象绑定，不怕头部行插入移位。
+        self.options_card.layout().setStretchFactor(layout, 1)
+        card_layout = self.options_card.layout()
+        self._options_title = card_layout.itemAt(0).widget()
+        self._options_desc = card_layout.itemAt(1).widget() if card_layout.count() > 2 else None
+        self._options_header_row = QWidget(self.options_card)
+        header_layout = QHBoxLayout(self._options_header_row)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(12)
+        header_layout.setAlignment(Qt.AlignVCenter)
+        self._options_header_layout = header_layout
         self.performance = QComboBox(self.options_card)
         self.performance.setObjectName("captureComboBox")
         for label, key in (("节能", "low"), ("标准", "balanced"), ("高性能", "high")):
             self.performance.addItem(label, key)
-        layout.addLayout(create_form_row(self.options_card, "性能档位", self.performance,
-            "平时选“标准”；处理时还要使用电脑，可选“节能”；电脑空闲、想优先处理字典，可选“高性能”。电脑同时运行其他软件时，档位差别更明显。"))
         self.memory_mb = QSpinBox(self.options_card)
         self.memory_mb.setObjectName("captureSpinBox")
         self.memory_mb.setRange(128, 8192)
         self.memory_mb.setSuffix(" MiB")
-        layout.addLayout(create_form_row(self.options_card, "内存预算", self.memory_mb,
-            "不知道怎么选就保留 512。处理大字典且空闲内存充足时，可调到 1024、2048 或更高，通常能减少磁盘读写、加快去重；小字典不一定更快。1024 MiB 约为 1 GB。请给系统和其他软件留出内存，不要把剩余内存全部填进去；程序总占用还会略高于此值。"))
+        self.perf_row = create_form_row(self.options_card, "性能档位", self.performance,
+            "平时选“标准”；处理时还要使用电脑，可选“节能”；电脑空闲、想优先处理字典，可选“高性能”。电脑同时运行其他软件时，档位差别更明显。")
+        layout.addLayout(self.perf_row)
+        self.mem_row = create_form_row(self.options_card, "内存预算", self.memory_mb,
+            "不知道怎么选就保留 512。处理大字典且空闲内存充足时，可调到 1024、2048 或更高，通常能减少磁盘读写、加快去重；小字典不一定更快。1024 MiB 约为 1 GB。请给系统和其他软件留出内存，不要把剩余内存全部填进去；程序总占用还会略高于此值。")
+        layout.addLayout(self.mem_row)
         self.filter_length = QCheckBox("位数限制", card)
-        self.filter_length.setToolTip("需要排除过短或过长的密码时勾选。默认保留 8～32 位，8 位和 32 位也保留，空格算一位。只在两种去重方式下生效，不勾选就不限制长度。")
+        self.filter_length.setToolTip("需要排除过短或过长的密码时勾选。默认保留 8～64 位，8 位和 64 位也保留，空格算一位。")
         filter_layout.addWidget(self.filter_length)
         self.min_length, self.max_length = QSpinBox(card), QSpinBox(card)
         for text, spin in (("小于", self.min_length), ("大于", self.max_length)):
@@ -133,11 +161,21 @@ class WordlistToolsPage(QWidget):
             spin.setObjectName("captureSpinBox")
             spin.setRange(0, 1048576)
             spin.setMaximumWidth(90)
-            spin.setToolTip("填写要保留的最短和最长位数，默认 8 和 32；超出范围的密码不写入结果。勾选“位数限制”后才生效。")
+            spin.setToolTip("填写要保留的最短和最长位数，默认 8 和 64；超出范围的密码不写入结果。勾选“位数限制”后才生效。")
             filter_layout.addWidget(spin)
-        self.filter_chinese = QCheckBox("去掉包含中文字符的密码", card)
-        self.filter_chinese.setToolTip("确定密码不会含汉字时再勾选，含汉字的整行密码将不写入结果。不勾选则保留。只在两种去重方式下生效，原字典不变。")
+        self.filter_chinese = QCheckBox("去掉包含汉字的密码", card)
+        self.filter_chinese.setToolTip("确定密码不会含汉字时再勾选，含汉字的整行密码将不写入结果。不勾选则保留。")
         filter_layout.addWidget(self.filter_chinese)
+        self.dedup_keep_group = QButtonGroup(card)
+        self.dedup_keep_group.setExclusive(True)
+        self.dedup_keep_large = QCheckBox("优先保留大文件", card)
+        self.dedup_keep_small = QCheckBox("优先保留小文件", card)
+        self.dedup_keep_large.setToolTip("去重时重复密码只保留一次；选大文件则保留在较大字典的结果中，选小文件则保留在较小字典中；所有去重方式均按此规则。")
+        self.dedup_keep_small.setToolTip("去重时重复密码只保留一次；选小文件则保留在较小字典的结果中，选大文件则相反；所有去重方式均按此规则。")
+        self.dedup_keep_group.addButton(self.dedup_keep_large)
+        self.dedup_keep_group.addButton(self.dedup_keep_small)
+        filter_layout.addWidget(self.dedup_keep_large)
+        filter_layout.addWidget(self.dedup_keep_small)
         filter_layout.addStretch(1)
         self.split_mode = QComboBox(self.options_card)
         self.split_mode.setObjectName("captureComboBox")
@@ -164,47 +202,97 @@ class WordlistToolsPage(QWidget):
         self.output_row = create_path_row(self.options_card, "输出目录", self.output_dir, self.output_button,
             "每次在此目录下创建唯一结果子目录；临时文件也放在此处，结束后清理。")
         layout.addLayout(self.output_row)
+        self.after_action = QComboBox(self.options_card)
+        self.after_action.setObjectName("captureComboBox")
+        for label, key in (("无操作", "none"), ("关机", "shutdown"), ("睡眠", "sleep")):
+            self.after_action.addItem(label, key)
+        layout.addLayout(create_form_row(self.options_card, "完成后", self.after_action,
+            "正常完成后显示 30 秒倒计时，可取消；取消、失败或还有其他任务运行时不执行。"))
+        self.inline_container = QWidget(self.options_card)
+        inline = QHBoxLayout(self.inline_container)
+        inline.setContentsMargins(0, 0, 0, 0)
+        inline.setSpacing(8)
+        self.inline_perf_label = QLabel("性能档位", self.inline_container)
+        self.inline_perf_label.setObjectName("captureFormLabel")
+        self.inline_perf_label.setMinimumWidth(56)
+        self.inline_mem_label = QLabel("内存预算", self.inline_container)
+        self.inline_mem_label.setObjectName("captureFormLabel")
+        self.inline_mem_label.setMinimumWidth(56)
+        self.inline_out_label = QLabel("输出目录", self.inline_container)
+        self.inline_out_label.setObjectName("captureFormLabel")
+        self.inline_out_label.setMinimumWidth(56)
+        self.inline_layout = inline
+        layout.addWidget(self.inline_container)
+        self.inline_container.hide()
         layout.addStretch(1)
         options_layout.addWidget(self.options_card, 1)
-        root.addStretch(1)
+        root.addStretch(0)
 
         # 进度跟随右侧信息窗口；操作按钮仍固定在左侧滚动表单外。
-        self.status = QLabel(right)
+        # 状态区可拖拽高度（纵向分隔条）、支持鼠标复制；内容过长时纵向滚动。
+        self.status_scroll = QScrollArea(self.status_pane)
+        self.status_scroll.setWidgetResizable(True)
+        self.status_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.status_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.status_scroll.setFrameShape(QScrollArea.NoFrame)
+        self.status = QLabel(self.status_scroll)
         self.status.setObjectName("captureDescription")
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
-        right_layout.addWidget(self.status)
-        self.progress = QProgressBar(right)
-        self.progress.setObjectName("captureProgressBar")
-        right_layout.addWidget(self.progress)
+        self.status.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.status_scroll.setWidget(self.status)
+        status_layout.addWidget(self.status_scroll, 1)
+        self.progress = QProgressBar(self.status_pane)
+        self.progress.setObjectName("wordlistToolsProgressBar")
+        self.progress.setTextVisible(True)
+        status_layout.addWidget(self.progress)
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.start_button = create_page_text_button(self, "开始处理", "按当前设置处理字典。有暂停任务时从最近保存的位置继续；请保持原字典和输出目录不变。")
-        self.pause_button = create_page_text_button(self, "暂停", "仅两种去重方式支持。保留进度并释放计算资源，稍后或重启软件后可以继续；暂停数据会占用输出目录空间。每次连续运行最多 24 小时，到时保留去重进度，可继续。")
-        self.stop_button = create_page_text_button(self, "停止处理", "放弃本次任务并清理暂停数据，再开始将从头处理；原字典和以前的结果保留。想稍后继续请点暂停。")
-        self.open_button = create_page_text_button(self, "打开结果目录", "打开最近一次任务实际生成的结果子目录。")
+        self.pause_button = create_page_text_button(self, "暂停", "仅两种去重方式支持。每 15 分钟、文件完成及主动暂停时保存进度；死机后从最后成功保存的位置重算未提交部分。保留进度并释放计算资源，重启后可以继续；暂停数据占用输出目录空间。每次连续运行最多 24 小时，到时保留进度。")
+        self.stop_button = create_page_text_button(self, "取消任务", "取消后将放弃本次任务并删除临时文件和已保存进度；原字典和以前的结果保留。想稍后继续请点暂停。")
+        self.open_button = create_page_text_button(self, "打开结果目录", "处理时打开工作中目录；完成后打开实际生成的结果目录。")
         for button in (self.start_button, self.pause_button, self.stop_button, self.open_button):
-            row.addWidget(button)
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        # 底部两组与上方双列同为 1:1，分隔线与上方卡片缝隙对齐。
+        left_actions = QHBoxLayout()
+        left_actions.setSpacing(8)
+        left_actions.addWidget(self.start_button)
+        left_actions.addWidget(self.pause_button)
+        right_actions = QHBoxLayout()
+        right_actions.setSpacing(8)
+        right_actions.addWidget(self.stop_button)
+        right_actions.addWidget(self.open_button)
+        row.addLayout(left_actions, 1)
+        row.addLayout(right_actions, 1)
         outer.addLayout(row)
+        self._compare_layout = False
+        self._options_header_shown = False
+        self._pre_compare_height = None
+        self._syncing_height = False
+        for panel in self._panels.values():
+            panel.installEventFilter(self)
         self._load_preferences()
-        self.input_panel.heightChanged.connect(self._save_input_height)
-        for widget in (self.operation, self.split_mode, self.performance):
+        self._panels["inputs"].heightChanged.connect(lambda height: self._save_input_height(height, "inputs"))
+        self._panels["targets"].heightChanged.connect(lambda height: self._save_input_height(height, "targets"))
+        for widget in (self.operation, self.split_mode, self.performance, self.after_action):
             widget.currentIndexChanged.connect(self._save_preferences)
         self.min_length.valueChanged.connect(self.max_length.setMinimum)
         self.max_length.valueChanged.connect(self.min_length.setMaximum)
-        for widget in (self.filter_length, self.filter_chinese):
+        for widget in (self.filter_length, self.filter_chinese, self.compare_inner_dedup, self.dedup_keep_large, self.dedup_keep_small):
             widget.toggled.connect(self._save_preferences)
         for widget in (self.memory_mb, self.split_parts, self.split_size_mb, self.min_length, self.max_length):
             widget.valueChanged.connect(self._save_preferences)
         self.output_dir.editingFinished.connect(self._save_preferences)
-        self.target.editingFinished.connect(self._save_preferences)
-        self.target_button.clicked.connect(self._choose_target)
         self.splitter.splitterMoved.connect(self._save_layout)
         self.output_button.clicked.connect(self._choose_output)
         self.start_button.clicked.connect(self._start)
-        self.stop_button.clicked.connect(self.service.stop_async)
-        self.pause_button.clicked.connect(self.service.pause_async)
+        self.stop_button.clicked.connect(self._confirm_cancel)
+        self.pause_button.clicked.connect(self._pause_or_resume)
         self.open_button.clicked.connect(self._open_result)
         self.service.snapshotChanged.connect(self.apply_snapshot)
+        self.service.preferencesChanged.connect(self._reload_source_lists)
         self.service.messageGenerated.connect(self._append_message)
         for entry in self.service.messages:
             self._append_message(*entry)
@@ -224,27 +312,63 @@ class WordlistToolsPage(QWidget):
     def eventFilter(self, watched, event):
         if watched is self._height_window and event.type() == QEvent.WindowStateChange:
             self._sync_window_height()
+        elif (event.type() == QEvent.Resize and not self._expanded_height
+                and not self._syncing_height and self._compare_layout):
+            # 对比模式双列表拖拽实时等高；松开后的保存仍走 heightChanged。
+            for key, panel in self._panels.items():
+                if watched is panel:
+                    other = self._panels["targets" if key == "inputs" else "inputs"]
+                    if other.panel_height != panel.panel_height:
+                        self._syncing_height = True
+                        try:
+                            self._set_panel_height("targets" if key == "inputs" else "inputs", panel.panel_height)
+                        finally:
+                            self._syncing_height = False
+                    break
         return super().eventFilter(watched, event)
 
+    def _set_panel_height(self, key, height):
+        """显式高度只作最小值，窗口增高时列表继续伸展；None 仍为完全填充。"""
+        panel = self._panels[key]
+        panel.set_panel_height(height)
+        if height is None:
+            return
+        explicit = panel.panel_height
+        panel.view.setMinimumHeight(explicit)
+        panel.view.setMaximumHeight(16777215)
+        panel.setMinimumHeight(explicit + panel.handle.height())
+        panel.setMaximumHeight(16777215)
+        panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
     def _sync_window_height(self):
-        """最大化/全屏填充可用高度；普通窗口恢复显式偏好，不写配置。"""
+        """最大化/全屏填充可用高度；普通窗口以显式偏好为最小高度，不写配置。"""
         window = self.window()
         self._expanded_height = window.isMaximized() or window.isFullScreen()
-        self.input_panel.set_panel_height(None if self._expanded_height else self._normal_input_height)
-        self.input_card.layout().setAlignment(Qt.Alignment() if self._expanded_height else Qt.AlignTop)
-        self.input_panel.handle.setEnabled(not self._expanded_height)
-        self._content_layout.setStretch(1, int(self._expanded_height))
-        self._content_layout.setStretch(2, int(not self._expanded_height))
+        height = None if self._expanded_height else self._normal_input_height
+        for key, card in (("inputs", self.input_card), ("targets", self.target_card)):
+            self._set_panel_height(key, height)
+            card.layout().setAlignment(Qt.Alignment() if self._expanded_height else Qt.AlignTop)
+            self._panels[key].handle.setEnabled(not self._expanded_height)
+        self._content_layout.setStretch(1, 1)
 
-    def _save_input_height(self, height):
-        """只保存普通窗口的手动高度，全屏伸展不覆盖用户偏好。"""
-        if not self._expanded_height:
+    def _save_input_height(self, height, key):
+        """只保存普通窗口的手动高度，全屏伸展不覆盖用户偏好；双列表同高联动。"""
+        if self._expanded_height or self._syncing_height:
+            return
+        self._syncing_height = True
+        try:
+            other = "targets" if key == "inputs" else "inputs"
+            self._set_panel_height(other, height)
+            self._set_panel_height(key, height)
             self._normal_input_height = height
             self._save_preferences()
+        finally:
+            self._syncing_height = False
 
-    def _build_list(self, root, title, description, key):
+    def _build_list(self, root, title, description, key, minimum_height=200):
         """装配多选列表，外部拖放复用既有字典列表组件。"""
         card, layout = create_capture_card(self.content, title, description)
+        card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         for label in card.findChildren(QLabel):
             label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         card.layout().setStretch(card.layout().count() - 1, 1)
@@ -252,46 +376,62 @@ class WordlistToolsPage(QWidget):
         widget, _, _ = add_source_file_list(
             card, layout, lambda paths: self._append_paths(key, paths),
             lambda: self._choose_inputs(key), lambda: self._remove_inputs(key),
-            "拖入本地文本文件；Ctrl/Shift 可多选，Delete 移除选中引用，不删除磁盘文件。",
-            lambda: self._clear_inputs(key), minimum_height=200)
+            "拖入文本文件或文件夹（递归查找 TXT/LST/DIC/WORDLIST）；Ctrl/Shift 可多选，Delete 只移除引用。",
+            lambda: self._clear_inputs(key), minimum_height=minimum_height,
+            can_edit=self._can_edit_inputs)
         root.addWidget(card)
-        self.input_panel = widget.parentWidget()
+        panel = widget.parentWidget()
+        self._panels[key] = panel
+        self._list_action_buttons[key] = widget.action_buttons
+        if key == "inputs":
+            self.input_panel = panel
+            self._input_action_buttons = widget.action_buttons
         return card, widget
 
     def _load_preferences(self):
         data = self.service.preferences
         self._normal_input_height = data["input_table_height"]
-        self.input_panel.set_panel_height(self._normal_input_height)
-        for key in ("operation", "split_mode", "performance"):
+        for key in self._panels:
+            self._set_panel_height(key, self._normal_input_height)
+        for key in ("operation", "split_mode", "performance", "after_action"):
             widget = getattr(self, key)
             widget.setCurrentIndex(widget.findData(data[key]))
         for key in ("memory_mb", "split_parts", "split_size_mb", "min_length", "max_length"):
             getattr(self, key).setValue(data[key])
         self.min_length.setMaximum(data["max_length"])
         self.max_length.setMinimum(data["min_length"])
-        for key in ("filter_length", "filter_chinese"):
+        for key in ("filter_length", "filter_chinese", "compare_inner_dedup"):
             getattr(self, key).setChecked(data[key])
-        for key in ("inputs",):
+        prefer_large = bool(data.get("dedup_prefer_large", True))
+        self.dedup_keep_large.setChecked(prefer_large)
+        self.dedup_keep_small.setChecked(not prefer_large)
+        for key in ("inputs", "targets"):
             widget = getattr(self, key)
+            widget.clear()
             for path in data[key]:
                 shown = CaptureSettingsManager.conversion_path(path)
                 item = QListWidgetItem(Path(shown).name, widget)
                 item.setData(Qt.UserRole, shown)
                 item.setToolTip(shown)
+        for key in ("inputs", "targets"):
+            widget = getattr(self, key)
+            widget.doItemsLayout()
+            widget.viewport().update()
         self.output_dir.setText(CaptureSettingsManager.conversion_path(data["output_dir"]))
-        self.target.setText(CaptureSettingsManager.conversion_path(data["target"]))
         self._update_mode()
 
     def collect_preferences(self):
         """收集视图输入，规范化和持久化统一交给服务。"""
         data = {key: getattr(self, key).value() for key in ("memory_mb", "split_parts", "split_size_mb", "min_length", "max_length")}
-        data.update({key: getattr(self, key).isChecked() for key in ("filter_length", "filter_chinese")})
+        data.update({key: getattr(self, key).isChecked() for key in ("filter_length", "filter_chinese", "compare_inner_dedup")})
+        data["dedup_prefer_large"] = bool(self.dedup_keep_large.isChecked())
         data.update(operation=self.operation.currentData(), split_mode=self.split_mode.currentData(),
+                    after_action=self.after_action.currentData(),
                     resume_dir=self.service.preferences.get("resume_dir", ""),
-                    output_dir=self.output_dir.text().strip(), target=self.target.text().strip(),
+                    output_dir=self.output_dir.text().strip(),
                     performance=self.performance.currentData(), splitter_sizes=self.service.preferences["splitter_sizes"],
                      input_table_height=self._normal_input_height)
-        for key in ("inputs",):
+        for key in ("inputs", "targets"):
             widget = getattr(self, key)
             data[key] = [widget.item(index).data(Qt.UserRole) for index in range(widget.count())]
         return data
@@ -307,36 +447,137 @@ class WordlistToolsPage(QWidget):
 
     def _update_mode(self):
         mode = self.operation.currentData()
-        filtering = mode in ("auto", "merge")
+        filtering = mode in ("auto", "merge", "compare")
         self.filter_length.setEnabled(filtering)
         self.filter_chinese.setEnabled(filtering)
         self.min_length.setEnabled(filtering and self.filter_length.isChecked())
         self.max_length.setEnabled(filtering and self.filter_length.isChecked())
         instructions = {
-            "concatenate": ("按列表顺序把多个字典合成一份，保留重复密码。", "结果另存为新文件，原文件不变。"),
-            "merge": ("将多个字典合成一份，每个密码只保留一次。", "结果另存为新文件，原文件不变。"),
-            "auto": ("分别去重多个字典，重复密码优先保留在较大的字典中。", "每份字典都会另存结果，原文件不变；去重后可能为空。"),
-            "split": ("把每个字典拆成多个小文件。", "可按份数或每份大小拆分，原文件不变。"),
-            "compare": ("过滤掉目标字典中参考字典里已有的密码，另存剩余内容。", "结果另存到输出目录，参考字典和目标字典均不修改。"),
+            "concatenate": "按列表顺序把多个字典合成一份，保留重复密码，结果另存，原文件不变。",
+            "merge": "将多个字典合成一份，每个密码只保留一次，结果另存，原文件不变。",
+            "auto": "分别去重多个字典，重复密码按优先保留设置只保留一次，每份另存结果，原文件不变。",
+            "split": "把每个字典拆成多个小文件，可按份数或每份大小拆分，原文件不变。",
+            "compare": "去掉每个目标字典中参考字典里已有的密码，每份目标另存到输出目录，原文件不变。",
         }
-        self.rules.setText(instructions[mode][0])
-        self.rules_detail.setText(instructions[mode][1])
+        self.rules.setText(instructions[mode])
         compare = mode == "compare"
+        if compare != self._compare_layout:
+            self._compare_layout = compare
+            if compare:
+                self.options_layout.removeWidget(self.target_card)
+                self.options_layout.removeWidget(self.options_card)
+                self.pair.addWidget(self.target_card, 1)
+                self.pair.setStretch(self.pair.indexOf(self.input_card), 1)
+                self.pair.setStretch(self.pair.indexOf(self.target_card), 1)
+                self.pair.setStretch(self.pair.indexOf(self.options), 0)
+                self.options.hide()
+                self._content_layout.insertWidget(2, self.options_card)
+                # 跨布局搬运会暂隐卡片，目标卡由下方 setVisible 统一处理，输出卡在此显式恢复。
+                self.options_card.show()
+            else:
+                self._content_layout.removeWidget(self.options_card)
+                self.pair.removeWidget(self.target_card)
+                self.options.show()
+                self.options_layout.addWidget(self.target_card, 0, Qt.AlignTop)
+                self.options_layout.addWidget(self.options_card, 1)
+                self.options_card.show()
+                self.pair.setStretch(self.pair.indexOf(self.input_card), 1)
+                self.pair.setStretch(self.pair.indexOf(self.options), 1)
         self.target_card.setVisible(compare)
+        self.compare_inner_dedup.setVisible(compare)
         self.input_card.findChild(QLabel, "captureGroupTitle").setText("参考字典（只读）" if compare else "待处理字典")
-        set_row_visible(self.output_row, True)
+        if compare:
+            if self.performance.parent() is not self.inline_container:
+                self.perf_row.removeWidget(self.performance)
+                self.mem_row.removeWidget(self.memory_mb)
+                self.output_row.removeWidget(self.output_dir)
+                self.output_row.removeWidget(self.output_button)
+                set_row_visible(self.perf_row, False)
+                set_row_visible(self.mem_row, False)
+                set_row_visible(self.output_row, False)
+                self.inline_layout.addWidget(self.inline_perf_label)
+                self.inline_layout.addWidget(self.performance)
+                self.inline_layout.addWidget(self.inline_mem_label)
+                self.inline_layout.addWidget(self.memory_mb)
+                self.inline_layout.addWidget(self.inline_out_label)
+                self.inline_layout.addWidget(self.output_dir, 1)
+                self.inline_layout.addWidget(self.output_button)
+                self.inline_container.show()
+                self.performance.setMaximumWidth(120)
+                self.memory_mb.setMaximumWidth(120)
+        else:
+            if self.performance.parent() is self.inline_container:
+                self.inline_layout.removeWidget(self.performance)
+                self.inline_layout.removeWidget(self.memory_mb)
+                self.inline_layout.removeWidget(self.output_dir)
+                self.inline_layout.removeWidget(self.output_button)
+                self.inline_layout.removeWidget(self.inline_perf_label)
+                self.inline_layout.removeWidget(self.inline_mem_label)
+                self.inline_layout.removeWidget(self.inline_out_label)
+                self.inline_container.hide()
+                self.perf_row.addWidget(self.performance, 1)
+                self.mem_row.addWidget(self.memory_mb, 1)
+                self.output_row.addWidget(self.output_dir, 1)
+                self.output_row.addWidget(self.output_button)
+                set_row_visible(self.perf_row, True)
+                set_row_visible(self.mem_row, True)
+                set_row_visible(self.output_row, True)
+                self.performance.setMaximumWidth(16777215)
+                self.memory_mb.setMaximumWidth(16777215)
+            else:
+                set_row_visible(self.perf_row, True)
+                set_row_visible(self.mem_row, True)
+                set_row_visible(self.output_row, True)
+        if compare:
+            if not self._options_header_shown:
+                card_layout = self.options_card.layout()
+                if self._options_title:
+                    card_layout.removeWidget(self._options_title)
+                if self._options_desc:
+                    card_layout.removeWidget(self._options_desc)
+                self._options_header_layout.addWidget(self._options_title)
+                if self._options_desc:
+                    self._options_header_layout.addWidget(self._options_desc, 1)
+                    self._options_desc.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    self._options_desc.setWordWrap(False)
+                card_layout.insertWidget(0, self._options_header_row)
+                self._options_header_row.show()
+                self._options_header_shown = True
+            for key in ("inputs", "targets"):
+                panel = self._panels[key]
+                panel.minimum_panel_height = 160
+                if panel.panel_height is not None and panel.panel_height > 160:
+                    if self._pre_compare_height is None:
+                        self._pre_compare_height = panel.panel_height
+                    self._set_panel_height(key, 160)
+                    self._normal_input_height = 160
+        else:
+            if self._options_header_shown:
+                card_layout = self.options_card.layout()
+                card_layout.removeWidget(self._options_header_row)
+                self._options_header_layout.removeWidget(self._options_title)
+                if self._options_desc:
+                    self._options_header_layout.removeWidget(self._options_desc)
+                card_layout.insertWidget(0, self._options_title)
+                if self._options_desc:
+                    card_layout.insertWidget(1, self._options_desc)
+                    self._options_desc.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+                    self._options_desc.setWordWrap(True)
+                self._options_header_row.hide()
+                self._options_header_shown = False
+            for key in ("inputs", "targets"):
+                self._panels[key].minimum_panel_height = 200
+            if self._pre_compare_height is not None:
+                # 只恢复进入对比前暂存的值；用户在对比中亲手拖过则保留最新选择。
+                if all(self._panels[key].panel_height == 160 for key in ("inputs", "targets")):
+                    for key in ("inputs", "targets"):
+                        self._set_panel_height(key, self._pre_compare_height)
+                    self._normal_input_height = self._pre_compare_height
+                self._pre_compare_height = None
         split = self.operation.currentData() == "split"
         size = self.split_mode.currentData() == "size"
         for row, visible in zip(self.split_rows, (split, split and not size, split and size)):
             set_row_visible(row, visible)
-
-    def _choose_target(self):
-        """单文件选择 B，取消选择保持旧值。"""
-        path, _ = QFileDialog.getOpenFileName(self.window(), "选择目标字典", self.target.text(),
-            "文本字典 (*.txt *.lst *.dic *.wordlist);;所有文件 (*.*)")
-        if path:
-            self.target.setText(path)
-            self._save_preferences()
 
     def _save_layout(self, *_):
         """布局偏好独立于冻结任务，可在执行期间调整。"""
@@ -361,9 +602,11 @@ class WordlistToolsPage(QWidget):
             self._append_paths(key, paths)
 
     def _append_paths(self, key, paths):
-        if self.service.is_busy:
+        if not self._can_edit_inputs():
             return False
         widget = getattr(self, key)
+        if any(Path(path).is_dir() for path in paths):
+            return self.service.import_paths_async(key, paths)
         try:
             for path in paths:
                 if not Path(path).is_file():
@@ -382,18 +625,42 @@ class WordlistToolsPage(QWidget):
         return self._save_preferences()
 
     def _remove_inputs(self, key):
-        if self.service.is_busy:
+        if not self._can_edit_inputs():
             return
         widget = getattr(self, key)
         for item in widget.selectedItems():
             widget.takeItem(widget.row(item))
         self._save_preferences()
 
+    @Slot(object)
+    def _reload_source_lists(self, data):
+        """后台目录扫描落盘后同步两份来源列表，不重建其他控件或重复保存。"""
+        if self._disposed:
+            return
+        for key in ("inputs", "targets"):
+            widget = getattr(self, key)
+            paths = [str(CaptureSettingsManager.conversion_path(path)) for path in data[key]]
+            if paths == [widget.item(i).data(Qt.UserRole) for i in range(widget.count())]:
+                continue
+            widget.setUpdatesEnabled(False)
+            try:
+                widget.clear()
+                for path in paths:
+                    item = QListWidgetItem(Path(path).name, widget)
+                    item.setData(Qt.UserRole, path)
+                    item.setToolTip(path)
+                widget.doItemsLayout()
+            finally:
+                widget.setUpdatesEnabled(True)
+
     def _clear_inputs(self, key):
         """只清空引用，运行期间拒绝修改冻结列表。"""
-        if not self.service.is_busy:
+        if self._can_edit_inputs():
             getattr(self, key).clear()
             self._save_preferences()
+
+    def _can_edit_inputs(self):
+        return not self.service.is_busy and not self.service.has_resume
 
     def _choose_output(self):
         directory = QFileDialog.getExistingDirectory(self.window(), "选择字典结果目录", self.output_dir.text())
@@ -410,21 +677,57 @@ class WordlistToolsPage(QWidget):
         except (OSError, ValueError) as exc:
             MessageDialog("无法处理字典", str(exc), self.window()).exec()
 
+    def _pause_or_resume(self):
+        """运行中请求暂停；恢复态复用同一位置继续冻结任务。"""
+        if self.service.has_resume and not self.service.is_busy:
+            self._start()
+        else:
+            self.service.pause_async()
+
+    def _confirm_cancel(self):
+        """用户明确确认后才放弃任务，实际清理由常驻服务负责。"""
+        if not (self.service.has_running_task or self.service.has_resume):
+            return
+        dialog = ConfirmDialog(
+            "取消字典任务",
+            "确定要放弃本次字典任务吗？\n\n"
+            "取消后将删除本次任务的临时文件和已保存进度，之后不能继续；"
+            "原始字典和以前生成的结果不会删除。",
+            self.window(), yes_text="确认取消任务", no_text="保留任务",
+        )
+        if dialog.exec() == ConfirmDialog.Accepted:
+            self.service.stop_async()
+
     @Slot(object)
     def apply_snapshot(self, snapshot):
         """按常驻快照回放进度和终局；不执行文件处理，不重复累积日志。"""
         busy = self.service.is_busy
         resumable = self.service.has_resume
-        self.content.setEnabled(not busy and not resumable)
-        self.start_button.setEnabled(not busy)
-        self.start_button.setText("继续" if resumable and not busy else "开始处理")
-        self.pause_button.setEnabled(snapshot["state"] == "running" and resumable)
-        self.pause_button.setText("正在暂停" if snapshot["state"] == "pausing" else "暂停")
-        self.stop_button.setEnabled(snapshot["state"] == "running" or (not busy and resumable))
-        self.stop_button.setText("正在停止" if snapshot["state"] == "stopping" else "停止处理")
+        running = self.service.has_running_task and snapshot["state"] == "running"
+        resume_ready = resumable and not busy
+        locked = busy or resumable
+        for card in (self.mode_card, self.target_card):
+            card.setEnabled(not locked)
+        self.options_card.setEnabled(True)
+        for widget in (self.output_dir, self.output_button, self.split_mode, self.split_parts, self.split_size_mb):
+            widget.setEnabled(not locked)
+        for widget in (self.performance, self.memory_mb):
+            widget.setEnabled(not busy)
+        self.after_action.setEnabled(not self.service._shutting_down)
+        for buttons in self._list_action_buttons.values():
+            for button in buttons:
+                button.setEnabled(not locked)
+        self.start_button.setEnabled(not busy and not resumable)
+        self.start_button.setText("开始处理")
+        self.pause_button.setEnabled(running or resume_ready)
+        self.pause_button.setText(
+            "继续" if resume_ready else
+            "正在暂停" if snapshot["state"] == "pausing" else "暂停")
+        self.stop_button.setEnabled(running or resume_ready)
+        self.stop_button.setText("正在取消" if snapshot["state"] == "stopping" else "取消任务")
         total = max(0, int(snapshot["total"]))
         current = max(0, int(snapshot["current"]))
-        self.progress.setVisible(self.service.is_busy)
+        self.progress.setVisible(self.service.has_running_task or resumable)
         self.progress.setRange(0, 10000 if total else 0)
         if total:
             self.progress.setValue(min(10000, current * 10000 // total))
@@ -433,29 +736,36 @@ class WordlistToolsPage(QWidget):
         if result:
             text += (f"\n读取 {result['input_lines']} 行，输出 {result['output_lines']} 行，"
                      f"移除 {result['removed_lines']} 行；{len(result['files'])} 个文件，"
-                      f"耗时 {result['elapsed_seconds']:.2f} 秒。\n{result['output_dir']}")
+                      f"耗时 {format_duration_hms(result['elapsed_seconds'])}。\n{result['output_dir']}")
             if "filtered_lines" in result:
                 text += f"\n规则过滤 {result['filtered_lines']} 行，重复移除 {result['duplicate_lines']} 行。"
+            from modules.crack_services.wordlist_summary import skipped_summary
+            text += "\n" + skipped_summary(result)
         self.status.setText(text)
-        self.open_button.setEnabled(bool(result and result.get("output_dir")) and not self.service.is_busy)
+        working = bool(self.service.working_directory)
+        in_progress = self.service.has_resume and not bool(result)
+        self.open_button.setText("打开工作中目录" if in_progress else "打开结果目录")
+        self.open_button.setEnabled(working)
 
     def _open_result(self):
-        result = self.service.snapshot["result"]
-        if not result:
+        directory = self.service.working_directory
+        if not directory:
             return
-        directory = result["output_dir"]
         if not Path(directory).is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(directory)):
-            MessageDialog("打开结果目录失败", f"目录不可用：{directory}。请检查是否已移动或删除。", self.window()).exec()
+            MessageDialog("打开目录失败", f"目录不可用：{directory}。请检查是否已移动或删除。", self.window()).exec()
 
     def dispose(self):
         """断开长期服务订阅；页面消失不会停止任务。"""
         if self._disposed:
             return
         self._disposed = True
+        for panel in getattr(self, "_panels", {}).values():
+            panel.removeEventFilter(self)
         if self._height_window is not None:
             self._height_window.removeEventFilter(self)
             self._height_window = None
         self.service.snapshotChanged.disconnect(self.apply_snapshot)
+        self.service.preferencesChanged.disconnect(self._reload_source_lists)
         self.service.messageGenerated.disconnect(self._append_message)
-        self.stop_button.clicked.disconnect(self.service.stop_async)
-        self.pause_button.clicked.disconnect(self.service.pause_async)
+        self.stop_button.clicked.disconnect(self._confirm_cancel)
+        self.pause_button.clicked.disconnect(self._pause_or_resume)

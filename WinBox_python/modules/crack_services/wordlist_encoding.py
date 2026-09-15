@@ -30,7 +30,8 @@ def blocks(stream, control, chunk, encoding=None):
             try:
                 decoder.decode(data, final=not data)
             except UnicodeError:
-                raise ValueError(f"{encoding} 编码无效（读取位置约 {offset} 字节）；请修复来源编码后重试，源文件未修改。") from None
+                from .wordlist_operations import WordlistEncodingError
+                raise WordlistEncodingError(f"{encoding} 编码无效（读取位置约 {offset} 字节）；请修复来源编码后重试，源文件未修改。") from None
         if not data:
             return
         yield data
@@ -47,7 +48,17 @@ def raw_records(item, control, start_offset=0):
             stream.seek(start_offset)
         newline = "\n".encode(encoding) if encoding else b"\n"
         pending = b""
-        for block in blocks(stream, control, engine._CHUNK, encoding):
+        tolerant = control.allow_missing_sources
+        # 去重按行解码；错误行仍返回原始长度，以便下一行及断点位置正确推进。
+        def key(raw):
+            try:
+                return _key(raw, encoding, engine._MAX_LINE)
+            except UnicodeError:
+                if not tolerant:
+                    raise
+                return None
+
+        for block in blocks(stream, control, engine._CHUNK, None if tolerant else encoding):
             pending += block
             start = 0
             while True:
@@ -58,13 +69,13 @@ def raw_records(item, control, start_offset=0):
                     break
                 end += width
                 raw = pending[start:end]
-                yield _key(raw, encoding, engine._MAX_LINE), raw
+                yield key(raw), raw
                 start = end
             pending = pending[start:]
             if len(pending) > 4 * engine._MAX_LINE + 8:
                 raise ValueError("去重单行超过 1 MiB UTF-8 内容；请检查格式或使用拆分。")
         if pending:
-            yield _key(pending, encoding, engine._MAX_LINE), pending
+            yield key(pending), pending
 
 
 def _key(raw, encoding, limit):

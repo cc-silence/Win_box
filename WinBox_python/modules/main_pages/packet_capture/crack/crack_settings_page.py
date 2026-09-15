@@ -34,6 +34,9 @@ from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 
 _WORKLOAD_LABELS = ("节能", "标准", "高性能", "极限（可能卡顿）")
 
+# QAbstractItemModel::mimeTypes() 默认返回的内部拖拽格式；QTreeWidget 沿用此格式。
+_ITEM_MODEL_MIME = ("application/x-qabstractitemmodeldatalist",)
+
 
 class AdaptiveGpuCombo(QComboBox):
     """仅扩展显卡弹出列表；每次打开按当前字体和模型重算，收起尺寸不变。"""
@@ -84,40 +87,55 @@ class _LocalDictionaryDrop:
         """默认跟随视图状态；只读表格另行核对页面编辑许可。"""
         return self.isEnabled()
 
+    def _is_internal(self, event):
+        """识别 Qt 内部模型拖拽，不依赖 event.source()：真实 Windows 下同一窗口拖拽的 source 可能为空。"""
+        return (event.source() in (self, self.viewport())
+                or any(event.mimeData().hasFormat(fmt) for fmt in _ITEM_MODEL_MIME))
+
     def dragEnterEvent(self, event):
         if not self.can_edit():
             event.ignore()
-        elif event.source() is not self and event.mimeData().hasUrls():
+        elif self._is_internal(event):
+            super().dragEnterEvent(event)
+        elif event.mimeData().hasUrls():
             event.setDropAction(Qt.CopyAction)
             event.accept()
         else:
-            super().dragEnterEvent(event)
+            event.ignore()
 
     def dragMoveEvent(self, event):
         if not self.can_edit():
             event.ignore()
-        elif event.source() is not self and event.mimeData().hasUrls():
+        elif self._is_internal(event):
+            super().dragMoveEvent(event)
+        elif event.mimeData().hasUrls():
             event.setDropAction(Qt.CopyAction)
             event.accept()
         else:
-            super().dragMoveEvent(event)
+            event.ignore()
+
+    def _drop_urls(self, event):
+        """处理已通过编辑许可的本地文件/文件夹 URL 导入。"""
+        urls = event.mimeData().urls()
+        if any(not url.isLocalFile() or url.host() for url in urls):
+            from modules.common_widgets.common_dialogs import MessageDialog
+            event.ignore()
+            MessageDialog("无法添加字典", "拖入内容包含远程 URL，请先下载到本机，再拖入本地文件或文件夹。", self.window()).exec()
+        elif self._add_paths([url.toLocalFile() for url in urls]):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
 
     def dropEvent(self, event):
         if not self.can_edit():
             event.ignore()
-        elif event.source() is self:
-            super().dropEvent(event)
+        elif self._is_internal(event):
+            # 此列表只接收资源管理器的复制导入；内部拖放不能交给 DropOnly 默认实现，
+            # 否则 Qt 会把源行移走而不会在目标列表恢复。
+            event.ignore()
         elif event.mimeData().hasUrls():
-            urls = event.mimeData().urls()
-            if any(not url.isLocalFile() or url.host() for url in urls):
-                from modules.common_widgets.common_dialogs import MessageDialog
-                event.ignore()
-                MessageDialog("无法添加字典", "拖入内容包含远程 URL，请先下载到本机，再拖入本地文件或文件夹。", self.window()).exec()
-            elif self._add_paths([url.toLocalFile() for url in urls]):
-                event.setDropAction(Qt.CopyAction)
-                event.accept()
-            else:
-                event.ignore()
+            self._drop_urls(event)
         else:
             event.ignore()
 
@@ -127,23 +145,35 @@ class DictionaryListWidget(_LocalDictionaryDrop, QListWidget):
 
     deleteRequested = Signal()
 
-    def __init__(self, parent, add_paths):
+    def __init__(self, parent, add_paths, *, can_edit=None):
         super().__init__(parent)
         self._add_paths = add_paths
+        self._edit_allowed = can_edit
+
+    def can_edit(self):
+        if self._edit_allowed is not None:
+            return bool(self._edit_allowed())
+        return super().can_edit()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Delete and self.isEnabled():
+        if event.key() == Qt.Key_Delete and self.can_edit():
             self.deleteRequested.emit()
             event.accept()
         else:
             super().keyPressEvent(event)
 
 
-def add_source_file_list(parent, layout, add_paths, choose_files, remove_selected, tooltip, clear_all, *, minimum_height=240):
+def add_source_file_list(parent, layout, add_paths, choose_files, remove_selected, tooltip, clear_all, *,
+                         minimum_height=240, can_edit=None):
     """装配工具页共用的来源列表和横排按钮；回调负责各页面的校验与保存。"""
-    widget = DictionaryListWidget(parent, add_paths)
+    widget = DictionaryListWidget(parent, add_paths, can_edit=can_edit)
     widget.setObjectName("crackDictionaryList")
+    widget.setUniformItemSizes(False)
+    widget.setSpacing(4)
     widget.setDragDropMode(QAbstractItemView.DropOnly)
+    widget.setDragEnabled(False)
+    widget.setDefaultDropAction(Qt.CopyAction)
+    widget.setDropIndicatorShown(False)
     widget.setSelectionMode(QAbstractItemView.ExtendedSelection)
     widget.setToolTip(tooltip)
     layout.setContentsMargins(0, 0, 0, 0)
@@ -158,6 +188,7 @@ def add_source_file_list(parent, layout, add_paths, choose_files, remove_selecte
     clear = create_page_text_button(parent, "全部移除", "清空这个列表，不删除电脑上的原文件。")
     clear.setProperty("clearSourceFiles", True)
     clear.clicked.connect(clear_all)
+    widget.action_buttons = (add, remove, clear)
     row.addWidget(add)
     row.addWidget(remove)
     row.addWidget(clear)
@@ -176,8 +207,19 @@ class DictionaryTableWidget(_LocalDictionaryDrop, QTreeWidget):
         super().__init__(parent)
         self._add_paths = add_paths
         self._edit_allowed = can_edit
+        # 拖出列表的放下按复制处理，源行只在列表内部成功重排时才移动；
+        # 拖偏到列表外不会删除源行。内部重排仍走下面的 dropEvent 手动换位。
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setDefaultDropAction(Qt.CopyAction)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setDropIndicatorShown(True)
+        self.setSortingEnabled(False)
+        self._sort_column = -1
+        self._sort_order = Qt.AscendingOrder
         self.setColumnCount(3)
         self.setHeaderLabels(["字典名称", "大小", "所在位置"])
+        self.header().setSectionsClickable(True)
+        self.header().sectionClicked.connect(self._sort_by_column)
         self.setRootIsDecorated(False)
         self.setItemsExpandable(False)
         self.setUniformRowHeights(True)
@@ -196,6 +238,7 @@ class DictionaryTableWidget(_LocalDictionaryDrop, QTreeWidget):
         from modules.crack_services.dictionary_sources import ARCHIVE_SUFFIXES
         from modules.config_manager import BASE_DIR
         path = Path(path)
+        folder, number = False, -1
         try:
             folder = metadata["folder"] if metadata is not None else path.is_dir()
             number = metadata["size"] if metadata is not None else (None if folder else path.stat().st_size)
@@ -217,6 +260,7 @@ class DictionaryTableWidget(_LocalDictionaryDrop, QTreeWidget):
         item.setData(0, Qt.UserRole, str(path))
         item.setData(0, Qt.UserRole + 1, icon)
         item.setData(0, Qt.UserRole + 2, list(excluded_paths))
+        item.setData(0, Qt.UserRole + 3, -1 if folder or number is None else number)
         for column in range(3):
             item.setToolTip(column, str(path))
         self.addTopLevelItem(item)
@@ -250,10 +294,14 @@ class DictionaryTableWidget(_LocalDictionaryDrop, QTreeWidget):
         else:
             super().keyPressEvent(event)
 
+    def startDrag(self, supported_actions):
+        """只允许复制语义，避免拖到列表外后 Qt 按移动删除源行；行内重排由 dropEvent 手动完成。"""
+        super().startDrag(Qt.CopyAction)
+
     def dropEvent(self, event):
         if not self.can_edit():
             event.ignore()
-        elif event.source() is self:
+        elif self._is_internal(event):
             items = [self.topLevelItem(row) for row in range(self.topLevelItemCount())]
             selected = [item for item in items if item.isSelected()]
             target = self.itemAt(event.position().toPoint())
@@ -264,16 +312,72 @@ class DictionaryTableWidget(_LocalDictionaryDrop, QTreeWidget):
             after = [item for item in items[destination:] if item not in selected]
             ordered = before + selected + after
             if selected and ordered != items:
-                while self.topLevelItemCount():
-                    self.takeTopLevelItem(0)
-                self.addTopLevelItems(ordered)
+                count = self.topLevelItemCount()
+                taken = [self.takeTopLevelItem(0) for _ in range(count)]
+                try:
+                    self.addTopLevelItems(ordered)
+                finally:
+                    # 换位失败时按原样恢复，行数绝不能减少。
+                    if self.topLevelItemCount() != count:
+                        while self.topLevelItemCount():
+                            self.takeTopLevelItem(0)
+                        self.addTopLevelItems(taken if len(taken) == count else items)
                 for item in selected:
                     item.setSelected(True)
                 self.orderChanged.emit()
-            event.setDropAction(Qt.MoveAction)
+            event.setDropAction(Qt.CopyAction)
             event.accept()
+        elif event.mimeData().hasUrls():
+            self._drop_urls(event)
         else:
-            super().dropEvent(event)
+            event.ignore()
+
+    def _sort_by_column(self, column):
+        """表头点击排序；手动排序，不开自动排序以免与拖动换位打架。"""
+        if not self.can_edit() or self.topLevelItemCount() < 2:
+            return
+        if column == 1:
+            # 大小列按字节数排，“10 字节”排在“9 字节”后面。
+            descending = column == self._sort_column and self._sort_order == Qt.AscendingOrder
+            self.sort_by_size(descending)
+            return
+        if column == self._sort_column:
+            self._sort_order = (Qt.DescendingOrder if self._sort_order == Qt.AscendingOrder
+                                else Qt.AscendingOrder)
+        else:
+            self._sort_column = column
+            self._sort_order = Qt.AscendingOrder
+        self.sortItems(column, self._sort_order)
+        self.header().setSortIndicator(column, self._sort_order)
+        self.orderChanged.emit()
+
+    def sort_by_size(self, descending=False):
+        """按文件字节数重排，文件夹置顶，同大小按名称；返回是否发生换位。"""
+        if self.topLevelItemCount() < 2:
+            return False
+        self._sort_column = 1
+        self._sort_order = Qt.DescendingOrder if descending else Qt.AscendingOrder
+        items = [self.topLevelItem(row) for row in range(self.topLevelItemCount())]
+
+        def key(item):
+            try:
+                size = int(item.data(0, Qt.UserRole + 3))
+            except (TypeError, ValueError):
+                size = -1
+            return (size, str(item.data(0, Qt.UserRole)).casefold())
+
+        folders = [item for item in items if key(item)[0] < 0]
+        files = [item for item in items if key(item)[0] >= 0]
+        files.sort(key=key, reverse=bool(descending))
+        ordered = folders + files
+        if ordered == items:
+            return False
+        while self.topLevelItemCount():
+            self.takeTopLevelItem(0)
+        self.addTopLevelItems(ordered)
+        self.header().setSortIndicator(1, self._sort_order)
+        self.orderChanged.emit()
+        return True
 
 
 class CrackSettingsPage(QWidget):

@@ -41,6 +41,10 @@ class CacheCleanupTests(unittest.TestCase):
         self.warn = Mock()
         self.work = self.root / "AppData/Local/WinBox/crack-work"
         self.work.mkdir(parents=True)
+        # 跑包工作根已迁到软件目录；测试沿用旧布局夹具时把新根指向同一临时目录。
+        workdir = patch("modules.config_manager.CRACK_WORK_DIR", self.work)
+        workdir.start()
+        self.addCleanup(workdir.stop)
 
     def wait(self, predicate):
         deadline = time.monotonic() + 5

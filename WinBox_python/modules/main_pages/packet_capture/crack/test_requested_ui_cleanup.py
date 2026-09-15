@@ -85,19 +85,17 @@ class RequestedUiCleanupTests(unittest.TestCase):
         page = WordlistToolsPage(self.owner)
         self.pages.append(page)
         self.assertEqual([page.operation.itemText(i) for i in range(5)],
-                         ["多文件自动去重", "合并去重", "字典对比", "字典合并", "字典拆分"])
+                         ["多文件自动去重", "合并去重", "多文件对比去重", "字典合并", "字典拆分"])
         expected = ["auto", "merge", "compare", "concatenate", "split"]
         self.assertEqual([page.operation.itemData(i) for i in range(5)], expected)
         for row, key in enumerate(expected):
             page.operation.setCurrentIndex(row)
             self.assertEqual(self.owner.wordlist_tools.preferences["operation"], key)
             self.assertTrue(page.rules.text())
-            self.assertTrue(page.rules_detail.text())
-            self.assertNotEqual(page.rules.objectName(), page.rules_detail.objectName())
-            self.assertNotIn("BOM", page.rules.text() + page.rules_detail.text())
+            self.assertNotIn("BOM", page.rules.text())
             if key == "compare":
-                self.assertIn("另存", page.rules_detail.text())
-                self.assertIn("均不修改", page.rules_detail.text())
+                self.assertIn("另存", page.rules.text())
+                self.assertIn("原文件不变", page.rules.text())
         self.assertFalse(any("独立进程处理文件" in label.text() for label in page.findChildren(QLabel)))
 
     def conversion_page(self):

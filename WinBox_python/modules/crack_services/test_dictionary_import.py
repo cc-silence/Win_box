@@ -51,9 +51,10 @@ class DictionaryImportTests(unittest.TestCase):
         second = self.file("next.txt", b"87654321")
         clean = self.file("clean.txt", b"distinct size")
         with patch.object(Path, "open", side_effect=AssertionError("No content reads")), patch(
-                "hashlib.sha256", side_effect=AssertionError("No content hashes")):
+                "hashlib.sha256", side_effect=AssertionError("No content hashes")), patch(
+                "hashlib.blake2b", side_effect=AssertionError("No content hashes")):
             plan = prepare_dictionary_import([{"path": str(prior), "enabled": False}],
-                [first, second, first, clean], self.cancel)
+                [first, second, first, clean], self.cancel, verify_content=False)
         self.assertEqual([item["path"] for item in plan["candidates"]],
                           list(map(str, [first, second, clean])))
         self.assertEqual(plan["suspects"][0]["matches"], (str(prior),))
@@ -62,9 +63,24 @@ class DictionaryImportTests(unittest.TestCase):
                           [str(clean)])
         self.assertEqual(len(commit_dictionary_import(plan, {str(first), str(second)})), 3)
 
+    def test_hash_confirms_identical_and_releases_different(self):
+        prior = self.file("prior.txt", b"same-content-123")
+        same = self.file("same.txt", b"same-content-123")
+        different = self.file("different.txt", b"same-content-124")
+        plan = prepare_dictionary_import([{"path": str(prior)}], [same, different], self.cancel)
+        self.assertEqual([(item["path"], item["duplicate_of"]) for item in plan["confirmed"]],
+                         [(str(same), str(prior))])
+        self.assertEqual(plan["suspects"], [])
+        self.assertEqual([item["path"] for item in commit_dictionary_import(plan, set())],
+                         [str(different)])
+        report = __import__("modules.crack_services.dictionary_sources",
+                            fromlist=["duplicate_report"]).duplicate_report(plan, set())
+        self.assertEqual([(item["path"], item["automatic"]) for item in report],
+                         [(str(same), True)])
+
     def test_folder_exclusions_save_reopen_and_runtime_jobs(self):
         prior = self.file("prior.txt")
-        skipped = self.file("folder/a.txt", b"abcdefgh")
+        skipped = self.file("folder/a.txt")
         accepted = self.file("folder/b.txt", b"87654321")
         clean = self.file("folder/c.txt", b"longer clean")
         folder = skipped.parent
@@ -103,11 +119,15 @@ class DictionaryImportTests(unittest.TestCase):
         unknown = self.file("普通字典.txt")
         plan = prepare_dictionary_import([{"path": str(upper)}, {"path": str(unknown)}],
                                          [lower], self.cancel)
-        self.assertEqual(plan["suspects"][0]["matches"], (str(unknown),))
+        self.assertEqual(plan["suspects"], [])
+        self.assertEqual([(item["path"], item["duplicate_of"]) for item in plan["confirmed"]],
+                         [(str(lower), str(unknown))])
         for name in ("小写字母副本.txt", "大写小写混合.txt", "大小写混合.txt"):
             path = self.file(name)
             plan = prepare_dictionary_import([{"path": str(lower)}], [path], self.cancel)
-            self.assertEqual(plan["suspects"][0]["matches"], (str(lower),))
+            self.assertEqual(plan["suspects"], [])
+            self.assertEqual([(item["path"], item["duplicate_of"]) for item in plan["confirmed"]],
+                             [(str(path), str(lower))])
         plan = prepare_dictionary_import([{"path": str(lower)}], [lower], self.cancel)
         self.assertEqual(plan["candidates"], [])
 
@@ -120,12 +140,13 @@ class DictionaryImportTests(unittest.TestCase):
         self.assertEqual(plan["suspects"], [])
         sources = commit_dictionary_import(plan, set())
         self.assertEqual(resolve_dictionary_sources(sources, self.cancel), (str(lower),))
-        unknown = self.file("unknown.txt")
+        unknown = self.file("unknown.txt", b"abcdefgh")
         plan = prepare_preset_import([], [lower], self.cancel,
             others=[{"path": str(upper), "preset_name": "大写组"},
                     {"path": str(unknown), "preset_name": "未知组"}])
-        self.assertEqual(plan["suspects"][0]["match_details"],
-                         [{"preset": "未知组", "path": str(unknown)}])
+        self.assertEqual(plan["suspects"], [])
+        self.assertEqual([(item["path"], item["duplicate_of"]) for item in plan["confirmed"]],
+                         [(str(lower), str(unknown))])
 
     def test_reimport_preserves_missing_exclusions_and_explicit_acceptance(self):
         prior = self.file("prior.txt")

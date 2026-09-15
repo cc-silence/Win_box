@@ -10,20 +10,24 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from threading import Event, get_ident
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, PropertyMock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QMimeData, Qt, QTimer, QUrl
 from PySide6.QtWidgets import QApplication, QLabel, QGroupBox
 
+from modules.common_widgets.common_dialogs import ConfirmDialog
 from modules.config_manager import BASE_DIR
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
 from modules.crack_services.crack_service import CrackService
 from modules.crack_services.hashcat_runner import HashcatRunner
 from modules.crack_services.models import CrackTarget
 from modules.crack_services.test_crack_queue import FakeProcess
-from modules.crack_services.wordlist_operations import WordlistCancelled
+from modules.crack_services import wordlist_resume
+from modules.crack_services.wordlist_operations import (
+    WordlistCancelled, WordlistRequest, run_wordlist_operation,
+)
 from modules.desktop_shell.resident_runtime import ResidentRuntime
 from ..capture_page_styles import CapturePageStyleManager
 from .crack_page import CrackPage
@@ -78,6 +82,153 @@ class WordlistToolsUiTests(unittest.TestCase):
         self.app.processEvents()
         return page
 
+    def test_default_auto_and_saved_operation_roundtrip(self):
+        for value in ({}, None, {"operation": "invalid"}):
+            self.assertEqual(CaptureSettingsManager.normalize_wordlist_tools(value)["operation"], "auto")
+        tools = self.page().tools_page
+        self.assertEqual(tools.operation.currentData(), "auto")
+        self.assertEqual(tools.operation.currentText(), "多文件自动去重")
+        tools.operation.setCurrentIndex(tools.operation.findData("merge"))
+        self.app.processEvents()
+        self.assertEqual(self.manager.load()["crack"]["wordlist_tools"]["operation"], "merge")
+        self.assertEqual(self.page().tools_page.operation.currentData(), "merge")
+
+    def test_lazy_pages_reshow_provided_info_panels(self):
+        from modules.main_pages.info_panel import InfoPanel
+        panels = {"settings": InfoPanel(), "tools": InfoPanel(), "conversion": InfoPanel()}
+        page = CrackPage(self.owner, self.manager.load()["crack"], settings_info_panel=panels["settings"],
+                         tools_info_panel=panels["tools"], conversion_info_panel=panels["conversion"])
+        self.pages.append(page)
+        page.resize(1100, 700)
+        page.show()
+        self.app.processEvents()
+        for panel in panels.values():
+            self.assertTrue(panel.isHidden())
+        self.assertFalse(page.settings_page.info_panel.isHidden())
+        tools = page.tools_page
+        self.assertIs(tools.info_panel, panels["tools"])
+        page.tabs.setCurrentWidget(tools)
+        self.app.processEvents()
+        self.assertTrue(panels["tools"].isVisible())
+        conversion = page.conversion_page
+        self.assertIs(conversion.info_panel, panels["conversion"])
+        page.tabs.setCurrentWidget(conversion)
+        self.app.processEvents()
+        self.assertTrue(panels["conversion"].isVisible())
+
+    def test_folder_drop_background_persists_expanded_list_and_reopens(self):
+        tools = self.page().tools_page
+        folder = self.root / "folder"
+        (folder / "nested").mkdir(parents=True)
+        first, second = folder / "one.txt", folder / "nested/two.dic"
+        first.write_bytes(b"fixture-one\n")
+        second.write_bytes(b"fixture-two\n")
+        (folder / "ignore.exe").write_bytes(b"ignored")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(folder)), QUrl.fromLocalFile(str(first))])
+        event = Mock()
+        event.source.return_value = None
+        event.mimeData.return_value = mime
+        tools.inputs.dropEvent(event)
+        event.accept.assert_called_once()
+        self.wait_for(lambda: not self.service.has_running_task)
+        self.assertEqual(self.service.snapshot["error"], "")
+        expected = {str(self.a), str(first), str(second)}
+        actual = {str(CaptureSettingsManager.conversion_path(p)) for p in self.service.preferences["inputs"]}
+        self.assertEqual(actual, expected)
+        self.assertEqual(tools.inputs.count(), 3)
+        reopened = self.page().tools_page
+        self.assertEqual({reopened.inputs.item(i).data(Qt.UserRole) for i in range(3)}, expected)
+
+    def test_group_password_export_page_action_uses_current_settings(self):
+        page = self.page()
+        with patch.object(self.owner, "export_group_passwords_async", return_value=True) as export:
+            page._group_action("export_passwords", "fixture-group")
+        self.assertEqual(export.call_count, 1)
+        self.assertEqual(export.call_args.args[0], "fixture-group")
+        self.assertIn("output_dir", export.call_args.args[1])
+
+    def test_bad_sources_complete_with_notice_and_preserve_input_list(self):
+        tools = self.page().tools_page
+        bad = self.root / "bad.txt"
+        bad.write_bytes(b"valid-prefix\n\xff\n")
+        missing = self.root / "missing.txt"
+        self.b.write_bytes(b"password123\n")
+        self.service.set_preferences(dict(self.service.preferences,
+            inputs=[str(self.b), str(bad), str(missing)], filter_length=True))
+        tools.filter_length.setChecked(True)
+        notices = []
+        self.owner.taskFinishedNotice.connect(lambda *args: notices.append(args))
+        tools.start_button.click()
+        self.wait_for(lambda: not self.service.has_running_task)
+        result = self.service.snapshot
+        self.assertEqual(result["state"], "completed", result)
+        self.assertEqual(result["error"], "")
+        self.assertEqual(len(result["result"]["skipped_sources"]), 1)
+        self.assertEqual(result["result"]["skipped_lines"], 1)
+        self.assertIn("跳过重复字典 0 个", tools.status.text())
+        self.assertIn("编码出错跳过：1 行", tools.status.text())
+        self.assertTrue(notices)
+        self.assertEqual(tools.inputs.count(), 3)
+        self.assertFalse(self.service.has_resume)
+        replay = dict(result, result=dict(result["result"], elapsed_seconds=24616.98))
+        tools.apply_snapshot(replay)
+        self.assertIn("耗时 6 时 50 分 16 秒", tools.status.text())
+        self.assertNotIn("24616.98", tools.status.text())
+
+    def test_after_action_roundtrip_and_resources_editable_only_when_paused(self):
+        tools = self.page().tools_page
+        self.assertEqual(tools.after_action.currentData(), "none")
+        tools.after_action.setCurrentIndex(tools.after_action.findData("sleep"))
+        self.assertEqual(self.manager.load()["crack"]["wordlist_tools"]["after_action"], "sleep")
+        self.service.set_preferences(dict(self.service.preferences,
+            resume_dir=str(self.root / "out" / (".wordlist-resume-" + "d" * 32))))
+        self.service._snapshot.update(state="paused")
+        tools.apply_snapshot(self.service.snapshot)
+        self.assertTrue(tools.memory_mb.isEnabled())
+        self.assertTrue(tools.performance.isEnabled())
+        self.assertFalse(tools.output_dir.isEnabled())
+        self.assertFalse(tools.operation.isEnabled())
+        tools.performance.setCurrentIndex(tools.performance.findData("high"))
+        tools.memory_mb.setValue(1024)
+        self.assertEqual(self.service.preferences["performance"], "high")
+        self.assertEqual(self.service.preferences["memory_mb"], 1024)
+        self.assertEqual(tools.inputs.count(), 1)
+        self.assertEqual(tools.pause_button.text(), "继续")
+        self.service._worker = Mock()
+        try:
+            self.service._snapshot.update(state="running")
+            tools.apply_snapshot(self.service.snapshot)
+            self.assertFalse(tools.memory_mb.isEnabled())
+            self.assertFalse(tools.performance.isEnabled())
+            self.assertTrue(tools.after_action.isEnabled())
+            with self.assertRaises(ValueError):
+                self.service.set_preferences(dict(self.service.preferences, memory_mb=2048))
+        finally:
+            self.service._worker = None
+
+    def test_wordlist_real_completion_starts_shared_countdown(self):
+        from modules.crack_services.background_job import CrackBackgroundJob
+        self.a.write_bytes(b"valid-password\n\xff\nvalid-suffix\n")
+        tools = self.page().tools_page
+        tools.filter_length.setChecked(True)
+        tools.after_action.setCurrentIndex(tools.after_action.findData("shutdown"))
+        notices = []
+        self.owner.taskFinishedNotice.connect(lambda *args: notices.append(args))
+        with patch.object(CrackBackgroundJob, "start") as power_start:
+            tools.start_button.click()
+            self.wait_for(lambda: not self.service.has_running_task)
+            self.assertEqual(self.service.snapshot["state"], "completed")
+            self.assertIsNotNone(self.owner.completion_action.deadline)
+            self.assertEqual(self.owner.completion_action.source, "wordlist")
+            self.assertFalse(self.service.has_resume)
+            self.assertEqual(self.service.snapshot["result"]["skipped_lines"], 1)
+            self.assertFalse(notices)
+            label = self.owner.completion_action.dialog.findChild(QLabel, "settingsHint")
+            self.assertIn("编码出错跳过：1 行", label.text())
+            self.owner.completion_action.cancel()
+            power_start.assert_not_called()
+
     def test_real_operations_from_page_and_result_open(self):
         page = self.page()
         tools = page.tools_page
@@ -125,23 +276,28 @@ class WordlistToolsUiTests(unittest.TestCase):
         self.assertIn("输入行数包含被跳过来源", text)
         self.assertIn("保留空输出", text)
 
-    def test_compare_single_target_selection_config_and_real_execution(self):
+    def test_compare_multi_target_selection_config_and_real_execution(self):
         page = self.page()
         tools = page.tools_page
         tools.operation.setCurrentIndex(tools.operation.findData("compare"))
         tools.performance.setCurrentIndex(tools.performance.findData("low"))
         self.b.write_bytes(b"keep\r\nalpha\nkeep\n")
-        original = self.b.read_bytes()
-        with patch("modules.main_pages.packet_capture.crack.wordlist_tools_page.QFileDialog.getOpenFileName", return_value=(str(self.b), "")):
-            tools.target_button.click()
+        extra = self.root / "c.txt"
+        extra.write_bytes(b"alpha\nonly-c\n")
+        original_b, original_c = self.b.read_bytes(), extra.read_bytes()
+        self.assertTrue(tools._append_paths("targets", [str(self.b), str(extra)]))
         saved = self.manager.load()["crack"]["wordlist_tools"]
-        with patch("modules.main_pages.packet_capture.crack.wordlist_tools_page.QFileDialog.getOpenFileName", return_value=("", "")):
-            tools.target_button.click()
+        self.assertEqual(len(saved["targets"]), 2)
+        with patch("modules.main_pages.packet_capture.crack.wordlist_tools_page.QFileDialog.getOpenFileNames", return_value=([], "")):
+            tools._choose_inputs("targets")
         self.assertEqual(self.manager.load()["crack"]["wordlist_tools"], saved)
         self.assertFalse(tools.target_card.isHidden())
+        self.assertTrue(tools.compare_inner_dedup.isVisible())
         self.app.processEvents()
-        self.assertIs(tools.target_card.parentWidget(), tools.options_card.parentWidget())
-        self.assertLess(tools.target_card.geometry().bottom(), tools.options_card.y())
+        self.assertTrue(tools.options.isHidden())
+        self.assertIs(tools.target_card.parentWidget(), tools.content)
+        self.assertIs(tools.options_card.parentWidget(), tools.content)
+        self.assertLess(tools.input_card.geometry().bottom(), tools.options_card.geometry().top())
         self.assertFalse(tools.output_dir.isHidden())
         chosen = self.root / "selected-output"
         chosen.mkdir()
@@ -155,23 +311,37 @@ class WordlistToolsUiTests(unittest.TestCase):
         snapshot = self.service.snapshot
         self.assertEqual(snapshot["state"], "completed", snapshot)
         self.assertEqual(snapshot["result"]["priority_class"], 0x40)
-        self.assertEqual(Path(snapshot["result"]["files"][0]).read_bytes(), b"keep\r\nkeep\n")
-        self.assertEqual(self.b.read_bytes(), original)
+        outputs = {Path(path).name: Path(path).read_bytes() for path in snapshot["result"]["files"]}
+        self.assertEqual(outputs["去重_b.txt"], b"keep\r\nkeep\n")
+        self.assertEqual(outputs["去重_c.txt"], b"only-c\n")
+        self.assertEqual(self.b.read_bytes(), original_b)
+        self.assertEqual(extra.read_bytes(), original_c)
         self.assertEqual(Path(snapshot["result"]["output_dir"]).parent, chosen)
         self.assertFalse(list(self.root.rglob("*.bak")))
         page.dispose()
         rebuilt = self.page().tools_page
         self.assertEqual(rebuilt.operation.currentData(), "compare")
         self.assertEqual(rebuilt.performance.currentData(), "low")
-        self.assertEqual(Path(rebuilt.target.text()), self.b)
+        self.assertEqual(rebuilt.targets.count(), 2)
         self.assertEqual(Path(rebuilt.output_dir.text()), chosen)
         self.assertIn(snapshot["result"]["files"][0], rebuilt.info_panel.info_box.toPlainText())
         self.assertNotIn("备份", rebuilt.info_panel.info_box.toPlainText())
         portable = CaptureSettingsManager.normalize_wordlist_tools(dict(target=str(BASE_DIR / "b.txt"),
             operation="compare", output_dir=str(BASE_DIR / "results"), performance="invalid"))
-        self.assertEqual(portable["target"].replace("\\", "/"), "{APP_DIR}/b.txt")
+        self.assertEqual(portable["targets"][0].replace("\\", "/"), "{APP_DIR}/b.txt")
         self.assertEqual(portable["output_dir"].replace("\\", "/"), "{APP_DIR}/results")
         self.assertEqual(portable["performance"], "balanced")
+
+    def test_compare_legacy_single_target_migrates_to_list(self):
+        self.service.set_preferences(dict(operation="compare", inputs=[str(self.a)],
+            target=str(self.b), output_dir=str(self.root / "out")))
+        self.assertEqual(self.service.preferences["targets"],
+                         [CaptureSettingsManager.conversion_path(str(self.b), portable=True)])
+        page = self.page()
+        tools = page.tools_page
+        self.assertEqual(tools.operation.currentData(), "compare")
+        self.assertEqual(tools.targets.count(), 1)
+        self.assertEqual(Path(tools.targets.item(0).data(Qt.UserRole)), self.b)
 
     def test_compare_requires_valid_output_before_worker_start(self):
         for output in ("", "relative", "{UNKNOWN}/results", "\\\\server\\share"):
@@ -329,19 +499,26 @@ class WordlistToolsUiTests(unittest.TestCase):
                             self.app.processEvents()
                         origin = tools.input_card.rect().topLeft()
                         left = tools.input_card.mapTo(tools.content, origin)
-                        top_card = tools.target_card if mode == "compare" else tools.options_card
-                        right = top_card.mapTo(tools.content, origin)
-                        self.assertEqual(left.y(), right.y())
-                        self.assertEqual(tools.input_card.mapTo(tools.content, tools.input_card.rect().bottomRight()).y(),
-                                         tools.options_card.mapTo(tools.content, tools.options_card.rect().bottomRight()).y())
-                        self.assertLess(left.x() + tools.input_card.width(), right.x())
-                        if width == 1100:
-                            self.assertLessEqual(abs(tools.input_card.width() - tools.options_card.parentWidget().width()), 1)
-                        self.assertEqual(tools.target_card.isVisible(), mode == "compare")
                         if mode == "compare":
-                            self.assertIs(tools.target_card.parentWidget(), tools.options_card.parentWidget())
-                            self.assertLess(tools.target_card.geometry().bottom(), tools.options_card.y())
-                            self.assertEqual(tools.options_card.x(), tools.target_card.x())
+                            right = tools.target_card.mapTo(tools.content, origin)
+                            self.assertEqual(left.y(), right.y())
+                            self.assertEqual(tools.input_card.geometry().bottom(),
+                                             tools.target_card.geometry().bottom())
+                            self.assertLess(left.x() + tools.input_card.width(), right.x())
+                            if width == 1100:
+                                self.assertLessEqual(abs(tools.input_card.width() - tools.target_card.width()), 1)
+                            self.assertLess(tools.input_card.mapTo(tools.content, tools.input_card.rect().bottomRight()).y(),
+                                            tools.options_card.mapTo(tools.content, tools.options_card.rect().topLeft()).y())
+                        else:
+                            top_card = tools.options_card
+                            right = top_card.mapTo(tools.content, origin)
+                            self.assertEqual(left.y(), right.y())
+                            self.assertEqual(tools.input_card.mapTo(tools.content, tools.input_card.rect().bottomRight()).y(),
+                                             tools.options_card.mapTo(tools.content, tools.options_card.rect().bottomRight()).y())
+                            self.assertLess(left.x() + tools.input_card.width(), right.x())
+                            if width == 1100:
+                                self.assertLessEqual(abs(tools.input_card.width() - tools.options_card.parentWidget().width()), 1)
+                        self.assertEqual(tools.target_card.isVisible(), mode == "compare")
                         self.assertTrue(tools.output_dir.isVisible())
                         for control in (tools.performance, tools.memory_mb, tools.split_mode,
                                         tools.split_parts, tools.split_size_mb, tools.output_dir):
@@ -376,7 +553,7 @@ class WordlistToolsUiTests(unittest.TestCase):
         self.assertFalse(tools.split_parts.isVisible())
 
     def test_default_cards_ten_pixels_shorter_and_expand_with_window_state(self):
-        """两卡默认各缩短十像素；最大化/全屏随布局增高且不保存临时尺寸。"""
+        """显式高度只作最小值，两卡由窗口高度决定；最大化/全屏随布局增高且不保存临时尺寸。"""
         page = self.page()
         tools = page.tools_page
         styles = CapturePageStyleManager(SimpleNamespace(scale_manager=None))
@@ -385,15 +562,23 @@ class WordlistToolsUiTests(unittest.TestCase):
             page.setStyleSheet(styles._capture_stylesheet(light))
             page.showNormal()
             page.resize(1400, 700)
-            tools.input_panel.set_panel_height(220)
+            for key in ("inputs", "targets"):
+                tools._set_panel_height(key, 220)
             for _ in range(3):
                 self.app.processEvents()
-            old = (tools.input_card.height(), tools.options_card.height())
-            tools.input_panel.set_panel_height(210)
+            self.assertEqual(tools.input_panel.panel_height, 220)
+            self.assertGreaterEqual(tools.inputs.height(), 220)
+            tall = (tools.input_card.height(), tools.options_card.height())
+            self.assertEqual(tall[0], tall[1])
+            for key in ("inputs", "targets"):
+                tools._set_panel_height(key, 210)
             for _ in range(3):
                 self.app.processEvents()
+            self.assertEqual(tools.input_panel.panel_height, 210)
+            self.assertGreaterEqual(tools.inputs.height(), 210)
+            # 同一窗口下两卡高度由窗口决定，不随显式偏好伸缩。
             normal = (tools.input_card.height(), tools.options_card.height())
-            self.assertEqual(normal, tuple(height - 10 for height in old))
+            self.assertEqual(normal, tall)
             saved = tools.collect_preferences()
             for expand in (page.showMaximized, page.showFullScreen):
                 expand()
@@ -413,8 +598,9 @@ class WordlistToolsUiTests(unittest.TestCase):
                 for _ in range(3):
                     self.app.processEvents()
                 self.assertEqual(tools.input_panel.panel_height, 210)
-                self.assertEqual(tools.inputs.height(), 210)
-                self.assertEqual((tools.input_card.height(), tools.options_card.height()), normal)
+                self.assertGreaterEqual(tools.inputs.height(), 210)
+                self.assertGreaterEqual(tools.input_card.height(), normal[0])
+                self.assertGreaterEqual(tools.options_card.height(), normal[1])
 
     def test_wordlist_layout_preserves_dragged_height_on_rebuild(self):
         """真实手柄拖动保存显式高度，切换模式及重建均保留。"""
@@ -433,12 +619,12 @@ class WordlistToolsUiTests(unittest.TestCase):
         for mode in ("compare", "split", "auto"):
             tools.operation.setCurrentIndex(tools.operation.findData(mode))
             self.app.processEvents()
-            self.assertEqual(tools.inputs.height(), height)
+            self.assertGreaterEqual(tools.inputs.height(), height)
         saved = tools.collect_preferences()
         tools.dispose()
         rebuilt = self.page().tools_page
         self.assertEqual(rebuilt.collect_preferences(), saved)
-        self.assertEqual(rebuilt.inputs.height(), height)
+        self.assertGreaterEqual(rebuilt.inputs.height(), height)
 
     def test_wordlist_drag_resizes_both_columns_in_all_modes(self):
         """真实拖动期间两列同步伸缩；隐藏页保存不采集瞬时几何。"""
@@ -453,8 +639,10 @@ class WordlistToolsUiTests(unittest.TestCase):
             before = tools.collect_preferences()
             for dy in (180, -180):
                 with self.subTest(mode=tools.operation.currentData(), dy=dy):
+                    compare = tools.operation.currentData() == "compare"
                     left_height = tools.input_card.height()
-                    right_height = tools.options_card.parentWidget().height()
+                    right_height = (tools.target_card.height() if compare
+                                    else tools.options_card.parentWidget().height())
                     field_top = tools.performance.mapTo(tools.options_card, QPoint()).y()
                     handle = tools.input_panel.handle
                     start = handle.rect().center()
@@ -464,13 +652,19 @@ class WordlistToolsUiTests(unittest.TestCase):
                         self.app.processEvents()
                     delta = tools.input_card.height() - left_height
                     self.assertGreater(delta * dy, 0)
-                    self.assertEqual(tools.options_card.parentWidget().height() - right_height, delta)
+                    if compare:
+                        self.assertEqual(tools.target_card.height() - right_height, delta)
+                        # 目标卡多一个复选框，窗口富裕时两列表实际高度允许相差该固定内容。
+                        self.assertLessEqual(abs(tools.targets.height() - tools.inputs.height()), 40)
+                    else:
+                        self.assertEqual(tools.options_card.parentWidget().height() - right_height, delta)
                     self.assertEqual(tools.performance.mapTo(tools.options_card, QPoint()).y(), field_top)
-                    top_card = tools.target_card if tools.operation.currentData() == "compare" else tools.options_card
+                    top_card = tools.target_card if compare else tools.options_card
                     self.assertEqual(tools.input_card.mapTo(tools.content, QPoint()).y(),
                                      top_card.mapTo(tools.content, QPoint()).y())
+                    bottom_card = tools.target_card if compare else tools.options_card
                     self.assertEqual(tools.input_card.geometry().bottom(),
-                                     tools.options_card.mapTo(tools.content, tools.options_card.rect().bottomRight()).y())
+                                     bottom_card.mapTo(tools.content, bottom_card.rect().bottomRight()).y())
                     QTest.mouseRelease(handle, Qt.LeftButton, pos=handle.rect().center())
                     self.assertEqual(self.service.preferences["input_table_height"], tools.input_panel.panel_height)
             self.assertEqual(tools.collect_preferences(), before)
@@ -504,6 +698,194 @@ class WordlistToolsUiTests(unittest.TestCase):
         bad = CaptureSettingsManager.normalize_wordlist_tools(dict(operation=[], memory_mb=1, split_parts=999999))
         self.assertEqual((bad["operation"], bad["memory_mb"], bad["split_parts"]), ("merge", 128, 10000))
 
+    def test_orphan_checkpoint_restores_list_progress_and_continue(self):
+        self.a.write_bytes(b"".join(
+            f"password{index:08d}\n".encode() for index in range(12000)))
+        output = self.root / "recover-out"
+        resume_dir = output / (".wordlist-resume-" + "a" * 32)
+        request = WordlistRequest(
+            "auto", (str(self.a),), str(output), memory_mb=512,
+            max_length=64, resume_dir=str(resume_dir),
+        )
+        cancel = Event()
+        original_records = wordlist_resume.raw_records
+
+        def records(*args):
+            for number, row in enumerate(original_records(*args), 1):
+                if number == 4500:
+                    cancel.set()
+                yield row
+
+        with patch.object(wordlist_resume, "raw_records", records), self.assertRaises(WordlistCancelled):
+            run_wordlist_operation(request, cancel, None)
+
+        manager = CaptureSettingsManager(self.root / "recovery-settings.json")
+        stored = manager.load()
+        stored["crack"]["wordlist_tools"].update(
+            operation="auto", inputs=[], output_dir=str(output), resume_dir="", memory_mb=1024, performance="high")
+        manager.save(stored)
+        owner = CrackService()
+        owner.configure_state(manager)
+        service = owner.wordlist_tools
+        page = None
+        try:
+            self.assertTrue(service.has_resume)
+            self.assertEqual(
+                [Path(CaptureSettingsManager.conversion_path(path))
+                 for path in service.preferences["inputs"]],
+                [self.a],
+            )
+            self.assertEqual(service.snapshot["state"], "paused")
+            self.assertGreater(service.snapshot["current"], 0)
+            self.assertEqual(service.snapshot["total"], self.a.stat().st_size)
+            self.assertTrue(manager.load()["crack"]["wordlist_tools"]["resume_dir"])
+
+            page = CrackPage(owner, manager.load()["crack"])
+            page.tabs.setCurrentWidget(page.tools_page)
+            page.resize(760, 540)
+            page.show()
+            self.app.processEvents()
+            tools = page.tools_page
+            self.assertEqual(tools.inputs.count(), 1)
+            self.assertEqual(Path(tools.inputs.item(0).data(Qt.UserRole)), self.a)
+            self.assertTrue(tools.content.isEnabled())
+            self.assertTrue(tools.inputs.isEnabled())
+            self.assertFalse(tools.inputs.can_edit())
+            self.assertFalse(tools.mode_card.isEnabled())
+            self.assertTrue(tools.options_card.isEnabled())
+            self.assertFalse(tools.output_dir.isEnabled())
+            self.assertEqual(tools.memory_mb.value(), 1024)
+            self.assertEqual(tools.performance.currentData(), "high")
+            self.assertTrue(all(not button.isEnabled()
+                                for button in tools._input_action_buttons))
+            self.assertTrue(tools.progress.isVisible())
+            self.assertGreater(tools.progress.value(), 0)
+            self.assertFalse(tools.start_button.isEnabled())
+            self.assertEqual(tools.pause_button.text(), "继续")
+            self.assertTrue(tools.pause_button.isEnabled())
+
+            def resume_in_thread(value, event, callback):
+                self.assertEqual(value.memory_mb, 1024)
+                self.assertEqual(value.performance, "high")
+                return run_wordlist_operation(value, event, callback)
+
+            with patch(
+                    "modules.crack_services.wordlist_tools_service.run_isolated",
+                    side_effect=resume_in_thread):
+                tools.pause_button.click()
+                self.wait_for(lambda: not service.is_busy)
+            self.assertEqual(service.snapshot["state"], "completed")
+            self.assertFalse(service.has_resume)
+            self.assertFalse(resume_dir.exists())
+            self.assertEqual(
+                [Path(CaptureSettingsManager.conversion_path(path)) for path in
+                 manager.load()["crack"]["wordlist_tools"]["inputs"]],
+                [self.a],
+            )
+        finally:
+            owner.shutdown()
+            self.wait_for(lambda: not owner.has_activity)
+            if page is not None:
+                page.dispose()
+                page.close()
+                page.deleteLater()
+            owner.deleteLater()
+
+    def test_missing_checkpoint_clears_only_invalid_resume_state(self):
+        output = self.root / "missing-recover-out"
+        missing = output / (".wordlist-resume-" + "b" * 32)
+        manager = CaptureSettingsManager(self.root / "missing-recovery-settings.json")
+        stored = manager.load()
+        stored["crack"]["wordlist_tools"].update(
+            operation="auto", inputs=[str(self.a)], output_dir=str(output),
+            resume_dir=str(missing),
+        )
+        manager.save(stored)
+        owner = CrackService()
+        owner.configure_state(manager)
+        service = owner.wordlist_tools
+        page = None
+        try:
+            self.assertFalse(service.has_resume)
+            self.assertEqual(
+                [Path(CaptureSettingsManager.conversion_path(path))
+                 for path in service.preferences["inputs"]],
+                [self.a],
+            )
+            self.assertEqual(service.snapshot["state"], "idle")
+            self.assertIn("已放弃恢复", service.snapshot["detail"])
+            self.assertFalse(manager.load()["crack"]["wordlist_tools"]["resume_dir"])
+            page = CrackPage(owner, manager.load()["crack"])
+            page.tabs.setCurrentWidget(page.tools_page)
+            page.show()
+            self.app.processEvents()
+            self.assertEqual(page.tools_page.inputs.count(), 1)
+            self.assertTrue(page.tools_page.start_button.isEnabled())
+            self.assertFalse(page.tools_page.pause_button.isEnabled())
+        finally:
+            owner.shutdown()
+            self.wait_for(lambda: not owner.has_activity)
+            if page is not None:
+                page.dispose()
+                page.close()
+                page.deleteLater()
+            owner.deleteLater()
+
+    def test_cancel_task_requires_confirmation(self):
+        page = self.page()
+        tools = page.tools_page
+        with patch.object(type(self.service), "has_resume", new_callable=PropertyMock,
+                          return_value=True):
+            tools.apply_snapshot(self.service.snapshot)
+            self.assertEqual(tools.stop_button.text(), "取消任务")
+            with patch(
+                    "modules.main_pages.packet_capture.crack.wordlist_tools_page.ConfirmDialog.exec",
+                    return_value=ConfirmDialog.Rejected), patch.object(
+                        self.service, "stop_async") as cancel:
+                tools.stop_button.click()
+                cancel.assert_not_called()
+            with patch(
+                    "modules.main_pages.packet_capture.crack.wordlist_tools_page.ConfirmDialog.exec",
+                    return_value=ConfirmDialog.Accepted), patch.object(
+                        self.service, "stop_async", return_value=True) as cancel:
+                tools.stop_button.click()
+                cancel.assert_called_once_with()
+
+    def test_cancel_paused_task_deletes_checkpoint_and_keeps_input_list(self):
+        self.a.write_bytes(b"password-line\n" * 3000)
+        output = self.root / "cancel-resume-out"
+        resume_dir = output / (".wordlist-resume-" + "c" * 32)
+        request = WordlistRequest(
+            "auto", (str(self.a),), str(output), memory_mb=512,
+            max_length=64, resume_dir=str(resume_dir),
+        )
+        cancel_event = Event()
+        original_records = wordlist_resume.raw_records
+
+        def records(*args):
+            for number, row in enumerate(original_records(*args), 1):
+                if number == 1200:
+                    cancel_event.set()
+                yield row
+
+        with patch.object(wordlist_resume, "raw_records", records), self.assertRaises(WordlistCancelled):
+            run_wordlist_operation(request, cancel_event, None)
+        self.assertTrue(resume_dir.is_dir())
+        self.service.set_preferences(dict(
+            operation="auto", inputs=[str(self.a)], output_dir=str(output),
+            memory_mb=512, max_length=64, resume_dir=str(resume_dir),
+        ))
+        self.assertTrue(self.service.stop_async())
+        self.wait_for(lambda: not self.service.is_busy)
+        self.assertEqual(self.service.snapshot["state"], "cancelled")
+        self.assertFalse(self.service.has_resume)
+        self.assertFalse(resume_dir.exists())
+        restored = [Path(CaptureSettingsManager.conversion_path(value))
+                    for value in self.service.preferences["inputs"]]
+        self.assertEqual(restored, [self.a])
+        self.assertFalse(
+            self.manager.load()["crack"]["wordlist_tools"]["resume_dir"])
+
     def test_cancel_rebuild_and_resident_exit_wait_for_cleanup(self):
         entered, cleanup = Event(), Event()
         threads = []
@@ -519,8 +901,9 @@ class WordlistToolsUiTests(unittest.TestCase):
             raise WordlistCancelled()
 
         page = self.page()
-        runtime = SimpleNamespace(_exiting=False, _timer=Mock(), _features=[], _download_service=None,
-            _capture_service=None, _crack_service=self.owner, main_window=None, tray_controller=Mock())
+        runtime = SimpleNamespace(_exiting=False, _cache_exit_started=True, _timer=Mock(), _features=[], _download_service=None,
+            _capture_service=None, _crack_service=self.owner, main_window=None, tray_controller=Mock(),
+            cache_maintenance=SimpleNamespace(active=False))
         runtime._finish_exit = lambda: ResidentRuntime._finish_exit(runtime)
         activity = []
         self.owner.activityChanged.connect(lambda: activity.append(self.owner.has_activity))
@@ -551,7 +934,7 @@ class WordlistToolsUiTests(unittest.TestCase):
                 self.assertTrue(rebuilt.tools_page.stop_button.isEnabled())
                 ResidentRuntime.exit_application(runtime)
                 self.assertTrue(self.owner.has_activity)
-                self.assertEqual(self.service.snapshot["state"], "stopping")
+                self.assertEqual(self.service.snapshot["state"], "pausing")
                 self.assertFalse(rebuilt.tools_page.stop_button.isEnabled())
                 quit_app.assert_not_called()
             finally:
@@ -560,7 +943,7 @@ class WordlistToolsUiTests(unittest.TestCase):
             quit_app.assert_called_once()
         self.assertEqual(activity, [True, False])
         self.assertNotEqual(threads[0], get_ident())
-        self.assertEqual(self.service.snapshot["state"], "cancelled")
+        self.assertEqual(self.service.snapshot["state"], "paused")
 
     def test_size_request_and_start_notification_cancel(self):
         preferences = self.service.preferences

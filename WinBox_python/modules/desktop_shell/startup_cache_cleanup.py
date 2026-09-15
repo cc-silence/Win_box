@@ -30,9 +30,16 @@ def cleanup_startup_caches(cancel, warn, settings_path, crack_root, update_root)
             elif isinstance(item, str) and (Path(item).is_absolute() or item.startswith("{")):
                 references.append(CaptureSettingsManager.resolve_path(item))
     cleanup_dictionary_cache(Path(crack_root) / "dictionary-cache", references, cancel, warn)
+    try:
+        legacy = Path.home() / "AppData" / "Local" / "WinBox" / "crack-work" / "dictionary-cache"
+        if legacy.resolve(strict=False) != Path(crack_root, "dictionary-cache").resolve(strict=False):
+            cleanup_dictionary_cache(legacy, references, cancel, warn)
+    except (OSError, ValueError) as exc:
+        warn(f"旧版本字典缓存保留：{exc}。", "warning")
 
 
 def startup_cache_roots():
     """返回固定自有根路径，无 mkdir 或配置写入副作用。"""
-    return (Path.home() / "AppData" / "Local" / "WinBox" / "crack-work",
+    from modules.config_manager import CRACK_WORK_DIR
+    return (CRACK_WORK_DIR,
             Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "WinBox" / "update-work")

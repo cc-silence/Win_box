@@ -1,4 +1,4 @@
-"""信号名称候选：只使用真实 SSID 字节，单独于用户字典及完成历史。"""
+"""信号名称候选：只使用真实 SSID 字节，不改写用户字典及完成历史。"""
 
 import hashlib
 from pathlib import Path

@@ -582,9 +582,9 @@ class SettingsWindow(FramelessDialog):
         self.auto_optimize_memory_enabled.setChecked(
             self.config_manager.bool_value(self.config.get("runtime", "auto_optimize_memory", fallback="true"))
         )
-        close_action = self.config.get("runtime", "close_button_action", fallback="ask")
+        close_action = self.config.get("runtime", "close_button_action", fallback="tray")
         close_action_index = self.close_button_action_combo.findData(close_action)
-        self.close_button_action_combo.setCurrentIndex(close_action_index if close_action_index >= 0 else 0)
+        self.close_button_action_combo.setCurrentIndex(close_action_index if close_action_index >= 0 else self.close_button_action_combo.findData("tray"))
 
         if self.feature_policy.allows(CAPABILITY_NETWORK_DOWNLOAD):
             self._load_download_values()
@@ -1214,7 +1214,7 @@ class SettingsWindow(FramelessDialog):
         self.config["launcher"]["resident_enabled"] = str(self.launcher_resident_enabled.isChecked()).lower()
         self.config["runtime"]["run_at_login"] = str(self.run_at_login_enabled.isChecked()).lower()
         self.config["runtime"]["auto_optimize_memory"] = str(self.auto_optimize_memory_enabled.isChecked()).lower()
-        self.config["runtime"]["close_button_action"] = str(self.close_button_action_combo.currentData() or "ask")
+        self.config["runtime"]["close_button_action"] = str(self.close_button_action_combo.currentData() or "tray")
         # 先比较树和缩放快照。没有改动时无需重复解析每个脚本、图标和更新路径，
         # 否则普通“确定”也会为所有软件做数百次文件系统访问并卡住主线程。
         current_software_items = (

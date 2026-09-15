@@ -82,6 +82,27 @@ class RecoveryPolicyTests(unittest.TestCase):
         self.assertFalse(policy.continue_queue(second))
         self.assertFalse(worker._cancel.is_set())
 
+    def test_cpu_unsupported_skips_retry_and_continues_queue(self):
+        worker = self.worker()
+        factory = Mock(return_value=Mock(run=Mock(return_value={
+            "error": "CPU 后端失败：CPU 第 1 条消息对 0x82 不支持",
+            "error_scope": "target", "retry_allowed": False, "unsupported_cpu": True})))
+        policy = TimeoutRecovery()
+        result = policy.run(worker, HashcatPlan(dictionaries=("fixture.txt",)), factory)
+        self.assertEqual(factory.call_count, 1)
+        self.assertTrue(result["unsupported_cpu"])
+        self.assertFalse(result["stop_queue"])
+        self.assertNotIn("自动恢复", result["error"])
+        self.assertTrue(policy.continue_queue(result))
+
+    def test_diagnostic_probe_failure_has_no_zero_round_recovery_suffix(self):
+        policy = TimeoutRecovery()
+        policy.checking_next = True
+        factory = Mock(return_value=Mock(run=Mock(return_value={"error": "ordinary"})))
+        result = policy.run(self.worker(), HashcatPlan(dictionaries=("fixture.txt",)), factory)
+        self.assertIn("ordinary", result["error"])
+        self.assertNotIn("自动恢复 0/0", result["error"])
+
     def test_different_next_error_stops_and_normal_next_resets_budget(self):
         policy = TimeoutRecovery()
         self.assertTrue(policy.continue_queue({"error": "unsupported"}))
@@ -230,7 +251,7 @@ class RuntimeRecoveryTests(CrackQueueFixture):
         self.assertEqual([t.status for t in self.service.snapshot.targets], ["failed", "failed", "pending"])
         self.service._run_after_action.assert_not_called()
 
-    def test_real_cpu_unsupported_pair_retries_then_advances_or_stops(self):
+    def test_real_cpu_unsupported_pair_skips_without_retry_and_continues(self):
         from .native_cpu_runner import NativeCpuRunner
         from .test_native_cpu import fixture
         self.two_targets()
@@ -251,12 +272,9 @@ class RuntimeRecoveryTests(CrackQueueFixture):
                 with patch.object(NativeCpuRunner, "run", run):
                     self.assertTrue(self.service.start_async(self.options))
                     self.finish()
-                expected = [first.hash_file] * 4 + [second.hash_file]
-                if not next_fails:
-                    expected.append(third.hash_file)
-                self.assertEqual(calls, expected)
+                self.assertEqual(calls, [first.hash_file, second.hash_file, third.hash_file])
                 self.assertEqual([t.status for t in self.service.snapshot.targets],
-                                 ["failed", "failed", "pending"] if next_fails else ["failed", "exhausted", "exhausted"])
+                                 ["failed", "failed", "exhausted"] if next_fails else ["failed", "exhausted", "exhausted"])
                 self.service._run_after_action.assert_not_called()
 
     def test_thermal_abort_explicitly_prevents_retry(self):

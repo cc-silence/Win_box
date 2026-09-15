@@ -89,6 +89,40 @@ def cleanup_removed_targets(root, removed, retained, cancel, warn, protected=())
             warn(f"保留导入目录：{folder}；{exc}。请核对剩余引用。", "warning")
 
 
+def cleanup_finished_sessions(root, finished_targets, cancel, warn):
+    """跑包结束后清理已完成目标的独占会话；引用不明或失败时保留现场。"""
+    root = Path(root)
+    if not root.exists():
+        return
+    checked_path(root, root)
+    deadline = time.monotonic() + 30
+    identities = set()
+    for target in finished_targets:
+        try:
+            identity = hashlib.sha256(str(Path(target.hash_file).resolve()).encode("utf-8")).hexdigest()[:20]
+        except OSError:
+            continue
+        suffix = f"-{target.attempt}" if getattr(target, "attempt", 0) else ""
+        identities.add(f"session-{identity}{suffix}")
+    for name in identities:
+        if cancel.is_set():
+            raise InterruptedError("Target cache cleanup cancelled")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Target cache cleanup budget exceeded")
+        path = root / name
+        if not path.exists():
+            continue
+        try:
+            if not re.fullmatch(r"session-[a-f0-9]{20}(?:-[1-9][0-9]*)?", path.name):
+                raise ValueError("会话目录身份未知")
+            entries = inventory(root, path, cancel, deadline)
+            delete_inventory(root, entries, cancel, deadline)
+        except (InterruptedError, TimeoutError):
+            raise
+        except (OSError, ValueError) as exc:
+            warn(f"已完成会话保留：{path}；{exc}。", "warning")
+
+
 def cleanup_dictionary_cache(root, references, cancel, warn):
     """仅删除与旧 manifest 身份及文件元数据一致的展开副本。"""
     root = Path(root)

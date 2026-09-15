@@ -49,6 +49,7 @@ class HashcatPlan:
     dictionary_cache: Path = None
     devices: Tuple = ()
     eta_stats: dict = field(default_factory=dict, repr=False)
+    eta_scope: str = "当前信号的全部已选预设"
     skipped_sources: dict = field(default_factory=dict, repr=False)
     completion_callback: object = field(default=None, repr=False)
     use_cuda: bool = False
@@ -133,6 +134,7 @@ class HashcatRunner:
         self.error_scope = "target"
         self.retry_allowed = True
         self._password_encoded = False
+        self._ssid_pending = bool(plan.ssid_candidate and plan.dictionaries and plan.selected_job in (0, 1))
 
     def close(self):
         """统一恢复入口确认本次进程和输出线程已回收。"""
@@ -228,11 +230,16 @@ class HashcatRunner:
                 plan.skip_source(exc)
                 continue
             if outcome.get("cracked"):
-                outcome["found_dictionary"] = plan.dictionary_name(kind, payload, position)
+                from .ssid_candidate import result_password
+                outcome["found_dictionary"] = (
+                    "信号名称" if self._ssid_pending and outcome.get("password") == result_password(plan.ssid_candidate)
+                    else plan.dictionary_name(kind, payload, position))
             if outcome.get("error") and not getattr(self, "_status_seen", False):
                 self.error_scope = "target"
             if outcome.get("cracked") or outcome.get("error") or outcome.get("cancelled") or self._stop_event.is_set():
                 return outcome
+            if not outcome.get("skipped"):
+                self._ssid_pending = False
             ledger.completed()
             if plan.selected_job:
                 return dict(outcome, exhausted=True)
@@ -280,8 +287,13 @@ class HashcatRunner:
         mode_flag = "2500" if plan.mode == "2500" else "22000"
         # 已保存会话绑定输入版本及执行策略，字典改动后不能沿用旧偏移。
         inputs = [Path(plan.exe), Path(plan.hash_file)]
+        candidate_path = ""
         if kind == "dict":
             inputs.append(Path(payload))
+            if self._ssid_pending:
+                from .ssid_candidate import dictionary_for_plan
+                candidate_path = dictionary_for_plan(plan)
+                inputs.append(Path(candidate_path))
         def input_stamp(path):
             source = kind == "dict" and path == Path(payload) and not provenance[1]
             self.error_scope = "job" if source else "target"
@@ -319,8 +331,10 @@ class HashcatRunner:
         ]
         args.extend(backend_arguments(plan.use_cuda, cpu_only=plan.cpu_only, device_ids=plan.device_ids))
         if kind == "dict":
-            args.extend(["-a", "0", payload])
-            title = f"字典：{Path(payload).name}"
+            # 同一进程先读单条名称再读字典，避免重复初始化设备或复制大字典。
+            args.extend(["-a", "0", *([candidate_path] if candidate_path else []), payload])
+            # 名称尝试实际跑 ssid- 临时文件，进度只显示友好名，不暴露内部文件名。
+            title = f"字典：{job_text if plan.selected_job == -1 else Path(payload).name}"
         else:
             args.extend(["-a", "3", payload])
             title = f"掩码：{payload}"

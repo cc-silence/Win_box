@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEventLoop, QTimer, Qt
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer, Qt
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from .background_job import CrackBackgroundJob
 from .crack_service import CrackService, _CrackQueueWorker
@@ -28,6 +28,9 @@ class CompletionActionTests(unittest.TestCase):
     def setUp(self):
         self.service = CrackService()
         self.action = self.service.completion_action
+        maintenance = patch.object(self.service.cache_maintenance, "enqueue", return_value=None)
+        maintenance.start()
+        self.addCleanup(maintenance.stop)
         self.now = 100.0
         self.action.clock = lambda: self.now
         self.service.update_preferences({"after_action": "sleep", "auto_open_dir": False})
@@ -68,6 +71,110 @@ class CompletionActionTests(unittest.TestCase):
         self.assertFalse(self.jobs)
         self.assertIsNone(self.action.dialog)
         self.assertFalse(self.action.timer.isActive())
+
+    def wordlist_completed(self, action="shutdown"):
+        tools = self.service.wordlist_tools
+        tools.set_preferences(dict(tools.preferences, after_action=action))
+        tools._snapshot.update(state="completed", error="", result={"files": ["synthetic.txt"]})
+        self.action.start(action, source="wordlist")
+
+    def test_wordlist_completion_uses_independent_choice_and_shared_power_worker(self):
+        self.wordlist_completed()
+        self.assertIn("字典", self.action.dialog.windowTitle())
+        self.service.update_preferences({"after_action": "none"})
+        self.advance(30)
+        self.assertEqual(len(self.jobs), 1)
+        job = self.jobs[0]
+        self.assertEqual(job.arguments, ("shutdown",))
+        self.assertEqual(job.power_source, "wordlist")
+        self.assertFalse(job.cancel.is_set())
+        self.service.update_preferences({"after_action": "sleep"})
+        self.assertFalse(job.cancel.is_set())
+        tools = self.service.wordlist_tools
+        tools.set_preferences(dict(tools.preferences, after_action="none"))
+        self.assertTrue(job.cancel.is_set())
+
+    def test_wordlist_none_cancels_and_new_task_cancels_countdown(self):
+        self.wordlist_completed()
+        tools = self.service.wordlist_tools
+        tools.set_preferences(dict(tools.preferences, after_action="none"))
+        self.advance(30)
+        self.assertFalse(self.jobs)
+        self.service._task_generation += 1
+        self.wordlist_completed()
+        tools.activityChanged.emit()
+        self.advance(30)
+        self.assertFalse(self.jobs)
+
+    def test_wordlist_completion_notice_precedes_sleep_and_shutdown_and_button_cancels(self):
+        for choice in ("sleep", "shutdown"):
+            self.service._task_generation += 1
+            self.wordlist_completed(choice)
+            dialog = self.action.dialog
+            text = dialog.findChild(QLabel, "settingsHint").text()
+            self.assertIn("字典处理已完成", text)
+            self.assertIn("30", text)
+            self.assertIn(self.action.LABELS[choice], text)
+            self.assertTrue(dialog.isVisible())
+            dialog.ok_button.click()
+            self.advance(31)
+            self.assertFalse(self.jobs)
+            self.assertIsNone(self.action.deadline)
+
+    def test_wordlist_failed_cancelled_paused_empty_or_other_activity_never_powers_off(self):
+        tools = self.service.wordlist_tools
+        for state in ("failed", "cancelled", "paused", "running"):
+            self.service._task_generation += 1
+            tools._snapshot.update(state=state, result={"files": ["synthetic.txt"]})
+            self.action.start("shutdown", source="wordlist")
+            self.assertIsNone(self.action.deadline)
+        self.service._task_generation += 1
+        tools._snapshot.update(state="completed", result={"files": []})
+        self.action.start("shutdown", source="wordlist")
+        self.assertIsNone(self.action.deadline)
+        self.service._task_generation += 1
+        self.service.handshake_conversion._worker = Mock()
+        try:
+            self.wordlist_completed()
+            self.assertIsNone(self.action.deadline)
+        finally:
+            self.service.handshake_conversion._worker = None
+        self.assertFalse(self.jobs)
+
+    def test_results_and_countdown_follow_owner_without_page_parent(self):
+        """通知保持在主窗口前面，换主窗口后仍有效，关闭结果仍清除明文。"""
+        from modules.main_pages.packet_capture.crack.result_dialog import CrackResultDialog
+        from modules.desktop_shell.resident_runtime import ResidentRuntime
+        from types import SimpleNamespace
+        owners = [QWidget(), QWidget()]
+        page = QWidget(owners[0])
+        runtime = SimpleNamespace(_timer=Mock(), main_window=None, _crack_service=self.service)
+        try:
+            ResidentRuntime.attach_main_window(runtime, owners[0])
+            result = CrackResultDialog("synthetic", "synthetic password", "synthetic.txt")
+            self.action.show_result(result)
+            self.finish()
+            countdown = self.action.dialog
+            for dialog in (result, countdown):
+                self.assertIsNone(dialog.parent())
+                self.assertEqual(dialog.windowHandle().transientParent(), owners[0].windowHandle())
+                self.assertFalse(dialog.windowFlags() & Qt.WindowStaysOnTopHint)
+                self.assertEqual(dialog.windowModality(), Qt.NonModal)
+            page.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            self.assertTrue(result.isVisible())
+            ResidentRuntime.attach_main_window(runtime, owners[1])
+            for dialog in (result, countdown):
+                self.assertEqual(dialog.windowHandle().transientParent(), owners[1].windowHandle())
+            result.close()
+            self.assertEqual(result.password_edit.text(), "")
+            self.assertFalse(self.action.results)
+            self.action.cancel()
+        finally:
+            self.action.shutdown()
+            for owner in owners:
+                owner.close()
+                owner.deleteLater()
 
     def test_due_once_no_early_dispatch_or_rearming_duplicate_completion(self):
         self.finish()

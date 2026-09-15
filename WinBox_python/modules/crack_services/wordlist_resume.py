@@ -12,6 +12,11 @@ import time
 
 from . import wordlist_operations as engine
 from .wordlist_encoding import BOMS, encoding_of, raw_records, validate_marked_output
+from .wordlist_source_policy import skip_group, skipped_paths
+from .wordlist_resume_store import EntryBatch, output_rows
+
+
+_CHECKPOINT_SECONDS = 15 * 60.0
 
 
 def checkpoint_path(request):
@@ -21,6 +26,15 @@ def checkpoint_path(request):
     if stage.parent != parent or not re.fullmatch(r"\.wordlist-resume-[0-9a-f]{32}", stage.name):
         raise ValueError("恢复位置无效；请停止旧任务后重新开始。")
     return stage
+
+
+def _same_request(saved, current):
+    """资源预算不改变结果语义；继续时允许换预算和进程调度档位。"""
+    if not isinstance(saved, dict):
+        return False
+    resources = {"memory_mb", "performance"}
+    return {key: value for key, value in saved.items() if key not in resources} == {
+        key: value for key, value in current.items() if key not in resources}
 
 
 def discard_checkpoint(request):
@@ -43,6 +57,65 @@ def discard_checkpoint(request):
         marker.unlink()
     (stage / "lock.sqlite").unlink()
     stage.rmdir()
+
+
+def inspect_checkpoint(request):
+    """只读轻量摘要；崩溃事务回滚留给后台执行，不在界面线程恢复数据库。"""
+    stage = checkpoint_path(request)
+    marker = stage / "owner.json"
+    if not stage.exists():
+        return {"request": None, "current": 0, "total": 0}
+    engine._plain_path(marker)
+    try:
+        saved = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("暂停任务记录无法读取；请检查输出目录。") from exc
+    if saved.get("owner") != stage.name or not isinstance(saved.get("request"), dict):
+        raise ValueError("暂停任务记录不匹配；请检查输出目录。")
+    database = engine._plain_path(stage / "progress.sqlite")
+    if not database.is_file():
+        return {"request": saved["request"], "current": 0, "total": 0}
+    view = engine._plain_path(stage / "progress.json")
+    if view.is_file():
+        try:
+            state = json.loads(view.read_text(encoding="utf-8"))
+            if not isinstance(state, dict) or state.get("owner") != stage.name:
+                raise ValueError("进度摘要标记不匹配")
+            if any(type(state.get(key)) is not int or state[key] < 0 for key in ("source", "offset")):
+                raise ValueError("进度摘要位置无效")
+        except (OSError, ValueError):
+            # 显示摘要不是去重事实来源；摘要坏了不能删除仍可能有效的事务库。
+            return {"request": saved["request"], "current": 0, "total": 0, "pending_recovery": True}
+    elif any((stage / ("progress.sqlite" + suffix)).exists() for suffix in ("-journal", "-wal")):
+        # 兼容无轻量摘要的旧任务；不能只读打开热日志并因此误删有效进度。
+        return {"request": saved["request"], "current": 0, "total": 0, "pending_recovery": True}
+    else:
+        try:
+            with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT value FROM state WHERE id=1").fetchone()
+        except sqlite3.Error as exc:
+            raise ValueError("暂停进度库无法读取；请检查输出目录。") from exc
+        state = json.loads(row[0]) if row else {}
+    source, offset = int(state.get("source", 0) or 0), max(0, int(state.get("offset", 0) or 0))
+    sources = saved.get("sources") if isinstance(saved.get("sources"), list) else []
+    raw_items = state.get("items")
+    if isinstance(raw_items, list):
+        indices = [item[0] for item in raw_items
+                   if isinstance(item, list) and len(item) == 2 and type(item[0]) is int
+                   and 0 <= item[0] < len(sources)]
+    else:
+        indices = list(range(len(sources)))
+
+    def source_size(index):
+        item = sources[index] if 0 <= index < len(sources) else []
+        signature = item[1] if isinstance(item, list) and len(item) == 2 else []
+        return max(0, int(signature[2] or 0)) if isinstance(signature, list) and len(signature) >= 3 else 0
+
+    total = sum(source_size(index) for index in indices)
+    completed = sum(source_size(index) for index in indices[:max(0, min(source, len(indices)))])
+    active_size = source_size(indices[source]) if 0 <= source < len(indices) else 0
+    current = min(total, completed + min(offset, active_size))
+    return {"request": saved["request"], "current": current, "total": total}
 
 
 @contextmanager
@@ -82,6 +155,20 @@ def _run_resumable(request, cancel, callback):
     identity = json.loads(json.dumps(asdict(request)))
     signatures = [[str(path), list(signature)] for path, signature in groups[0]]
     marker = stage / "owner.json"
+    if marker.is_file():
+        engine._plain_path(marker)
+        previous = json.loads(marker.read_text(encoding="utf-8"))
+        old_sources = previous.get("sources", [])
+        skipped = {row["path"] for row in control.skipped_sources}
+        old_paths = {row[0] for row in old_sources}
+        if (previous.get("owner") == stage.name and _same_request(previous.get("request"), identity)
+                and old_sources != signatures
+                and [row for row in old_sources if row[0] not in skipped]
+                    == [row for row in signatures if row[0] in old_paths]):
+            # 来源退出会改变跨文件去重的归属；不能沿用它留下的键或读取位置。
+            # 仅重建已有所有权校验的恢复数据，不触碰已发布结果或来源。
+            discard_checkpoint(request)
+            control.recovery_note = "可用来源集合已变化，失效去重进度已重建，剩余有效文件重新计算。"
     if not stage.exists():
         stage.mkdir()
         with marker.open("x", encoding="utf-8") as stream:
@@ -90,7 +177,8 @@ def _run_resumable(request, cancel, callback):
             os.fsync(stream.fileno())
     engine._plain_path(marker)
     saved = json.loads(marker.read_text(encoding="utf-8"))
-    if saved != {"owner": stage.name, "request": identity, "sources": signatures}:
+    if (saved.get("owner") != stage.name or saved.get("sources") != signatures
+            or not _same_request(saved.get("request"), identity)):
         raise ValueError("原字典、处理设置或恢复文件已经变化，不能接着处理。请恢复原文件，或停止旧任务后重新开始。")
     database = engine._plain_path(stage / "progress.sqlite")
     ready = engine._plain_path(stage / "checkpoint.ready")
@@ -114,12 +202,46 @@ def _run_resumable(request, cancel, callback):
             counts=dict(input_lines=0, output_lines=0, filtered_lines=0), items=None)
         if state.get("owner") != stage.name or (ready.exists() and not row):
             raise ValueError("暂停数据与本次任务不匹配；请停止旧任务后重新开始。")
+        destination = stage.parent / ("wordlist-" + stage.name.removeprefix(".wordlist-resume-"))
+        if "result" in state and destination.exists():
+            engine._plain_path(destination)
+            if list(engine._signature(destination.stat())[:2]) != state["result_identity"]:
+                raise ValueError("结果目录身份变化，不能确认恢复结果；请检查输出目录。")
+            return state["result"]
+        if row and state.get("source_tracking") not in (1, 2):
+            # 旧合并记录没有真实来源编号，无法安全撤销半个文件；仅重建自有索引。
+            db.execute("DELETE FROM entries")
+            state = dict(owner=stage.name, source=0, offset=0, line=0, elapsed=0,
+                         counts=dict(input_lines=0, output_lines=0, filtered_lines=0), items=None)
+            control.recovery_note = "旧进度已升级为按文件恢复，正在重新处理；原文件和已导出结果不受影响。"
+        # 老策略已整份跳过的来源必须重读，才能找回错误行之后的正常密码。
+        if row and state.get("source_tracking") == 1 and state.get("skipped_sources"):
+            db.execute("DELETE FROM entries")
+            state = dict(owner=stage.name, source=0, offset=0, line=0, elapsed=0,
+                         counts=dict(input_lines=0, output_lines=0, filtered_lines=0), items=None)
+            control.recovery_note = "旧任务曾整份跳过字典，已重新处理以保留错误行前后的正常内容。"
+        state["source_tracking"] = 2
+        control.line_issues = state.get("line_issues", {})
+        for record in state.get("skipped_sources", []):
+            control.skip_source(record["path"], record["reason"])
+        control.source_aliases = {int(key): value for key, value in state.get("source_aliases", {}).items()}
         previous_elapsed = state["elapsed"]
 
         def commit():
             state["elapsed"] = previous_elapsed + time.monotonic() - control.started
+            state["skipped_sources"] = control.skipped_sources
+            state["source_aliases"] = control.source_aliases
+            state["line_issues"] = control.line_issues
             db.execute("INSERT OR REPLACE INTO state VALUES (1, ?)", (json.dumps(state),))
             db.commit()
+            # 数据库完整提交后才发布显示摘要；即使此处断电，旧摘要也只会略滞后。
+            view = engine._plain_path(stage / "progress.json")
+            pending_view = engine._plain_path(stage / "progress.json.tmp")
+            with pending_view.open("w", encoding="utf-8") as view_stream:
+                json.dump({key: state.get(key) for key in ("owner", "source", "offset", "items")}, view_stream)
+                view_stream.flush()
+                os.fsync(view_stream.fileno())
+            os.replace(pending_view, view)
             if not ready.exists():
                 with ready.open("x", encoding="ascii") as marker_stream:
                     marker_stream.write(stage.name)
@@ -127,61 +249,93 @@ def _run_resumable(request, cancel, callback):
                     os.fsync(marker_stream.fileno())
 
         counts = state["counts"]
+        counts.setdefault("skipped_lines", 0)
         if state["items"] is None:
             items = list(enumerate(groups[0]))
-            if request.operation == "auto":
-                items.sort(key=lambda entry: -entry[1][1][2])
+            if request.operation in ("auto", "merge"):
+                prefer_large = bool(getattr(request, "dedup_prefer_large", True))
+                items.sort(key=lambda entry: (-entry[1][1][2] if prefer_large else entry[1][1][2]))
             from .wordlist_sources import unique_sources
             representatives = unique_sources(items, control, counts)
+            state["source_aliases"] = control.source_aliases
             state["items"] = [[index, multiplicity] for index, _, multiplicity in representatives]
             commit()
         last_commit = time.monotonic()
         while state["source"] < len(state["items"]):
             index, multiplicity = state["items"][state["source"]]
             item = groups[0][index]
-            if not state["offset"]:
-                with engine._source(item) as source:
-                    state["offset"] = len(encoding_of(source)[0])
-            with closing(raw_records(item, control, state["offset"])) as records:
-                for key, raw in records:
-                    control.check()
-                    state["line"] += 1
-                    state["offset"] += len(raw)
-                    counts["input_lines"] += multiplicity
-                    if (request.filter_length or request.filter_chinese) and engine._filtered(key, request, item[0], state["line"]):
-                        counts["filtered_lines"] += multiplicity
-                    else:
-                        inserted = db.execute("INSERT OR IGNORE INTO entries(value, tag) VALUES (?, ?)",
-                                              (key, index if request.operation == "auto" else 0)).rowcount
-                        counts["output_lines"] += inserted
-                    if state["line"] % 4096 == 0 or time.monotonic() - last_commit >= 1:
-                        commit()
-                        last_commit = time.monotonic()
-                    control.report("去重中", state["offset"], item[1][2],
-                                   f"第 {state['source'] + 1}/{len(state['items'])} 个文件；已读取 {counts['input_lines']} 行，保留 {counts['output_lines']} 行。进度自动保存。")
+            state.setdefault("source_baseline", counts.copy())
+            batch = EntryBatch(request.memory_mb)
+            last_flush = time.monotonic()
+            try:
+                if not state["offset"]:
+                    with engine._source(item) as source:
+                        state["offset"] = len(encoding_of(source)[0])
+                with closing(raw_records(item, control, state["offset"])) as records:
+                    while True:
+                        # 只捕获来源读取及字符过滤错误，写库/写结果错误必须上报。
+                        try:
+                            key, raw = next(records)
+                        except StopIteration:
+                            break
+                        control.check()
+                        state["line"] += 1
+                        state["offset"] += len(raw)
+                        counts["input_lines"] += multiplicity
+                        if engine._accept_record(key, request, item[0], state["line"], control, counts, multiplicity):
+                            batch.add(key)
+                        now = time.monotonic()
+                        if batch.full or state["line"] % EntryBatch.MAX_RECORDS == 0 or now - last_flush >= 0.75:
+                            counts["output_lines"] += batch.flush(db, index)
+                            now = time.monotonic()
+                            last_flush = now
+                            if now - last_commit >= _CHECKPOINT_SECONDS:
+                                commit()
+                                last_commit = time.monotonic()
+                            control.report("去重中", state["offset"], item[1][2],
+                                           f"第 {state['source'] + 1}/{len(state['items'])} 个文件；已读取 {counts['input_lines']} 行，保留 {counts['output_lines']} 行。进度自动保存。")
+                counts["output_lines"] += batch.flush(db, index)
+            except (engine.WordlistCancelled, TimeoutError):
+                # 合作暂停发生在读取边界；先落盘已处理批次与同一偏移，再交回取消。
+                # SQL 内部已中断的事务不走此分支，仍由外层回退到上次已提交检查点。
+                db.set_progress_handler(None, 0)
+                counts["output_lines"] += batch.flush(db, index)
+                commit()
+                raise
+            except engine.WordlistSourceMissing as exc:
+                db.execute("DELETE FROM entries WHERE tag=?", (index,))
+                counts.clear()
+                counts.update(state["source_baseline"])
+                control.line_issues.pop(str(item[0]), None)
+                _, retries = skip_group(index, groups[0], control, counts, exc)
+                position = state["source"] + 1
+                state["items"][position:position] = [[source, multiple] for source, _, multiple in retries]
+            state.pop("source_baseline", None)
             state.update(source=state["source"] + 1, offset=0, line=0)
             commit()
 
-        destination = stage.parent / ("wordlist-" + stage.name.removeprefix(".wordlist-resume-"))
-        if "result" in state and destination.exists():
-            engine._plain_path(destination)
-            if list(engine._signature(destination.stat())[:2]) != state["result_identity"]:
-                raise ValueError("结果目录身份变化，不能确认恢复结果；请检查输出目录。")
-            return state["result"]
         output = engine._plain_path(stage / "result")
         output.mkdir(exist_ok=True)
         names = ([Path("合并字典.txt")] if request.operation == "merge" and len(groups[0]) > 1
                  else [item[0] for item in groups[0]])
         files = engine._dedup_output_paths(output, names)
-        # 首行优先使用不含编码头的密码，与原去重输出的无损规则相同。
-        prefix_tests = " OR ".join(f"substr(value,1,{len(bom)})=X'{bom.hex()}'" for bom, _, _ in BOMS)
+        skipped = skipped_paths(control)
+        tagged_files = ([(tag, path) for tag, path in enumerate(files) if str(groups[0][tag][0]) not in skipped]
+                        if request.operation == "auto" else
+                        [(None, path) for path in files] if any(str(item[0]) not in skipped for item in groups[0]) else [])
+        retained = {path for _, path in tagged_files}
+        for path in files:
+            if path not in retained:
+                engine._plain_path(path)
+                path.unlink(missing_ok=True)
+        files = [path for _, path in tagged_files]
         written = 0
-        for tag, path in enumerate(files):
+        for tag, path in tagged_files:
             engine._plain_path(path)
             marked = False
             with path.open("wb") as stream:
                 first = True
-                for (key,) in db.execute(f"SELECT value FROM entries WHERE tag=? ORDER BY ({prefix_tests}), id", (tag,)):
+                for key in output_rows(db, tag):
                     control.check()
                     if first and any(key.startswith(bom) for bom, _, _ in BOMS):
                         stream.write(engine._UTF8_BOM)
@@ -189,20 +343,29 @@ def _run_resumable(request, cancel, callback):
                     first = False
                     stream.write(key + (b"\r\n" if key.endswith(b"\r") else b"\n"))
                     written += 1
-                    control.report("保存结果", written, counts["output_lines"], "去重进度已保存；中断后可以重新生成结果文件。")
+                    if written % EntryBatch.MAX_RECORDS == 0:
+                        control.report("保存结果", written, counts["output_lines"], "去重进度已保存；中断后可以重新生成结果文件。")
                 stream.flush()
                 os.fsync(stream.fileno())
             if marked:
                 validate_marked_output(path, control)
         for item in groups[0]:
+            if str(item[0]) in skipped:
+                continue
             control.check()
             with engine._source(item):
                 pass
-        counts["duplicate_lines"] = counts["input_lines"] - counts["filtered_lines"] - counts["output_lines"]
+        counts["duplicate_lines"] = counts["input_lines"] - counts["filtered_lines"] - counts["output_lines"] - counts.get("skipped_lines", 0)
         result = dict(counts, output_dir=str(destination), files=[str(destination / path.name) for path in files],
                       removed_lines=counts["input_lines"] - counts["output_lines"],
                       elapsed_seconds=previous_elapsed + time.monotonic() - control.started,
                       input_bytes=sum(item[1][2] for item in groups[0]))
+        if control.skipped_sources:
+            result["skipped_sources"] = control.skipped_sources
+        if control.line_issues:
+            result["line_issues"] = control.line_issues
+        if control.recovery_note:
+            result["recovery_note"] = control.recovery_note
         state.update(result=result, result_identity=list(engine._signature(output.stat())[:2]))
         commit()
         control.report("完成", written, written, "结果已准备完成。")

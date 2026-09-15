@@ -30,6 +30,23 @@ def format_duration(seconds):
     return (f"{days}天 " if days else "") + f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
+def format_duration_hms(seconds):
+    """显示完整时分秒；舍去不足一秒部分，小时累计且不按天回绕。"""
+    hours, rest = divmod(max(0, int(seconds or 0)), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours} 时 {minutes} 分 {secs} 秒"
+
+
+def format_eta_hms(text):
+    """仅转换已知 ETA 的时钟格式，保留约数标记和未知原因，不重新估算。"""
+    def convert(match):
+        days, hours, minutes, seconds = match.groups()
+        return format_duration_hms(int(days or 0) * 86400 + int(hours) * 3600
+                                   + int(minutes) * 60 + int(seconds))
+    return re.sub(r"(?<![\d:])(?:(\d+)天\s*)?(\d+):([0-5]\d):([0-5]\d)(?![\d:])",
+                  convert, str(text or ""))
+
+
 def password_speed(value):
     """仅在展示边界转换单位，后端数值及解析协议保持原样。"""
     return f"每秒 {max(0, value):,.1f}".removesuffix(".0") + " 个密码"

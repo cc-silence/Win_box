@@ -74,7 +74,7 @@ def _child(request, cancel, pipe, operation=None):
 
 
 def run_isolated(request, cancel, progress, operation=None):
-    """后台协调单个子进程；取消/总期限后给 5 秒清理，不在 UI 线程等待。"""
+    """后台协调单个子进程；断点任务给 30 秒保存宽限，其他任务 5 秒，不阻塞界面。"""
     if cancel.is_set():
         raise WordlistCancelled("字典任务已取消。")
     context = multiprocessing.get_context("spawn")
@@ -86,6 +86,7 @@ def run_isolated(request, cancel, progress, operation=None):
     forced = Event()
     timed_out = Event()
     watcher = None
+    cleanup_seconds = 30 if getattr(request, "resume_dir", "") else 5
 
     def supervise():
         awakened = cancel.wake.wait(request.timeout_seconds)
@@ -94,7 +95,7 @@ def run_isolated(request, cancel, progress, operation=None):
         if not awakened:
             timed_out.set()
         child_cancel.set()
-        process.join(5)
+        process.join(cleanup_seconds)
         if process.is_alive():
             forced.set()
             process.terminate()
@@ -121,7 +122,9 @@ def run_isolated(request, cancel, progress, operation=None):
         if forced.is_set():
             if timed_out.is_set():
                 raise IsolatedProcessTimeout("文件任务超过总期限，所属子进程已回收。")
-            raise RuntimeError("字典子进程未在 5 秒内响应停止，已强制回收；输出目录下可能保留本次 .wordlist- 暂存目录，请核对。")
+            detail = ("最近成功提交的进度保留，请继续任务或检查输出目录。" if getattr(request, "resume_dir", "")
+                      else "输出目录下可能保留本次 .wordlist- 暂存目录，请核对。")
+            raise RuntimeError(f"字典子进程未在 {cleanup_seconds} 秒内完成保存或清理，已强制回收；{detail}")
         if timed_out.is_set():
             raise TimeoutError("文件任务超过总期限；请缩小输入后重试。")
         if outcome == "result":

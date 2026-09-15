@@ -1,0 +1,514 @@
+[
+  {
+    "case": "system-proxy",
+    "exit_code": 0,
+    "title": "Example Domain",
+    "example_domain_loaded": true,
+    "network_denied": false,
+    "errors": [],
+    "proxy_config": [
+      {
+        "new_config": {
+          "bypass_list": [
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*"
+          ],
+          "from_system": true,
+          "single_proxy": [
+            "[127.0.0.1:1081]"
+          ]
+        }
+      },
+      {
+        "new_config": {
+          "bypass_list": [
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*"
+          ],
+          "from_system": true,
+          "single_proxy": [
+            "[127.0.0.1:1081]"
+          ]
+        }
+      }
+    ],
+    "tcp_connect": [
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:53995",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "local_address": "127.0.0.1:53996",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "local_address": "127.0.0.1:53997",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54006",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54010",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54014",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54016",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54018",
+        "remote_address": "127.0.0.1:1081"
+      }
+    ]
+  },
+  {
+    "case": "direct-request",
+    "exit_code": 0,
+    "title": "Example Domain",
+    "example_domain_loaded": true,
+    "network_denied": false,
+    "errors": [],
+    "proxy_config": [
+      {
+        "new_config": {
+          "bypass_list": [
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*"
+          ],
+          "from_system": true,
+          "single_proxy": [
+            "[127.0.0.1:1081]"
+          ]
+        }
+      },
+      {
+        "new_config": {
+          "bypass_list": [
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*"
+          ],
+          "from_system": true,
+          "single_proxy": [
+            "[127.0.0.1:1081]"
+          ]
+        }
+      },
+      {
+        "new_config": {
+          "bypass_list": [
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*"
+          ],
+          "from_system": true,
+          "single_proxy": [
+            "[127.0.0.1:1081]"
+          ]
+        }
+      }
+    ],
+    "tcp_connect": [
+      {
+        "local_address": "127.0.0.1:54067",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "local_address": "127.0.0.1:54068",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "local_address": "127.0.0.1:54069",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "local_address": "127.0.0.1:54070",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "local_address": "127.0.0.1:54071",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54084",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54086",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54089",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54093",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54095",
+        "remote_address": "127.0.0.1:1081"
+      }
+    ]
+  },
+  {
+    "case": "lan-direct",
+    "exit_code": 0,
+    "title": "192.168.11.1",
+    "example_domain_loaded": false,
+    "network_denied": true,
+    "errors": [
+      "ERR_NETWORK_ACCESS_DENIED"
+    ],
+    "proxy_config": [
+      {
+        "new_config": {
+          "bypass_list": [
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*"
+          ],
+          "from_system": true,
+          "single_proxy": [
+            "[127.0.0.1:1081]"
+          ]
+        }
+      },
+      {
+        "new_config": {
+          "bypass_list": [
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*"
+          ],
+          "from_system": true,
+          "single_proxy": [
+            "[127.0.0.1:1081]"
+          ]
+        }
+      },
+      {
+        "new_config": {
+          "bypass_list": [
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*"
+          ],
+          "from_system": true,
+          "single_proxy": [
+            "[127.0.0.1:1081]"
+          ]
+        }
+      }
+    ],
+    "tcp_connect": [
+      {
+        "address_list": [
+          "192.168.11.1:80"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54142",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "local_address": "127.0.0.1:54141",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "local_address": "127.0.0.1:54140",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "net_error": -138
+      },
+      {
+        "net_error": -138
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "address_list": [
+          "192.168.11.1:80"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "net_error": -138
+      },
+      {
+        "local_address": "127.0.0.1:54145",
+        "remote_address": "127.0.0.1:1081"
+      },
+      {
+        "address_list": [
+          "127.0.0.1:1081"
+        ],
+        "aliases": [],
+        "name_resolution_handle": 0
+      },
+      {
+        "local_address": "127.0.0.1:54153",
+        "remote_address": "127.0.0.1:1081"
+      }
+    ]
+  }
+]

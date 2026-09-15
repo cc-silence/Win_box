@@ -34,6 +34,7 @@ class ImportResult:
     owned: tuple = ()
     successful_sources: tuple = ()
     failed_sources: tuple = ()
+    skipped_names: tuple = ()
 
     def __iter__(self):
         yield self.targets

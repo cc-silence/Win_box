@@ -68,7 +68,7 @@ Maximize    ×î´ó»¯
         showInTaskbar="yes"
         singleInstance="yes"
         sysMenu="yes"
-        version="4.3"
+        version="4.4"
         windowState="normal"
     >
     <style>

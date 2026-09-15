@@ -16,19 +16,18 @@ _TRANSFER_RETRY_DELAY = 1.0
 def local_session_root():
     """返回本机抓包会话临时根目录，各任务会话子目录建在这里。
 
-    优先使用 `%LOCALAPPDATA%\\WinBox\\capture-work`，不可用时回退到系统临时目录。
-    会话中间产物（CSV、过滤表、快照）只放这里，不再直接堆进用户输出根目录；最终
-    产物由 finalize_result_file 另行搬运。副作用：确保目录存在。
+    主目录为软件根目录 `WinBox数据/capture-work`，不可写时受控降级到系统临时目录。
+    会话中间产物只放这里；最终产物由 finalize_result_file 另行搬运。副作用：确保目录存在。
     """
 
-    base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
-    root = Path(base) / "WinBox" / "capture-work"
+    from modules.config_manager import CAPTURE_WORK_DIR
     try:
-        root.mkdir(parents=True, exist_ok=True)
+        CAPTURE_WORK_DIR.mkdir(parents=True, exist_ok=True)
+        return CAPTURE_WORK_DIR
     except OSError:
         root = Path(tempfile.gettempdir()) / "winbox-capture-work"
         root.mkdir(parents=True, exist_ok=True)
-    return root
+        return root
 
 
 @dataclass(frozen=True)
