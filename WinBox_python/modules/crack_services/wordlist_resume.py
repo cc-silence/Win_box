@@ -1,6 +1,6 @@
 """去重恢复引擎：事务同时保存精确密码键与读取位置，原文件只读。"""
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
 import json
 import os
@@ -13,7 +13,8 @@ import time
 from . import wordlist_operations as engine
 from .wordlist_encoding import BOMS, encoding_of, raw_records, validate_marked_output
 from .wordlist_source_policy import skip_group, skipped_paths
-from .wordlist_resume_store import EntryBatch, output_rows
+from .wordlist_resume_store import EntryBatch
+from .wordlist_entry_store import open_entries, validate_storage
 
 
 _CHECKPOINT_SECONDS = 15 * 60.0
@@ -96,6 +97,7 @@ def inspect_checkpoint(request):
         except sqlite3.Error as exc:
             raise ValueError("暂停进度库无法读取；请检查输出目录。") from exc
         state = json.loads(row[0]) if row else {}
+    validate_storage(stage, state)
     source, offset = int(state.get("source", 0) or 0), max(0, int(state.get("offset", 0) or 0))
     sources = saved.get("sources") if isinstance(saved.get("sources"), list) else []
     raw_items = state.get("items")
@@ -186,7 +188,7 @@ def _run_resumable(request, cancel, callback):
         raise ValueError("暂停数据已丢失，不能继续；请停止旧任务后重新开始，原字典不受影响。")
     for suffix in ("-journal", "-wal", "-shm"):
         engine._plain_path(str(database) + suffix)
-    with _checkpoint_lock(stage), closing(sqlite3.connect(str(database))) as db:
+    with _checkpoint_lock(stage), closing(sqlite3.connect(str(database))) as db, ExitStack() as resources:
         if not marker.is_file():
             raise ValueError("暂停任务已被停止，不能继续；请重新开始。")
         db.set_progress_handler(lambda: int((cancel is not None and cancel.is_set())
@@ -226,19 +228,24 @@ def _run_resumable(request, cancel, callback):
             control.skip_source(record["path"], record["reason"])
         control.source_aliases = {int(key): value for key, value in state.get("source_aliases", {}).items()}
         previous_elapsed = state["elapsed"]
+        entries = open_entries(db, stage, state, request, sum(item[1][2] for item in groups[0]), bool(row))
+        resources.callback(entries.close)
 
         def commit():
+            state["counts"]["output_lines"] += entries.drain()
             state["elapsed"] = previous_elapsed + time.monotonic() - control.started
             state["skipped_sources"] = control.skipped_sources
             state["source_aliases"] = control.source_aliases
             state["line_issues"] = control.line_issues
+            entries.prepare(state)
             db.execute("INSERT OR REPLACE INTO state VALUES (1, ?)", (json.dumps(state),))
             db.commit()
+            entries.accept(state)
             # 数据库完整提交后才发布显示摘要；即使此处断电，旧摘要也只会略滞后。
             view = engine._plain_path(stage / "progress.json")
             pending_view = engine._plain_path(stage / "progress.json.tmp")
             with pending_view.open("w", encoding="utf-8") as view_stream:
-                json.dump({key: state.get(key) for key in ("owner", "source", "offset", "items")}, view_stream)
+                json.dump({key: state.get(key) for key in ("owner", "source", "offset", "items", "entry_storage", "entry_epoch")}, view_stream)
                 view_stream.flush()
                 os.fsync(view_stream.fileno())
             os.replace(pending_view, view)
@@ -261,12 +268,23 @@ def _run_resumable(request, cancel, callback):
             state["items"] = [[index, multiplicity] for index, _, multiplicity in representatives]
             commit()
         last_commit = time.monotonic()
+        def begin_read_eta():
+            remaining = sum(groups[0][index][1][2]
+                            for index, _ in state["items"][state["source"]:]) - state["offset"]
+            control.begin_eta("去重中", remaining)
+
+        begin_read_eta()
+        eta_done = 0
+        read_total = sum(groups[0][index][1][2] for index, _ in state["items"])
+        read_done = sum(groups[0][index][1][2] for index, _ in state["items"][:state["source"]])
         while state["source"] < len(state["items"]):
             index, multiplicity = state["items"][state["source"]]
             item = groups[0][index]
             state.setdefault("source_baseline", counts.copy())
-            batch = EntryBatch(request.memory_mb)
+            batch = EntryBatch(request.memory_mb, entries.workers)
             last_flush = time.monotonic()
+            source_offset = state["offset"]
+            source_missing = False
             try:
                 if not state["offset"]:
                     with engine._source(item) as source:
@@ -285,35 +303,52 @@ def _run_resumable(request, cancel, callback):
                         if engine._accept_record(key, request, item[0], state["line"], control, counts, multiplicity):
                             batch.add(key)
                         now = time.monotonic()
-                        if batch.full or state["line"] % EntryBatch.MAX_RECORDS == 0 or now - last_flush >= 0.75:
-                            counts["output_lines"] += batch.flush(db, index)
+                        if batch.full or state["line"] % batch.max_records == 0 or now - last_flush >= 0.75:
+                            counts["output_lines"] += entries.flush(batch, index, wait=False)
                             now = time.monotonic()
                             last_flush = now
                             if now - last_commit >= _CHECKPOINT_SECONDS:
                                 commit()
                                 last_commit = time.monotonic()
-                            control.report("去重中", state["offset"], item[1][2],
-                                           f"第 {state['source'] + 1}/{len(state['items'])} 个文件；已读取 {counts['input_lines']} 行，保留 {counts['output_lines']} 行。进度自动保存。")
-                counts["output_lines"] += batch.flush(db, index)
+                            control.report("去重中", read_done + state["offset"], read_total,
+                                           f"整批去重进度；{entries.workers} 个工作进程；正在处理第 {state['source'] + 1}/{len(state['items'])} 个文件：{item[0].name}；累计已读取 {counts['input_lines']} 行，已确认保留 {counts['output_lines']} 行。",
+                                           eta_current=eta_done + state["offset"] - source_offset)
+                counts["output_lines"] += entries.flush(batch, index)
             except (engine.WordlistCancelled, TimeoutError):
                 # 合作暂停发生在读取边界；先落盘已处理批次与同一偏移，再交回取消。
                 # SQL 内部已中断的事务不走此分支，仍由外层回退到上次已提交检查点。
                 db.set_progress_handler(None, 0)
-                counts["output_lines"] += batch.flush(db, index)
+                counts["output_lines"] += entries.flush(batch, index)
                 commit()
                 raise
             except engine.WordlistSourceMissing as exc:
-                db.execute("DELETE FROM entries WHERE tag=?", (index,))
+                source_missing = True
+                entries.remove_source(index)
                 counts.clear()
                 counts.update(state["source_baseline"])
                 control.line_issues.pop(str(item[0]), None)
                 _, retries = skip_group(index, groups[0], control, counts, exc)
                 position = state["source"] + 1
                 state["items"][position:position] = [[source, multiple] for source, _, multiple in retries]
-            state.pop("source_baseline", None)
+            baseline = state.pop("source_baseline", None)
+            completed_lines = state["line"]
+            eta_done += state["offset"] - source_offset
+            read_done += item[1][2]
             state.update(source=state["source"] + 1, offset=0, line=0)
             commit()
+            if not source_missing and control.callback is not None:
+                # 此事件不参与实时进度节流；所有分区与总检查点提交成功后才发布。
+                control.callback(dict(phase="去重中", current=read_done, total=read_total,
+                    detail=f"整批去重：已完成第 {state['source']}/{len(state['items'])} 个文件，进度已保存；结果稍后统一写出。",
+                    source_result=dict(event="dedup_committed", source_index=index,
+                    source=str(item[0]), ordinal=state["source"], total=len(state["items"]),
+                    lines=completed_lines, kept=counts["output_lines"] - baseline["output_lines"])))
+            if source_missing:
+                read_total = sum(groups[0][source][1][2] for source, _ in state["items"])
+                begin_read_eta()
+                eta_done = 0
 
+        entries.close()
         output = engine._plain_path(stage / "result")
         output.mkdir(exist_ok=True)
         names = ([Path("合并字典.txt")] if request.operation == "merge" and len(groups[0]) > 1
@@ -330,12 +365,13 @@ def _run_resumable(request, cancel, callback):
                 path.unlink(missing_ok=True)
         files = [path for _, path in tagged_files]
         written = 0
+        control.begin_eta("保存结果", counts["output_lines"])
         for tag, path in tagged_files:
             engine._plain_path(path)
             marked = False
-            with path.open("wb") as stream:
+            with path.open("wb") as stream, closing(entries.rows(tag)) as rows:
                 first = True
-                for key in output_rows(db, tag):
+                for key in rows:
                     control.check()
                     if first and any(key.startswith(bom) for bom, _, _ in BOMS):
                         stream.write(engine._UTF8_BOM)
@@ -344,7 +380,8 @@ def _run_resumable(request, cancel, callback):
                     stream.write(key + (b"\r\n" if key.endswith(b"\r") else b"\n"))
                     written += 1
                     if written % EntryBatch.MAX_RECORDS == 0:
-                        control.report("保存结果", written, counts["output_lines"], "去重进度已保存；中断后可以重新生成结果文件。")
+                        control.report("保存结果", written, counts["output_lines"], "去重进度已保存；中断后可以重新生成结果文件。",
+                                       eta_current=written)
                 stream.flush()
                 os.fsync(stream.fileno())
             if marked:
@@ -359,7 +396,9 @@ def _run_resumable(request, cancel, callback):
         result = dict(counts, output_dir=str(destination), files=[str(destination / path.name) for path in files],
                       removed_lines=counts["input_lines"] - counts["output_lines"],
                       elapsed_seconds=previous_elapsed + time.monotonic() - control.started,
-                      input_bytes=sum(item[1][2] for item in groups[0]))
+                      input_bytes=sum(item[1][2] for item in groups[0]),
+                      dedup_workers=entries.workers, dedup_worker_pids=list(entries.pids),
+                      dedup_cpu_seconds=entries.cpu_seconds)
         if control.skipped_sources:
             result["skipped_sources"] = control.skipped_sources
         if control.line_issues:

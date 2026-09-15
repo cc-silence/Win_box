@@ -88,6 +88,7 @@ class _Control:
         self.line_issues = {}
         self.allow_missing_sources = request.operation in ("auto", "merge")
         self.recovery_note = ""
+        self._eta = None
 
     def skip_source(self, path, reason):
         """记录来源级跳过原因，完成时统一告知，不回显密码正文。"""
@@ -101,12 +102,29 @@ class _Control:
         if time.monotonic() >= self.deadline:
             raise TimeoutError("字典任务超过期限；请提高超时或缩小输入后重试。")
 
-    def report(self, phase, current=0, total=0, detail="", force=False):
+    def begin_eta(self, phase, total):
+        """阶段内仅计本次尚待处理的工作量；恢复和计划变化后重新采样。"""
+        self._eta = (phase, max(0, total), time.monotonic())
+
+    def report(self, phase, current=0, total=0, detail="", force=False, eta_current=None):
         now = time.monotonic()
         if phase == "完成" or now - self.last >= 0.75:
             self.check()
             self.phase, self.last = phase, now
             if self.callback is not None:
+                if self._eta is not None and self._eta[0] == phase and eta_current is not None:
+                    _, work_total, started = self._eta
+                    elapsed = now - started
+                    done = max(0, min(work_total, eta_current))
+                    scope = "去重阶段" if phase == "去重中" else "写出阶段"
+                    if done > 0 and elapsed >= 0.75:
+                        seconds = math.ceil((work_total - done) * elapsed / done)
+                        remaining = f"{scope}剩余约 {format_duration_hms(seconds)}"
+                    else:
+                        remaining = f"{scope}剩余时间：正在估算"
+                    if phase == "去重中":
+                        remaining += "（不含结果写出）"
+                    detail = f"{remaining}\n{detail}"
                 self.callback(dict(phase=phase, current=int(current), total=int(total),
                                    detail=f"{detail}；耗时 {format_duration_hms(now - self.started)}"))
             self.check()

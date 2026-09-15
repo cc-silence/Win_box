@@ -16,6 +16,19 @@ from .wordlist_process import ProcessCancellation, run_isolated
 from .progress_metrics import format_duration_hms
 
 
+def _log_dedup_results(service, payload):
+    """只记录已提交的文件终态；普通实时快照不写成历史日志。"""
+    rows = payload.get("source_results", ())
+    if "source_result" in payload:
+        rows = (*rows, payload["source_result"])
+    for row in rows:
+        if row.get("event") == "dedup_committed":
+            service.log(
+                f"文件去重完成（第 {row['ordinal']}/{row['total']} 个实际处理文件）：{row['source']}；"
+                f"读取 {row['lines']} 行，保留 {row['kept']} 行。进度已保存，结果稍后统一写出。",
+                "success")
+
+
 class _WordlistWorker(QThread):
     """执行一个文件任务；结果在 run 返回后由 finished 交回服务线程。"""
 
@@ -41,7 +54,9 @@ class _WordlistWorker(QThread):
         """合并最新进度，最多一个通知在途；工作线程不等待界面确认。"""
         now = time.monotonic()
         with self._progress_lock:
-            self._latest_progress = {key: value for key, value in payload.items() if key != "source_result"}
+            latest = {key: value for key, value in payload.items() if key != "source_result"}
+            if latest:
+                self._latest_progress = latest
             if "source_result" in payload:
                 row = payload["source_result"]
                 self._source_results[row.get("source_index", row["source"])] = row
@@ -479,11 +494,15 @@ class WordlistToolsService(QObject):
     def _on_progress(self, worker, payload):
         if payload is None:
             payload = worker.take_progress()
-        if worker is not self._worker or self._snapshot["state"] != "running":
+        if worker is not self._worker:
+            return
+        _log_dedup_results(self, payload)
+        if self._snapshot["state"] != "running":
             return
         self._snapshot.update({key: payload[key] for key in ("current", "total", "detail") if key in payload})
         self._snapshot["phase"] = self._running_title + " · " + payload.get("phase", "")
-        self.log(f"{self._snapshot['phase']}：{self._snapshot['current']}/{self._snapshot['total']} {self._snapshot['detail']}")
+        if getattr(worker.request, "operation", "") not in ("auto", "merge"):
+            self.log(f"{self._snapshot['phase']}：{self._snapshot['current']}/{self._snapshot['total']} {self._snapshot['detail']}")
         self.snapshotChanged.emit(self.snapshot)
 
     @Slot()
@@ -496,6 +515,7 @@ class WordlistToolsService(QObject):
             self._finish_intake(worker)
             return
         latest = worker.take_progress()
+        _log_dedup_results(self, latest)
         self._snapshot.update({key: latest[key] for key in ("current", "total") if key in latest})
         cancelled = worker.cancelled or worker.cancel.is_set() or self._shutting_down
         state = "failed" if worker.error else "cancelled" if cancelled else "completed"

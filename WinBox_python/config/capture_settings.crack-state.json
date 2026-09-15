@@ -75,7 +75,7 @@
         "job_total": 0,
         "eta": "",
         "hw": "",
-        "average_speed": 0.0,
+        "average_speed": 0,
         "phase_id": "",
         "counter_unit": "hashes",
         "speed_unit": "H/s",
@@ -87,7 +87,7 @@
         "workers": "",
         "memory_capacity": ""
       },
-      "elapsed_seconds": 0.0,
+      "elapsed_seconds": 0,
       "attempt": 6,
       "found_dictionary": "",
       "processed": false,
@@ -121,7 +121,7 @@
         "job_total": 0,
         "eta": "",
         "hw": "",
-        "average_speed": 0.0,
+        "average_speed": 0,
         "phase_id": "",
         "counter_unit": "hashes",
         "speed_unit": "H/s",
@@ -133,7 +133,7 @@
         "workers": "",
         "memory_capacity": ""
       },
-      "elapsed_seconds": 0.0,
+      "elapsed_seconds": 0,
       "attempt": 6,
       "found_dictionary": "",
       "processed": false,
@@ -167,7 +167,7 @@
         "job_total": 0,
         "eta": "",
         "hw": "",
-        "average_speed": 0.0,
+        "average_speed": 0,
         "phase_id": "",
         "counter_unit": "hashes",
         "speed_unit": "H/s",
@@ -294,12 +294,12 @@
     {
       "group_id": "c2cbb1ffb3f84319a1d34b35f9f14aa2",
       "name": "2",
-      "expanded": true
+      "expanded": false
     },
     {
       "group_id": "3f776f7762b248f9959bfc020ff49f2b",
       "name": "1",
-      "expanded": false
+      "expanded": true
     }
   ],
   "root_order": [
@@ -307,5 +307,5 @@
     "3f776f7762b248f9959bfc020ff49f2b",
     "58900ba0291f4385b5a746b7e6ef5b14"
   ],
-  "revision": 1789432583860604100
+  "revision": 1789441523584959600
 }

@@ -242,6 +242,7 @@ class WordlistToolsPage(QWidget):
         self.status.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         self.status_scroll.setWidget(self.status)
+        self.status_scroll.setMinimumHeight(2 * self.status_scroll.minimumSizeHint().height())
         status_layout.addWidget(self.status_scroll, 1)
         self.progress = QProgressBar(self.status_pane)
         self.progress.setObjectName("wordlistToolsProgressBar")
@@ -379,6 +380,8 @@ class WordlistToolsPage(QWidget):
             "拖入文本文件或文件夹（递归查找 TXT/LST/DIC/WORDLIST）；Ctrl/Shift 可多选，Delete 只移除引用。",
             lambda: self._clear_inputs(key), minimum_height=minimum_height,
             can_edit=self._can_edit_inputs)
+        widget.setContextMenuPolicy(Qt.CustomContextMenu)
+        widget.customContextMenuRequested.connect(lambda position: self._source_menu(widget, position))
         root.addWidget(card)
         panel = widget.parentWidget()
         self._panels[key] = panel
@@ -387,6 +390,27 @@ class WordlistToolsPage(QWidget):
             self.input_panel = panel
             self._input_action_buttons = widget.action_buttons
         return card, widget
+
+    def _source_menu(self, widget, position):
+        """定位右击的确切文件，运行和恢复期间也允许只读查看所在位置。"""
+        from modules.dialog_theme import create_themed_menu, detect_light_theme
+        from modules.platform_services.windows_shortcuts import select_file_in_explorer
+        item = widget.itemAt(position)
+        if item is None:
+            return
+        path = str(item.data(Qt.UserRole) or "")
+        if not path:
+            return
+        menu = create_themed_menu(widget, detect_light_theme(widget))
+        try:
+            locate = menu.addAction("打开文件所在位置")
+            if menu.exec(widget.viewport().mapToGlobal(position)) == locate:
+                try:
+                    select_file_in_explorer(Path(path))
+                except (OSError, ValueError) as exc:
+                    MessageDialog("定位字典失败", str(exc), self.window()).exec()
+        finally:
+            menu.deleteLater()
 
     def _load_preferences(self):
         data = self.service.preferences

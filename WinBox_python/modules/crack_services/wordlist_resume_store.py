@@ -8,8 +8,10 @@ class EntryBatch:
 
     MAX_RECORDS = 8192
 
-    def __init__(self, memory_mb):
-        self.limit = min(8 * 1024 * 1024, memory_mb * 1024 * 1024 // 8)
+    def __init__(self, memory_mb, workers=1):
+        self.max_records = self.MAX_RECORDS * max(1, workers)
+        self.limit = min(32 * 1024 * 1024 if workers > 1 else 8 * 1024 * 1024,
+                         memory_mb * 1024 * 1024 // 8)
         self.keys = {}
         self.bytes = 0
 
@@ -20,7 +22,7 @@ class EntryBatch:
 
     @property
     def full(self):
-        return len(self.keys) >= self.MAX_RECORDS or self.bytes >= self.limit
+        return len(self.keys) >= self.max_records or self.bytes >= self.limit
 
     def flush(self, db, tag):
         """排序只覆盖有界小批次，提高索引局部性；完整字节唯一约束仍最终判重。"""

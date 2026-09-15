@@ -2,7 +2,7 @@
   "version": 2,
   "last_tab": "crack",
   "crack": {
-    "last_tab": "work",
+    "last_tab": "tools",
     "hashcat_path": "{APP_DIR}\\bin\\hashcat\\hashcat.exe",
     "compute_mode": "cpu",
     "gpu_device": "",
