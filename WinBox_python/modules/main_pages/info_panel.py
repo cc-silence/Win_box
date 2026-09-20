@@ -61,7 +61,7 @@ class InfoPanel(QFrame):
         self.info_box.setAttribute(Qt.WA_StyledBackground, True)
         self.info_box.setReadOnly(True)
         self._info_interaction_flags = self.info_box.textInteractionFlags()
-        self.info_box.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self.info_box))
+        self.info_box.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self.info_box, inset_track=True))
         # 抓包信息按窗口宽度自动换行，横向滚动条没有实际用途，因此不创建也不预留槽位。
         # 下载和更新页继续使用原有横向自动隐藏滚动条，避免改变既有日志布局。
         if self._floating_zoom_controls:

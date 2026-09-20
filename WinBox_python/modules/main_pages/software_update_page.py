@@ -410,6 +410,12 @@ class SoftwareUpdatePage(QFrame):
         )
         return self._is_windows_patch_update(update_config)
 
+    def _on_update_progress(self, software_id, text):
+        """接收后台脚本进度标记行，在信息窗口实时显示，避免长时间无反馈被误认为卡死。"""
+        row_data = self.row_by_id.get(software_id)
+        name = row_data.get("name", "") if row_data else ""
+        self._append_info(f"{name}：{text}" if name else text)
+
     def _on_update_finished(self, software_id, success, message, log_path="", restart_reasons=None):
         """接收后台更新结果，保存日志路径并刷新同一软件的所有状态栏。
 

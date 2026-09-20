@@ -9,8 +9,17 @@
 限制：保留槽位模式依赖透明轨道样式，否则宿主背景会在预留区域显示出来。
 """
 
+from functools import lru_cache
+
 from PySide6.QtCore import QEvent, QEasingCurve, QPropertyAnimation, Qt, QTimer
 from PySide6.QtWidgets import QAbstractScrollArea, QGraphicsOpacityEffect, QScrollBar
+
+
+@lru_cache(maxsize=1)
+def _inset_stylesheet():
+    """所有需要端部留白的滚动条共享几何样式，配色仍由当前主题提供。"""
+    from modules.config_manager import THEMES_DIR
+    return (THEMES_DIR / "scrollbar_inset.qss").read_text(encoding="utf-8")
 
 
 class AutoHideScrollBar(QScrollBar):
@@ -19,8 +28,11 @@ class AutoHideScrollBar(QScrollBar):
     def __init__(self, *args, **kwargs):
         # 表格和网格需要稳定宽度，列表和文本输入框则可在隐藏时释放轨道区域。
         self._reserve_space = bool(kwargs.pop("reserve_space", True))
+        inset_track = bool(kwargs.pop("inset_track", False))
         super().__init__(*args, **kwargs)
         self.setObjectName("autoHideScrollBar")
+        if inset_track:
+            self.setStyleSheet(_inset_stylesheet())
         self._revealed = False
         self._mouse_inside = False
         self._dragging = False

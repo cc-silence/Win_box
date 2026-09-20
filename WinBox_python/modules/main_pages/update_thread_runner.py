@@ -23,6 +23,7 @@ def start_update_worker(page, row_data):
     worker = UpdateWorker(row_data, page.software_manager)
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
+    worker.progress.connect(page._on_update_progress)
     worker.finished.connect(page._on_update_finished)
     worker.finished.connect(thread.quit)
     worker.finished.connect(worker.deleteLater)

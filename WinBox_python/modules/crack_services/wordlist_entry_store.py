@@ -36,6 +36,7 @@ def validate_storage(stage, state):
         return
     if (not isinstance(storage, dict) or storage.get("kind") != "crc32-v1"
             or type(storage.get("shards")) is not int or not 2 <= storage["shards"] <= 16
+            or storage.get("layout", "tagged-v1") not in ("tagged-v1", "membership-v1")
             or type(state.get("entry_epoch", 0)) is not int or state.get("entry_epoch", 0) < 0):
         raise ValueError("多进程去重进度格式无效；请取消旧任务后重新开始。")
     from .wordlist_operations import _plain_path
@@ -77,16 +78,25 @@ class SerialEntries:
         return output_rows(self.db, tag)
 
 
-def open_entries(db, stage, state, request, total_bytes, existing):
+def open_entries(db, stage, state, request, total_bytes, existing, membership=False,
+                 recovery_progress=None, recovery_deadline=None, work_progress=None):
     """选择一次存储格式；继续任务只改变进程数，不改变分区映射。"""
     workers, cache_kib = resource_plan(request, total_bytes)
     fresh = not existing
+    planned = dict(state)
     if "entry_storage" not in state:
         if existing or workers < 2:
             return SerialEntries(db)
-        state["entry_storage"] = {"kind": "crc32-v1", "shards": min(16, max(4, workers))}
-        state["entry_epoch"] = 0
+        planned["entry_storage"] = {"kind": "crc32-v1", "shards": min(16, max(4, workers))}
+        if membership:
+            planned["entry_storage"]["layout"] = "membership-v1"
+        planned["entry_epoch"] = 0
     else:
         validate_storage(stage, state)
     db.execute("PRAGMA cache_size=-2048")
-    return ParallelEntries(stage, state, workers, cache_kib, request.performance, fresh)
+    entries = ParallelEntries(stage, planned, workers, cache_kib, request.performance, fresh,
+                              recovery_progress, recovery_deadline, work_progress)
+    # 所有分区就绪后才发布布局；初始化中暂停不能保存一份缺分区的检查点。
+    state["entry_storage"] = planned["entry_storage"]
+    state["entry_epoch"] = planned["entry_epoch"]
+    return entries

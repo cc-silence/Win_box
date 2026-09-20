@@ -41,7 +41,7 @@ def _interrupted_writer(request, sender):
     try:
         with patch.object(resume, "_CHECKPOINT_SECONDS", 0), patch.object(resume, "raw_records", records), \
                 patch.object(resume.sqlite3, "connect", open_database):
-            run_wordlist_operation(request, None, None)
+            resume._run_resumable(request, None, None)
     except Exception as exc:
         sender.send(("error", repr(exc)))
     finally:
@@ -150,7 +150,7 @@ class BatchRecoveryTests(unittest.TestCase):
             out = root / "out"
             stage = out / (".wordlist-resume-" + "b" * 32)
             request = WordlistRequest("auto", (str(source),), str(out), resume_dir=str(stage))
-            result = run_wordlist_operation(request, None, None)
+            result = resume._run_resumable(request, None, None)
             for text in ("{", json.dumps(dict(owner=stage.name, source="wrong", offset=0))):
                 (stage / "progress.json").write_text(text, encoding="utf-8")
                 with patch.object(resume.sqlite3, "connect", side_effect=AssertionError("no UI database access")):

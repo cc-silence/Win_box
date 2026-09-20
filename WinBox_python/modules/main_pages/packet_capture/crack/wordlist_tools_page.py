@@ -2,11 +2,10 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QUrl, Slot
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QHBoxLayout,
+from PySide6.QtCore import QEvent, Qt, Slot
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QListWidgetItem, QProgressBar, QScrollArea,
-                               QSizePolicy, QSpinBox, QSplitter, QVBoxLayout, QWidget)
+                               QSizePolicy, QSpacerItem, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
 from modules.common_widgets.bounce_scroll_area import BounceScrollArea
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
@@ -16,6 +15,7 @@ from modules.crack_services.progress_metrics import format_duration_hms
 from modules.main_pages.page_action_buttons import create_page_icon_button, create_page_text_button
 from ..ui_helpers import create_capture_card, create_form_row, create_path_row, set_row_visible
 from .crack_settings_page import add_source_file_list
+from .wordlist_tools_widgets import CompareDedupCheckBox
 
 
 class WordlistToolsPage(QWidget):
@@ -54,9 +54,11 @@ class WordlistToolsPage(QWidget):
         self.right_splitter.setChildrenCollapsible(False)
         right_layout.addWidget(self.right_splitter, 1)
         self.right_splitter.addWidget(info_panel)
-        self.status_pane = QWidget(self.right_splitter)
+        self.status_pane = QFrame(self.right_splitter)
+        self.status_pane.setObjectName("captureCard")
+        self.status_pane.setAttribute(Qt.WA_StyledBackground, True)
         status_layout = QVBoxLayout(self.status_pane)
-        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setContentsMargins(8, 6, 8, 6)
         self.right_splitter.addWidget(self.status_pane)
         self.right_splitter.setStretchFactor(0, 1)
         self.right_splitter.setStretchFactor(1, 0)
@@ -85,6 +87,7 @@ class WordlistToolsPage(QWidget):
         self.operation = QComboBox(card)
         self.operation.setObjectName("captureComboBox")
         for label, key in (("多文件自动去重", "auto"), ("合并去重", "merge"), ("多文件对比去重", "compare"),
+                           ("字典过滤", "filter"),
                            ("字典合并", "concatenate"), ("字典拆分", "split")):
             self.operation.addItem(label, key)
         layout.addLayout(create_form_row(card, "处理方式", self.operation,
@@ -118,9 +121,12 @@ class WordlistToolsPage(QWidget):
         self.target_card, self.targets = self._build_list(
             options_layout, "目标字典", "要过滤并另存结果的字典，可多选添加或拖入文件，原文件不变。",
             "targets", minimum_height=200)
-        self.compare_inner_dedup = QCheckBox("同时进行内部核对去重", self.target_card)
-        self.compare_inner_dedup.setToolTip("勾选后，目标字典之间也按多文件自动去重规则去重，再去掉参考字典中已有的密码，结果另存。")
-        self.target_card.layout().addWidget(self.compare_inner_dedup)
+        self.compare_inner_dedup = CompareDedupCheckBox(self.target_card)
+        self.compare_inner_dedup.setToolTip("勾选后，先去掉参考字典中已有的密码，再按优先保留设置去除目标文件内及目标文件之间的重复。位数限制、汉字过滤仍按各自开关生效；参考原文件不变，结果另存。")
+        self.targets.action_layout.addWidget(self.compare_inner_dedup, 0, Qt.AlignVCenter)
+        self._compare_footer_space = QSpacerItem(0, 0, QSizePolicy.Minimum, QSizePolicy.Fixed)
+        self.inputs.action_layout.addItem(self._compare_footer_space)
+        self.compare_inner_dedup.preferredHeightChanged.connect(self._sync_compare_footer)
 
         self.options_card, layout = create_capture_card(self.content, "输出与资源", "临时文件放在输出目录下；大字典需要足够的磁盘空间。")
         self.options_card_layout = layout
@@ -203,6 +209,9 @@ class WordlistToolsPage(QWidget):
             "每次在此目录下创建唯一结果子目录；临时文件也放在此处，结束后清理。")
         layout.addLayout(self.output_row)
         self.after_action = QComboBox(self.options_card)
+        self.save_removed = QCheckBox("保存重复及过滤内容（用于核对）", self.options_card)
+        self.save_removed.setToolTip("用于去重和字典过滤。开启后按来源分别保存移除内容；字典过滤只保存过滤行，不去重。对比模式只保存目标字典移除的内容，内部去重开关不影响此选项。会增加磁盘占用和写入时间；过滤行及编码异常行保留原始字节，过滤文件沿用来源编码。")
+        layout.addWidget(self.save_removed)
         self.after_action.setObjectName("captureComboBox")
         for label, key in (("无操作", "none"), ("关机", "shutdown"), ("睡眠", "sleep")):
             self.after_action.addItem(label, key)
@@ -225,12 +234,17 @@ class WordlistToolsPage(QWidget):
         layout.addWidget(self.inline_container)
         self.inline_container.hide()
         layout.addStretch(1)
+        self.storage_hint = QLabel(self.options_card)
+        self.storage_hint.setObjectName("captureDescription")
+        self.storage_hint.setWordWrap(True)
+        layout.addWidget(self.storage_hint)
         options_layout.addWidget(self.options_card, 1)
         root.addStretch(0)
 
         # 进度跟随右侧信息窗口；操作按钮仍固定在左侧滚动表单外。
         # 状态区可拖拽高度（纵向分隔条）、支持鼠标复制；内容过长时纵向滚动。
         self.status_scroll = QScrollArea(self.status_pane)
+        self.status_scroll.setObjectName("captureScrollArea")
         self.status_scroll.setWidgetResizable(True)
         self.status_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.status_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -242,7 +256,9 @@ class WordlistToolsPage(QWidget):
         self.status.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         self.status_scroll.setWidget(self.status)
-        self.status_scroll.setMinimumHeight(2 * self.status_scroll.minimumSizeHint().height())
+        self.status.setAutoFillBackground(False)
+        self.status_scroll.viewport().setAutoFillBackground(False)
+        self.status_scroll.setMinimumHeight(2 * self.status_scroll.minimumSizeHint().height() - 12)
         status_layout.addWidget(self.status_scroll, 1)
         self.progress = QProgressBar(self.status_pane)
         self.progress.setObjectName("wordlistToolsProgressBar")
@@ -251,7 +267,7 @@ class WordlistToolsPage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(8)
         self.start_button = create_page_text_button(self, "开始处理", "按当前设置处理字典。有暂停任务时从最近保存的位置继续；请保持原字典和输出目录不变。")
-        self.pause_button = create_page_text_button(self, "暂停", "仅两种去重方式支持。每 15 分钟、文件完成及主动暂停时保存进度；死机后从最后成功保存的位置重算未提交部分。保留进度并释放计算资源，重启后可以继续；暂停数据占用输出目录空间。每次连续运行最多 24 小时，到时保留进度。")
+        self.pause_button = create_page_text_button(self, "暂停", "自动去重、合并去重和对比去重支持。每 15 分钟、文件完成及主动暂停时保存进度；死机后从最后成功保存的位置重算未提交部分。保留进度并释放计算资源，重启后可以继续；暂停数据占用输出目录空间。每次连续运行最多 24 小时，到时保留进度。")
         self.stop_button = create_page_text_button(self, "取消任务", "取消后将放弃本次任务并删除临时文件和已保存进度；原字典和以前的结果保留。想稍后继续请点暂停。")
         self.open_button = create_page_text_button(self, "打开结果目录", "处理时打开工作中目录；完成后打开实际生成的结果目录。")
         for button in (self.start_button, self.pause_button, self.stop_button, self.open_button):
@@ -281,7 +297,7 @@ class WordlistToolsPage(QWidget):
             widget.currentIndexChanged.connect(self._save_preferences)
         self.min_length.valueChanged.connect(self.max_length.setMinimum)
         self.max_length.valueChanged.connect(self.min_length.setMaximum)
-        for widget in (self.filter_length, self.filter_chinese, self.compare_inner_dedup, self.dedup_keep_large, self.dedup_keep_small):
+        for widget in (self.filter_length, self.filter_chinese, self.compare_inner_dedup, self.dedup_keep_large, self.dedup_keep_small, self.save_removed):
             widget.toggled.connect(self._save_preferences)
         for widget in (self.memory_mb, self.split_parts, self.split_size_mb, self.min_length, self.max_length):
             widget.valueChanged.connect(self._save_preferences)
@@ -295,6 +311,7 @@ class WordlistToolsPage(QWidget):
         self.service.snapshotChanged.connect(self.apply_snapshot)
         self.service.preferencesChanged.connect(self._reload_source_lists)
         self.service.messageGenerated.connect(self._append_message)
+        self.service.directoryOpened.connect(self._directory_opened)
         for entry in self.service.messages:
             self._append_message(*entry)
         self.apply_snapshot(self.service.snapshot)
@@ -366,6 +383,13 @@ class WordlistToolsPage(QWidget):
         finally:
             self._syncing_height = False
 
+    def _sync_compare_footer(self, height):
+        """双列表按钮行使用相同行高；离开对比模式不改变原来的单列表布局。"""
+        height = height if self.operation.currentData() == "compare" else 0
+        if self._compare_footer_space.sizeHint().height() != height:
+            self._compare_footer_space.changeSize(0, height, QSizePolicy.Minimum, QSizePolicy.Fixed)
+            self.inputs.action_layout.invalidate()
+
     def _build_list(self, root, title, description, key, minimum_height=200):
         """装配多选列表，外部拖放复用既有字典列表组件。"""
         card, layout = create_capture_card(self.content, title, description)
@@ -424,7 +448,7 @@ class WordlistToolsPage(QWidget):
             getattr(self, key).setValue(data[key])
         self.min_length.setMaximum(data["max_length"])
         self.max_length.setMinimum(data["min_length"])
-        for key in ("filter_length", "filter_chinese", "compare_inner_dedup"):
+        for key in ("filter_length", "filter_chinese", "compare_inner_dedup", "save_removed"):
             getattr(self, key).setChecked(data[key])
         prefer_large = bool(data.get("dedup_prefer_large", True))
         self.dedup_keep_large.setChecked(prefer_large)
@@ -447,9 +471,10 @@ class WordlistToolsPage(QWidget):
     def collect_preferences(self):
         """收集视图输入，规范化和持久化统一交给服务。"""
         data = {key: getattr(self, key).value() for key in ("memory_mb", "split_parts", "split_size_mb", "min_length", "max_length")}
-        data.update({key: getattr(self, key).isChecked() for key in ("filter_length", "filter_chinese", "compare_inner_dedup")})
+        data.update({key: getattr(self, key).isChecked() for key in ("filter_length", "filter_chinese", "compare_inner_dedup", "save_removed")})
         data["dedup_prefer_large"] = bool(self.dedup_keep_large.isChecked())
         data.update(operation=self.operation.currentData(), split_mode=self.split_mode.currentData(),
+                    target=self.service.preferences.get("target", "") if self.service.has_resume else "",
                     after_action=self.after_action.currentData(),
                     resume_dir=self.service.preferences.get("resume_dir", ""),
                     output_dir=self.output_dir.text().strip(),
@@ -471,7 +496,20 @@ class WordlistToolsPage(QWidget):
 
     def _update_mode(self):
         mode = self.operation.currentData()
-        filtering = mode in ("auto", "merge", "compare")
+        self.storage_hint.setText(
+            "去重会生成较多中间文件。每 1 GB 字典建议预留约 6 GB 可用空间；"
+            "保存核对内容或多次分区时可能需要更多，并非固定最低值。"
+            "完成或取消后清理临时文件，暂停时保留。"
+            if mode in ("auto", "merge") else
+            "处理中会生成中间文件，请为结果和临时文件预留足够的可用空间。")
+        filtering = mode in ("auto", "merge", "compare", "filter")
+        if mode == "filter":
+            self.storage_hint.setText("过滤时边读边写结果，不生成去重分区；请为结果预留接近原字典总大小的可用空间。暂停保留进度，完成或取消后清理临时文件。")
+        self.save_removed.setText("保存过滤内容（用于核对）" if mode == "filter" else "保存重复及过滤内容（用于核对）")
+        self.save_removed.setVisible(filtering)
+        self.save_removed.setEnabled(filtering and not self.service.is_busy and not self.service.has_resume)
+        self.dedup_keep_large.setVisible(mode != "filter")
+        self.dedup_keep_small.setVisible(mode != "filter")
         self.filter_length.setEnabled(filtering)
         self.filter_chinese.setEnabled(filtering)
         self.min_length.setEnabled(filtering and self.filter_length.isChecked())
@@ -482,6 +520,7 @@ class WordlistToolsPage(QWidget):
             "auto": "分别去重多个字典，重复密码按优先保留设置只保留一次，每份另存结果，原文件不变。",
             "split": "把每个字典拆成多个小文件，可按份数或每份大小拆分，原文件不变。",
             "compare": "去掉每个目标字典中参考字典里已有的密码，每份目标另存到输出目录，原文件不变。",
+            "filter": "只按勾选的位数、汉字规则过滤；保留重复内容及原顺序，每份字典另存结果，原文件不变。",
         }
         self.rules.setText(instructions[mode])
         compare = mode == "compare"
@@ -509,6 +548,7 @@ class WordlistToolsPage(QWidget):
                 self.pair.setStretch(self.pair.indexOf(self.options), 1)
         self.target_card.setVisible(compare)
         self.compare_inner_dedup.setVisible(compare)
+        self._sync_compare_footer(self.compare_inner_dedup.heightForWidth(self.compare_inner_dedup.width()))
         self.input_card.findChild(QLabel, "captureGroupTitle").setText("参考字典（只读）" if compare else "待处理字典")
         if compare:
             if self.performance.parent() is not self.inline_container:
@@ -602,6 +642,9 @@ class WordlistToolsPage(QWidget):
         size = self.split_mode.currentData() == "size"
         for row, visible in zip(self.split_rows, (split, split and not size, split and size)):
             set_row_visible(row, visible)
+        self.storage_hint.setVisible(filtering)
+        if self._options_desc:
+            self._options_desc.setVisible(filtering)
 
     def _save_layout(self, *_):
         """布局偏好独立于冻结任务，可在执行期间调整。"""
@@ -730,20 +773,21 @@ class WordlistToolsPage(QWidget):
         running = self.service.has_running_task and snapshot["state"] == "running"
         resume_ready = resumable and not busy
         locked = busy or resumable
-        for card in (self.mode_card, self.target_card):
-            card.setEnabled(not locked)
+        self.mode_card.setEnabled(not locked)
+        self.compare_inner_dedup.setEnabled(not locked)
         self.options_card.setEnabled(True)
         for widget in (self.output_dir, self.output_button, self.split_mode, self.split_parts, self.split_size_mb):
             widget.setEnabled(not locked)
         for widget in (self.performance, self.memory_mb):
             widget.setEnabled(not busy)
         self.after_action.setEnabled(not self.service._shutting_down)
+        self.save_removed.setEnabled(not locked and self.operation.currentData() in ("auto", "merge", "compare", "filter"))
         for buttons in self._list_action_buttons.values():
             for button in buttons:
                 button.setEnabled(not locked)
         self.start_button.setEnabled(not busy and not resumable)
         self.start_button.setText("开始处理")
-        self.pause_button.setEnabled(running or resume_ready)
+        self.pause_button.setEnabled((running and resumable) or resume_ready)
         self.pause_button.setText(
             "继续" if resume_ready else
             "正在暂停" if snapshot["state"] == "pausing" else "暂停")
@@ -772,11 +816,16 @@ class WordlistToolsPage(QWidget):
         self.open_button.setEnabled(working)
 
     def _open_result(self):
-        directory = self.service.working_directory
-        if not directory:
-            return
-        if not Path(directory).is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(directory)):
-            MessageDialog("打开目录失败", f"目录不可用：{directory}。请检查是否已移动或删除。", self.window()).exec()
+        try:
+            self.service.open_directory_async()
+        except (OSError, ValueError) as exc:
+            MessageDialog("打开目录失败", str(exc), self.window()).exec()
+
+    @Slot(str, str)
+    def _directory_opened(self, directory, error):
+        """仅主线程显示明确失败；系统收到打开请求不等于 Explorer 已绘制完成。"""
+        if error:
+            MessageDialog("打开目录失败", error, self.window()).exec()
 
     def dispose(self):
         """断开长期服务订阅；页面消失不会停止任务。"""
@@ -791,5 +840,6 @@ class WordlistToolsPage(QWidget):
         self.service.snapshotChanged.disconnect(self.apply_snapshot)
         self.service.preferencesChanged.disconnect(self._reload_source_lists)
         self.service.messageGenerated.disconnect(self._append_message)
+        self.service.directoryOpened.disconnect(self._directory_opened)
         self.stop_button.clicked.disconnect(self._confirm_cancel)
         self.pause_button.clicked.disconnect(self._pause_or_resume)

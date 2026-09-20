@@ -10,11 +10,14 @@ import zlib
 from .wordlist_encoding import BOMS
 from .wordlist_parallel_worker import shard_path, writer_main
 
+_RESPONSE_TIMEOUT = 120.0
+
 
 class ParallelEntries:
     """保持来源处理顺序，批内分区并行；所有子进程共享任务的内存预算。"""
 
-    def __init__(self, stage, state, workers, cache_kib, performance, fresh=False):
+    def __init__(self, stage, state, workers, cache_kib, performance, fresh=False,
+                 recovery_progress=None, recovery_deadline=None, work_progress=None):
         self.stage, self.state = stage, state
         self.shards = state["entry_storage"]["shards"]
         self.workers = min(workers, self.shards)
@@ -25,12 +28,17 @@ class ParallelEntries:
         self.pids, self.cpu_seconds = [], 0.0
         self.closed = False
         ctx = multiprocessing.get_context("spawn")
+        self._stop = ctx.RawValue("b", 0)
+        self._recovery_progress = recovery_progress
+        self._recovery_deadline = recovery_deadline
+        self._work_progress = work_progress
         try:
             for worker in range(self.workers):
                 parent, child = ctx.Pipe()
                 process = ctx.Process(target=writer_main, args=(child, stage,
                     list(range(worker, self.shards, self.workers)), self.epoch,
-                    sorted(self.invalid), cache_kib // self.workers, fresh, performance))
+                    sorted(self.invalid), cache_kib // self.workers, fresh, performance,
+                    state["entry_storage"].get("layout", "tagged-v1"), self._stop))
                 try:
                     process.start()
                 except BaseException:
@@ -39,21 +47,28 @@ class ParallelEntries:
                     raise
                 child.close()
                 self.children.append((process, parent))
-            self.pids = self._receive(range(self.workers))
+            self.pids = self._receive(range(self.workers), recovering=True)
         except BaseException:
             self.close()
             raise
 
-    def _receive(self, indices):
+    def _receive(self, indices, *, recovering=False):
         """同时监督响应和退出句柄，错误不能被误认为一个空的成功批次。"""
         pending = set(indices)
         replies = {}
-        deadline = time.monotonic() + 120
+        deadlines = dict.fromkeys(pending, time.monotonic() + _RESPONSE_TIMEOUT)
+        activity = {}
         while pending:
+            deadline = min(deadlines[index] for index in pending)
+            if recovering and self._recovery_deadline is not None:
+                deadline = min(deadline, self._recovery_deadline)
             handles = [handle for index in pending for handle in
                        (self.children[index][1], self.children[index][0].sentinel)]
-            ready = wait(handles, max(0, deadline - time.monotonic()))
+            remaining = deadline - time.monotonic()
+            ready = wait(handles, remaining) if remaining > 0 else []
             if not ready:
+                if recovering:
+                    raise RuntimeError("去重分区恢复无响应或超过任务期限，最近成功保存的进度保留。")
                 raise RuntimeError("去重分区响应超时，最近成功保存的进度保留。")
             for index in tuple(pending):
                 process, pipe = self.children[index]
@@ -62,6 +77,16 @@ class ParallelEntries:
                         ok, value = pipe.recv()
                     except (EOFError, OSError) as exc:
                         raise RuntimeError("去重分区意外退出，最近成功保存的进度保留。") from exc
+                    if ok is None:
+                        token = (value["shard"], value["phase"], value["steps"])
+                        if token != activity.get(index):
+                            activity[index] = token
+                            # 只认可分区切换或实际 SQLite 工作推进；一个进程不能替另一个续期。
+                            deadlines[index] = time.monotonic() + _RESPONSE_TIMEOUT
+                            callback = (self._recovery_progress if recovering else self._work_progress)
+                            if callback is not None:
+                                callback(dict(value, total=self.shards))
+                        continue
                     if not ok:
                         raise RuntimeError(f"去重分区失败：{value}")
                     replies[index] = value
@@ -100,6 +125,22 @@ class ParallelEntries:
         batch.bytes = 0
         return inserted + (self.drain() if wait else 0)
 
+    def matching(self, keys, remember=False):
+        """并行查询完整字节；可将本批剩余候选纳入后续目标的判重索引。"""
+        self.drain()
+        groups = [{} for _ in range(self.workers)]
+        for key in set(keys):
+            shard = zlib.crc32(key) % self.shards
+            groups[shard % self.workers].setdefault(shard, []).append(key)
+        active = []
+        for index, group in enumerate(groups):
+            if group:
+                self.children[index][1].send(("match", (remember, group)))
+                active.append(index)
+        replies = self._receive(active)
+        self.cpu_seconds += sum(reply[1] for reply in replies)
+        return {key for reply in replies for key in reply[0]}
+
     def remove_source(self, tag):
         # 删除先记在总检查点中，避免分区先删成功而总进度仍停在旧来源。
         self.drain()
@@ -123,6 +164,7 @@ class ParallelEntries:
         if self.closed:
             return
         self.closed = True
+        self._stop.value = 1
         for process, pipe in self.children:
             if process.is_alive():
                 try:

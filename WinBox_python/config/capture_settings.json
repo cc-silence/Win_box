@@ -80,6 +80,7 @@
     ],
     "selected_dictionary_presets": [
       "default",
+      "74ca74fe279a4c7a8264b309c8580a2a",
       "5fc6cb95f9734d8e8b6adec2e346d7f7",
       "96456323cf7945e8bff60d3df172fd6f"
     ],
@@ -102,17 +103,19 @@
         "ssid": "蛋挞🍏🍏",
         "ssid_hex": "",
         "bssid": "A4:BA:70:AB:34:A4",
-        "status": "failed",
-        "note": "字典 3/3（手工字典.txt）：CPU 后端失败：[WinError 5] 拒绝访问。: 'C:\\\\Users\\\\CC\\\\Desktop\\\\Work\\\\Win_box\\\\WinBox_python\\\\WinBox数据\\\\crack-work\\\\session-c43b61c4bc9c5cc26d3e-7\\\\cpu-2424fd8da5cf3a1a2822c873783b1feca6b7f6789f821048844fec4143d6cb07.tmp' -> 'C:\\\\Users\\\\CC\\\\Desktop\\",
+        "status": "exhausted",
+        "note": "字典与掩码已跑完，未出结果。",
         "result_file": "",
         "selected": true,
-        "attempt": 7,
+        "attempt": 9,
         "found_dictionary": "",
         "processed": true,
         "target_id": "2b08ee7360c24efe9cf8a2229359d849",
         "completed_preset_ids": [
           "default",
-          "5fc6cb95f9734d8e8b6adec2e346d7f7"
+          "5fc6cb95f9734d8e8b6adec2e346d7f7",
+          "74ca74fe279a4c7a8264b309c8580a2a",
+          "96456323cf7945e8bff60d3df172fd6f"
         ]
       },
       {
@@ -126,7 +129,7 @@
         "note": "字典 1/1（crack_password.txt）：CPU 后端失败：CPU 第 1 条消息对 0x80 不支持；仅支持 00/02，不执行 nonce 修正。请使用 GPU 或重新导入准确的 M2 组合。",
         "result_file": "",
         "selected": true,
-        "attempt": 6,
+        "attempt": 8,
         "found_dictionary": "",
         "processed": false,
         "target_id": "fefdbbf2a0c34c2a9f5e5e83548b406b",
@@ -143,7 +146,7 @@
         "note": "字典 1/1（crack_password.txt）：CPU 后端失败：CPU 第 1 条消息对 0x82 不支持；仅支持 00/02，不执行 nonce 修正。请使用 GPU 或重新导入准确的 M2 组合。",
         "result_file": "",
         "selected": true,
-        "attempt": 6,
+        "attempt": 8,
         "found_dictionary": "",
         "processed": false,
         "target_id": "262b414edbca443f9d6c940341ba4bfa",
@@ -156,17 +159,19 @@
         "ssid": "蛋挞🍏🍏",
         "ssid_hex": "",
         "bssid": "A4:BA:70:AB:34:A4",
-        "status": "interrupted",
-        "note": "部分字典不可读取，未完整跑完；修复来源后可继续。",
+        "status": "exhausted",
+        "note": "字典与掩码已跑完，未出结果。",
         "result_file": "",
         "selected": true,
-        "attempt": 8,
+        "attempt": 10,
         "found_dictionary": "",
         "processed": true,
         "target_id": "97b6dc2e998f44c0bb6f900843adddf3",
         "completed_preset_ids": [
           "default",
-          "5fc6cb95f9734d8e8b6adec2e346d7f7"
+          "5fc6cb95f9734d8e8b6adec2e346d7f7",
+          "74ca74fe279a4c7a8264b309c8580a2a",
+          "96456323cf7945e8bff60d3df172fd6f"
         ]
       },
       {
@@ -180,14 +185,14 @@
         "note": "字典与掩码已跑完，未出结果。",
         "result_file": "",
         "selected": true,
-        "attempt": 1,
+        "attempt": 3,
         "found_dictionary": "",
         "processed": true,
         "target_id": "4a5be56252d6417b8bd2f557aa48dd21",
         "completed_preset_ids": [
           "default",
-          "74ca74fe279a4c7a8264b309c8580a2a",
           "5fc6cb95f9734d8e8b6adec2e346d7f7",
+          "74ca74fe279a4c7a8264b309c8580a2a",
           "96456323cf7945e8bff60d3df172fd6f"
         ]
       },
@@ -198,20 +203,20 @@
         "ssid": "@Ruijie-s8AF9",
         "ssid_hex": "405275696a69652d7338414639",
         "bssid": "72:85:C4:88:8A:FB",
-        "status": "cracked",
-        "note": "已跑出，见结果文件。",
+        "status": "pending",
+        "note": "待跑。",
         "result_file": "{USER_DOWNLOADS}\\winbox跑包\\最终结果\\@Ruijie-s8AF9-crack__4.txt",
         "selected": false,
-        "attempt": 5,
+        "attempt": 7,
         "found_dictionary": "crack_password.txt",
-        "processed": true,
+        "processed": false,
         "target_id": "58900ba0291f4385b5a746b7e6ef5b14",
         "completed_preset_ids": []
       }
     ],
     "info_splitter_sizes": [
-      391,
-      189
+      673,
+      227
     ],
     "output_dir": "{USER_DOWNLOADS}\\winbox跑包",
     "auto_open_dir": true,
@@ -229,16 +234,19 @@
     },
     "wordlist_tools": {
       "after_action": "none",
-      "input_table_height": 210,
-      "operation": "auto",
+      "input_table_height": 160,
+      "operation": "compare",
       "inputs": [
-        "Z:\\share\\字典测试\\2、LV1990.txt",
-        "Z:\\share\\字典测试\\crack_pas222sword.txt"
+        "{USER_DOWNLOADS}\\winbox字典\\wordlist-f08f32ef36a44da795ff03cb9da0f28a\\去重_手工字典.txt"
       ],
       "target": "",
-      "targets": [],
+      "targets": [
+        "{USER_DOWNLOADS}\\winbox字典\\wordlist-f08f32ef36a44da795ff03cb9da0f28a\\过滤掉的密码\\过滤_手工字典.txt",
+        "{USER_DOWNLOADS}\\winbox字典\\wordlist-f08f32ef36a44da795ff03cb9da0f28a\\去掉的重复密码\\重复_手工字典.txt"
+      ],
       "compare_inner_dedup": true,
       "dedup_prefer_large": false,
+      "save_removed": true,
       "performance": "balanced",
       "splitter_sizes": [
         824,

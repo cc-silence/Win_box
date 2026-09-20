@@ -24,6 +24,7 @@ def _unique_sources(items, control, counts):
     """按已冻结优先级返回代表来源及倍数；同大小同摘要仍逐块精确核对。"""
     from .wordlist_operations import _CHUNK, _source
 
+    control.milestone("duplicate_check_started", total=len(items))
     sizes = {}
     for index, item in items:
         control.check()
@@ -32,6 +33,8 @@ def _unique_sources(items, control, counts):
                   hashed_input_bytes=0, verified_input_bytes=0)
     total = sum(size * len(group) for size, group in sizes.items() if len(group) > 1)
     representatives, multiplicities = {}, {}
+    candidates = sum(len(group) for group in sizes.values() if len(group) > 1)
+    ordinal = 0
 
     def report():
         control.report("文件去重", counts["hashed_input_bytes"], total,
@@ -44,6 +47,8 @@ def _unique_sources(items, control, counts):
             continue
         digests = {}
         for index, item in group:
+            ordinal += 1
+            control.milestone("hash_started", source=str(item[0]), ordinal=ordinal, total=candidates)
             digest = hashlib.sha256()
             with _source(item) as stream:
                 while True:

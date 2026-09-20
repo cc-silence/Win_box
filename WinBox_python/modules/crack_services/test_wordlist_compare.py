@@ -69,7 +69,7 @@ class WordlistCompareTests(unittest.TestCase):
                 self.assertEqual(self.b.read_bytes(), raw)
                 self.assert_no_stage()
 
-    def test_random_oracle_forced_recursive_spill(self):
+    def test_random_oracle_with_small_bounded_batches(self):
         rng = random.Random(9421)
         pool = [f"key-{i}".encode() for i in range(350)] + [b"", b" ", b"Case", b"case", b"\x00\xff", b"a\rb"]
         refs, known = [], set()
@@ -87,9 +87,8 @@ class WordlistCompareTests(unittest.TestCase):
         def key(line):
             return line[:-2] if line.endswith(b"\r\n") else line[:-1] if line.endswith(b"\n") else line
         expected = b"".join(line for line in io.BytesIO(raw) if key(line) not in known)
-        with patch.object(engine, "_MAX_RECORDS", 2), patch.object(engine, "_partition", wraps=engine._partition) as partition:
+        with patch.object(compare, "_BATCH_ROWS", 2):
             result = self.run_compare(inputs=refs)
-        self.assertGreater(partition.call_count, 1)
         self.assertEqual(Path(result["files"][0]).read_bytes(), expected)
         self.assertEqual(self.b.read_bytes(), raw)
         self.assertEqual([p.read_bytes() for p in refs], originals)
@@ -98,10 +97,10 @@ class WordlistCompareTests(unittest.TestCase):
     def test_cancel_each_phase_preserves_target(self):
         prior = self.run_compare()
         saved = Path(prior["files"][0]).read_bytes()
-        for phase in ("准备比对", "哈希分区", "精确比对", "保序写入", "完成"):
+        for phase in ("读取参考", "对比并保存结果", "完成"):
             self.cancel.clear()
             def callback(payload):
-                if payload["phase"] == phase:
+                if payload.get("phase") == phase:
                     self.cancel.set()
             with self.subTest(phase=phase), self.assertRaises(engine.WordlistCancelled):
                 self.run_compare(callback)
@@ -112,11 +111,11 @@ class WordlistCompareTests(unittest.TestCase):
 
     def test_mutation_during_read_and_before_commit_preserved(self):
         for path in (self.a, self.b):
-            for phase in ("哈希分区", "完成"):
+            for phase in ("读取参考", "完成"):
                 self.a.write_bytes(b"remove\n")
                 self.b.write_bytes(self.raw)
                 def callback(payload):
-                    if payload["phase"] == phase:
+                    if payload.get("phase") == phase:
                         path.write_bytes(b"external update\n")
                 with self.subTest(path=path, phase=phase), self.assertRaisesRegex(ValueError, "变化"):
                     self.run_compare(callback)
@@ -139,19 +138,20 @@ class WordlistCompareTests(unittest.TestCase):
             self.assert_no_stage()
             self.assertEqual(list(self.output.iterdir()), [Path(prior["output_dir"])])
 
-    def test_target_hardlink_readonly_and_reference_alias_rejected(self):
+    def test_target_hardlink_readonly_and_cross_side_alias_skipped(self):
         alias = self.root / "alias.txt"
         os.link(self.b, alias)
         self.run_compare()
-        with self.assertRaisesRegex(ValueError, "硬链接"):
-            self.run_compare(inputs=[alias])
+        result = self.run_compare(inputs=[alias])
+        self.assertEqual(result["files"], [])
+        self.assertEqual(result["duplicate_files"], 1)
         self.assertEqual(alias.read_bytes(), self.raw)
         self.assertEqual(self.b.read_bytes(), self.raw)
         self.assert_no_stage()
 
     def test_callback_failure_preserves_b(self):
         def callback(payload):
-            if payload["phase"] == "完成":
+            if payload.get("phase") == "完成":
                 raise LookupError("synthetic subscriber failure")
         with self.assertRaises(LookupError):
             self.run_compare(callback)
@@ -160,7 +160,7 @@ class WordlistCompareTests(unittest.TestCase):
 
     def test_same_size_replacement_identity_is_rechecked(self):
         def callback(payload):
-            if payload["phase"] == "完成":
+            if payload.get("phase") == "完成":
                 replacement = self.root / "external.txt"
                 replacement.write_bytes(self.raw)
                 os.replace(replacement, self.b)
@@ -175,19 +175,18 @@ class WordlistCompareTests(unittest.TestCase):
             with self.assertRaises((ValueError, OSError)):
                 engine.run_wordlist_operation(request, self.cancel, None)
         self.output.mkdir()
-        destination = self.output / "wordlist-collision"
-        destination.mkdir()
-        sentinel = destination / "去重_b.txt"
-        sentinel.write_bytes(b"prior output")
-        collision = patch.object(engine.uuid, "uuid4", return_value=type("Id", (), {"hex": "collision"})())
+        sentinels = []
         def collide(payload):
-            if payload["phase"] == "完成":
-                collision.start()
-        try:
-            with self.assertRaisesRegex(FileExistsError, "结果目录已存在"):
-                self.run_compare(collide)
-        finally:
-            collision.stop()
+            if payload.get("phase") == "完成":
+                stage = next(self.output.glob(".wordlist-resume-*"))
+                destination = self.output / ("wordlist-" + stage.name.removeprefix(".wordlist-resume-"))
+                destination.mkdir()
+                sentinel = destination / "去重_b.txt"
+                sentinel.write_bytes(b"prior output")
+                sentinels.append(sentinel)
+        with self.assertRaises(FileExistsError):
+            self.run_compare(collide)
+        sentinel = sentinels[0]
         self.assertEqual(sentinel.read_bytes(), b"prior output")
         self.assertEqual(self.b.read_bytes(), self.raw)
         self.assert_no_stage()
@@ -247,8 +246,8 @@ class WordlistCompareTests(unittest.TestCase):
         result = self.run_multi([ref, ref_copy], [target, target_copy])
         outputs = {Path(path).name: Path(path).read_bytes() for path in result["files"]}
         self.assertEqual(outputs["去重_t.txt"], b"keep\n")
-        # 目标侧重复文件不参与对比，保留空输出占位。
-        self.assertEqual(outputs["去重_t-copy.txt"], b"")
+        # 整份重复文件不参与处理，也不再创建空结果占位。
+        self.assertNotIn("去重_t-copy.txt", outputs)
         self.assertEqual(result["duplicate_files"], 2)
         self.assert_no_stage()
 

@@ -10,7 +10,7 @@ memory_mb 是引擎工作数据预算（至少 16 MiB），不含解释器/调�
 
 from contextlib import closing, contextmanager, ExitStack
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 import hashlib
 import math
@@ -59,6 +59,7 @@ class WordlistRequest:
     max_length: int = 64
     filter_chinese: bool = False
     resume_dir: str = ""
+    save_removed: bool = False
 
 
 class WordlistCancelled(InterruptedError):
@@ -78,6 +79,7 @@ class _Control:
 
     def __init__(self, request, event, callback):
         self.started = time.monotonic()
+        self.elapsed_before = 0.0
         self.deadline = self.started + request.timeout_seconds
         self.event = event
         self.callback = callback
@@ -86,9 +88,16 @@ class _Control:
         self.skipped_sources = []
         self.source_aliases = {}
         self.line_issues = {}
-        self.allow_missing_sources = request.operation in ("auto", "merge")
+        self.allow_missing_sources = request.operation in ("auto", "merge", "filter")
         self.recovery_note = ""
         self._eta = None
+        self._stage_history = {}
+        self.line_statistics = None
+
+    @property
+    def elapsed_seconds(self):
+        """同一任务已保存耗时加本次实际运行时间，不包含暂停和退出间隔。"""
+        return self.elapsed_before + max(0.0, time.monotonic() - self.started)
 
     def skip_source(self, path, reason):
         """记录来源级跳过原因，完成时统一告知，不回显密码正文。"""
@@ -102,11 +111,22 @@ class _Control:
         if time.monotonic() >= self.deadline:
             raise TimeoutError("字典任务超过期限；请提高超时或缩小输入后重试。")
 
+    def milestone(self, event, **fields):
+        """只在文件或任务边界发出一次事件；不夹带逐行进度或密码内容。"""
+        self.check()
+        if self.callback is not None:
+            self.callback(dict(milestone=dict(event=event, **fields)))
+
     def begin_eta(self, phase, total):
         """阶段内仅计本次尚待处理的工作量；恢复和计划变化后重新采样。"""
+        if phase:
+            self._stage_history.setdefault(phase, None)
         self._eta = (phase, max(0, total), time.monotonic())
 
     def report(self, phase, current=0, total=0, detail="", force=False, eta_current=None):
+        # 阶段记录随下一次快照发送；短阶段不丢失，也不绕过进度节流。
+        if phase:
+            self._stage_history.setdefault(phase, None)
         now = time.monotonic()
         if phase == "完成" or now - self.last >= 0.75:
             self.check()
@@ -116,17 +136,20 @@ class _Control:
                     _, work_total, started = self._eta
                     elapsed = now - started
                     done = max(0, min(work_total, eta_current))
-                    scope = "去重阶段" if phase == "去重中" else "写出阶段"
+                    scope = {"去重中": "去重阶段", "准备分区": "分区读取阶段", "分区去重": "分区去重阶段", "保存结果": "写出阶段"}.get(phase, phase)
                     if done > 0 and elapsed >= 0.75:
                         seconds = math.ceil((work_total - done) * elapsed / done)
                         remaining = f"{scope}剩余约 {format_duration_hms(seconds)}"
                     else:
                         remaining = f"{scope}剩余时间：正在估算"
-                    if phase == "去重中":
+                    if phase in ("去重中", "准备分区", "分区去重"):
                         remaining += "（不含结果写出）"
                     detail = f"{remaining}\n{detail}"
-                self.callback(dict(phase=phase, current=int(current), total=int(total),
-                                   detail=f"{detail}；耗时 {format_duration_hms(now - self.started)}"))
+                if self.line_statistics is not None:
+                    from .wordlist_progress_stats import format_line_statistics
+                    detail += "\n" + format_line_statistics(self.line_statistics())
+                self.callback(dict(phase=phase, stages=tuple(self._stage_history), current=int(current), total=int(total),
+                                   detail=f"{detail}\n耗时 {format_duration_hms(self.elapsed_before + now - self.started)}".lstrip("\n")))
             self.check()
 
 
@@ -184,15 +207,19 @@ def _compare_target_raws(request):
 
 def _validate(request, control):
     """后台验证输入路径、身份及参数；不读取字典内容。"""
-    if request.operation not in ("merge", "concatenate", "auto", "split", "compare"):
-        raise ValueError("operation 必须为 merge、concatenate、auto、split 或 compare。")
+    if request.operation not in ("merge", "concatenate", "auto", "split", "compare", "filter"):
+        raise ValueError("operation 必须为 merge、concatenate、auto、split、compare 或 filter。")
     if request.performance not in ("low", "balanced", "high"):
         raise ValueError("性能档位无效；请选择节能、标准或高性能。")
     if type(request.filter_length) is not bool or type(request.filter_chinese) is not bool:
         raise ValueError("密码过滤开关必须为布尔值。")
+    if type(request.save_removed) is not bool:
+        raise ValueError("核对文件开关必须为布尔值。")
+    if request.save_removed and request.operation not in ("auto", "merge", "compare", "filter"):
+        raise ValueError("保存移除内容仅适用于去重或字典过滤。")
     if request.filter_length or request.filter_chinese:
-        if request.operation not in ("merge", "auto", "compare"):
-            raise ValueError("密码过滤仅适用于合并去重、多文件自动去重和多文件对比去重。")
+        if request.operation not in ("merge", "auto", "compare", "filter"):
+            raise ValueError("密码过滤仅适用于去重或字典过滤。")
     if request.filter_length and (type(request.min_length) is not int or type(request.max_length) is not int
             or not 0 <= request.min_length <= request.max_length <= _MAX_LINE):
         raise ValueError("位数范围无效：需满足 0 <= 小于阈值 <= 大于阈值 <= 1048576。")
@@ -228,7 +255,7 @@ def _validate(request, control):
             try:
                 info = path.stat()
             except FileNotFoundError:
-                if request.operation not in ("auto", "merge"):
+                if request.operation not in ("auto", "merge", "filter"):
                     raise
                 control.skip_source(path, "文件不存在或网络路径当前不可用。")
                 checked += 1
@@ -237,7 +264,7 @@ def _validate(request, control):
                 raise ValueError(f"输入不是普通文件：{path}；请选择普通文件。")
             identity = info.st_dev, info.st_ino
             path_key = os.path.normcase(os.path.abspath(path))
-            if identity in identities or path_key in identities:
+            if (identity in identities or path_key in identities) and request.operation != "compare":
                 raise ValueError(f"输入身份重复（包括硬链接）：{path}；请移除重复来源。")
             identities.add(identity)
             identities.add(path_key)
@@ -477,15 +504,15 @@ def _split(item, index, folder, request, control, counts):
     return split_file(item, index, folder, request, control, counts)
 
 
-def _dedup_output_paths(folder, sources):
+def _dedup_output_paths(folder, sources, prefix="去重"):
     """保留原始文件名和扩展名；同批同名来源用可读编号避免覆盖。"""
     outputs, used = [], set()
     for source in sources:
         source = Path(source)
-        name = f"去重_{source.name}"
+        name = f"{prefix}_{source.name}"
         number = 2
         while name.casefold() in used:
-            name = f"去重_{source.stem} ({number}){source.suffix}"
+            name = f"{prefix}_{source.stem} ({number}){source.suffix}"
             number += 1
         used.add(name.casefold())
         outputs.append(folder / name)
@@ -508,6 +535,26 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
     if request.resume_dir:
         from .wordlist_resume import run_resumable
         return run_resumable(request, cancel_event, progress_callback)
+    if request.operation in ("compare", "filter"):
+        from .wordlist_resume import run_resumable
+        from .wordlist_resume import discard_checkpoint
+        if not request.output_dir or not request.output_dir.strip():
+            raise ValueError("output_dir 不能为空；请选择输出目录。")
+        owned = replace(request, resume_dir=str(Path(request.output_dir) / (".wordlist-resume-" + uuid.uuid4().hex)))
+        try:
+            return run_resumable(owned, cancel_event, progress_callback)
+        finally:
+            marker = Path(owned.resume_dir) / "owner.json"
+            if marker.is_file() or marker.with_suffix(".recovery.json").is_file():
+                discard_checkpoint(owned)
+    if request.save_removed and request.operation in ("auto", "merge"):
+        from .wordlist_resume import run_resumable, discard_checkpoint
+        owned = replace(request, resume_dir=str(Path(request.output_dir) / (".wordlist-resume-" + uuid.uuid4().hex)))
+        try:
+            return run_resumable(owned, cancel_event, progress_callback)
+        finally:
+            if Path(owned.resume_dir).is_dir():
+                discard_checkpoint(owned)
     control = _Control(request, cancel_event, progress_callback)
     if request.operation in ("merge", "auto"):
         control.report("去重中", detail="检查重复文件；先校验来源，再按实际字节大小筛选候选。")
@@ -535,11 +582,7 @@ def run_wordlist_operation(request, cancel_event, progress_callback) -> dict:
     stage_identity = _signature(stage.stat())[:2]
     counts = dict(input_lines=0, output_lines=0, skipped_lines=0)
     try:
-        if request.operation == "compare":
-            from .wordlist_compare import compare_wordlists
-            files = _dedup_output_paths(stage, [item[0] for item in groups[1]])
-            compare_wordlists(groups, stage, files, request, control, counts)
-        elif request.operation == "concatenate":
+        if request.operation == "concatenate":
             from .wordlist_encoding import concatenate
             files = [stage / f"合并_{date.today():%Y%m%d}.txt"]
             concatenate(groups[0], files[0], control, counts)

@@ -64,6 +64,7 @@ class CaptureSettingsManager:
                 "operation": "auto", "inputs": [],
                 "target": "", "targets": [], "compare_inner_dedup": False,
                 "dedup_prefer_large": True,
+                "save_removed": False,
                 "performance": "balanced", "splitter_sizes": [825, 375],
                 "output_dir": f"{USER_DOWNLOADS_TOKEN}\\winbox字典",
                 "memory_mb": 512, "split_mode": "parts",
@@ -382,11 +383,11 @@ class CaptureSettingsManager:
         if isinstance(value, dict):
             data.update({key: value[key] for key in data if key in value})
         data["input_table_height"] = cls._clamp_int(data["input_table_height"], 160, 2000, 210)
-        for key in ("filter_length", "filter_chinese", "dedup_prefer_large"):
+        for key in ("filter_length", "filter_chinese", "dedup_prefer_large", "save_removed"):
             data[key] = cls._bool(data[key], True if key == "dedup_prefer_large" else False)
         data["min_length"] = cls._clamp_int(data["min_length"], 0, 1048576, 8)
         data["max_length"] = max(data["min_length"], cls._clamp_int(data["max_length"], 0, 1048576, 64))
-        data["operation"] = data["operation"] if data["operation"] in ("merge", "concatenate", "auto", "split", "compare") else "auto"
+        data["operation"] = data["operation"] if data["operation"] in ("merge", "concatenate", "auto", "split", "compare", "filter") else "auto"
         data["performance"] = data["performance"] if data["performance"] in ("low", "balanced", "high") else "balanced"
         data["after_action"] = data["after_action"] if data["after_action"] in ("none", "sleep", "shutdown") else "none"
         data["target"] = cls.conversion_path(data["target"], portable=True)

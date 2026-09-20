@@ -15,6 +15,7 @@ from .wordlist_encoding import BOMS, encoding_of, raw_records, validate_marked_o
 from .wordlist_source_policy import skip_group, skipped_paths
 from .wordlist_resume_store import EntryBatch
 from .wordlist_entry_store import open_entries, validate_storage
+from .wordlist_partition_files import has_json, read_json
 
 
 _CHECKPOINT_SECONDS = 15 * 60.0
@@ -33,6 +34,7 @@ def _same_request(saved, current):
     """资源预算不改变结果语义；继续时允许换预算和进程调度档位。"""
     if not isinstance(saved, dict):
         return False
+    saved = dict(saved, save_removed=saved.get("save_removed", False))
     resources = {"memory_mb", "performance"}
     return {key: value for key, value in saved.items() if key not in resources} == {
         key: value for key, value in current.items() if key not in resources}
@@ -45,17 +47,18 @@ def discard_checkpoint(request):
         return
     marker = stage / "owner.json"
     engine._plain_path(marker)
-    saved = json.loads(marker.read_text(encoding="utf-8"))
+    saved = read_json(marker)
     if saved.get("owner") != stage.name:
         raise ValueError("恢复目录标记不匹配，未清理；请检查输出目录。")
     with _checkpoint_lock(stage):
         for path in stage.rglob("*"):
             engine._plain_path(path)
         for path in stage.iterdir():
-            if path.name not in {"owner.json", "lock.sqlite", "lock.sqlite-journal"}:
+            if path.name not in {"owner.json", "owner.recovery.json", "lock.sqlite", "lock.sqlite-journal"}:
                 shutil.rmtree(path) if path.is_dir() else path.unlink()
         # 标记最后删除，清理失败时仍可识别自有目录并重试。
-        marker.unlink()
+        marker.unlink(missing_ok=True)
+        marker.with_suffix(".recovery.json").unlink(missing_ok=True)
     (stage / "lock.sqlite").unlink()
     stage.rmdir()
 
@@ -68,11 +71,20 @@ def inspect_checkpoint(request):
         return {"request": None, "current": 0, "total": 0}
     engine._plain_path(marker)
     try:
-        saved = json.loads(marker.read_text(encoding="utf-8"))
+        saved = read_json(marker)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("暂停任务记录无法读取；请检查输出目录。") from exc
     if saved.get("owner") != stage.name or not isinstance(saved.get("request"), dict):
         raise ValueError("暂停任务记录不匹配；请检查输出目录。")
+    if saved.get("backend") == "partition-v1":
+        from .wordlist_partition_engine import inspect_partition
+        return inspect_partition(stage, saved)
+    if saved.get("backend") == "compare-v1":
+        from .wordlist_compare_store import inspect_compare
+        return inspect_compare(stage, saved)
+    if saved.get("backend") == "filter-v1":
+        from .wordlist_filter import inspect_filter
+        return inspect_filter(stage, saved)
     database = engine._plain_path(stage / "progress.sqlite")
     if not database.is_file():
         return {"request": saved["request"], "current": 0, "total": 0}
@@ -117,7 +129,8 @@ def inspect_checkpoint(request):
     completed = sum(source_size(index) for index in indices[:max(0, min(source, len(indices)))])
     active_size = source_size(indices[source]) if 0 <= source < len(indices) else 0
     current = min(total, completed + min(offset, active_size))
-    return {"request": saved["request"], "current": current, "total": total}
+    return {"request": saved["request"], "current": current, "total": total,
+            "elapsed_seconds": state.get("elapsed", 0.0)}
 
 
 @contextmanager
@@ -135,6 +148,17 @@ def _checkpoint_lock(stage):
 
 def run_resumable(request, cancel, callback):
     """将数据库内部的合作中断还原为明确的暂停或超时原因。"""
+    if request.operation == "filter":
+        from .wordlist_filter import run_filter
+        return run_filter(request, cancel, callback)
+    if request.operation == "compare":
+        from .wordlist_compare import run_compare
+        return run_compare(request, cancel, callback)
+    stage = checkpoint_path(request)
+    marker = stage / "owner.json"
+    if not has_json(marker) or read_json(marker).get("backend") == "partition-v1":
+        from .wordlist_partition_engine import run_partitioned
+        return run_partitioned(request, cancel, callback)
     started = time.monotonic()
     try:
         return _run_resumable(request, cancel, callback)
@@ -227,13 +251,13 @@ def _run_resumable(request, cancel, callback):
         for record in state.get("skipped_sources", []):
             control.skip_source(record["path"], record["reason"])
         control.source_aliases = {int(key): value for key, value in state.get("source_aliases", {}).items()}
-        previous_elapsed = state["elapsed"]
+        control.elapsed_before = state["elapsed"]
         entries = open_entries(db, stage, state, request, sum(item[1][2] for item in groups[0]), bool(row))
         resources.callback(entries.close)
 
         def commit():
             state["counts"]["output_lines"] += entries.drain()
-            state["elapsed"] = previous_elapsed + time.monotonic() - control.started
+            state["elapsed"] = control.elapsed_seconds
             state["skipped_sources"] = control.skipped_sources
             state["source_aliases"] = control.source_aliases
             state["line_issues"] = control.line_issues
@@ -245,7 +269,7 @@ def _run_resumable(request, cancel, callback):
             view = engine._plain_path(stage / "progress.json")
             pending_view = engine._plain_path(stage / "progress.json.tmp")
             with pending_view.open("w", encoding="utf-8") as view_stream:
-                json.dump({key: state.get(key) for key in ("owner", "source", "offset", "items", "entry_storage", "entry_epoch")}, view_stream)
+                json.dump({key: state.get(key) for key in ("owner", "source", "offset", "items", "entry_storage", "entry_epoch", "elapsed")}, view_stream)
                 view_stream.flush()
                 os.fsync(view_stream.fileno())
             os.replace(pending_view, view)
@@ -280,6 +304,8 @@ def _run_resumable(request, cancel, callback):
         while state["source"] < len(state["items"]):
             index, multiplicity = state["items"][state["source"]]
             item = groups[0][index]
+            control.milestone("source_started", source=str(item[0]), ordinal=state["source"] + 1,
+                              total=len(state["items"]))
             state.setdefault("source_baseline", counts.copy())
             batch = EntryBatch(request.memory_mb, entries.workers)
             last_flush = time.monotonic()
@@ -395,7 +421,7 @@ def _run_resumable(request, cancel, callback):
         counts["duplicate_lines"] = counts["input_lines"] - counts["filtered_lines"] - counts["output_lines"] - counts.get("skipped_lines", 0)
         result = dict(counts, output_dir=str(destination), files=[str(destination / path.name) for path in files],
                       removed_lines=counts["input_lines"] - counts["output_lines"],
-                      elapsed_seconds=previous_elapsed + time.monotonic() - control.started,
+                      elapsed_seconds=control.elapsed_seconds,
                       input_bytes=sum(item[1][2] for item in groups[0]),
                       dedup_workers=entries.workers, dedup_worker_pids=list(entries.pids),
                       dedup_cpu_seconds=entries.cpu_seconds)

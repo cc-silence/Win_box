@@ -16,10 +16,17 @@ import uuid
 
 from . import wordlist_entry_store as stores
 from . import wordlist_resume as resume
-from .wordlist_operations import WordlistRequest, WordlistCancelled, run_wordlist_operation
+from .wordlist_operations import WordlistRequest, WordlistCancelled, run_wordlist_operation as run_public_operation
 from .wordlist_parallel_store import ParallelEntries
 from .wordlist_resume_store import EntryBatch
 from .wordlist_process import ProcessCancellation, run_isolated
+
+
+def run_wordlist_operation(request, cancel, progress):
+    """显式建立旧数据库夹具；后续恢复仍通过公共格式路由验收。"""
+    if request.resume_dir and not Path(request.resume_dir).exists():
+        return resume._run_resumable(request, cancel, progress)
+    return run_public_operation(request, cancel, progress)
 
 
 def _crashing_pool(stage, sender):
@@ -245,7 +252,7 @@ class ParallelWordlistTests(unittest.TestCase):
         request = self.request([source])
         event = ProcessCancellation()
         def cancel(value):
-            if value["phase"] == "去重中":
+            if value.get("phase") == "去重中":
                 event.set()
         with self.assertRaises(WordlistCancelled):
             run_isolated(request, event, cancel, _parallel_operation)

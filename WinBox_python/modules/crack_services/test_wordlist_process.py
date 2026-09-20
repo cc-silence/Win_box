@@ -65,7 +65,7 @@ class WordlistProcessTests(unittest.TestCase):
     def test_cancel_running_child_and_cleanup(self):
         self.source.write_bytes(b"a\nb\na\n" * 200000)
         def progress(payload):
-            if payload["phase"] == "哈希分区":
+            if payload.get("phase") == "哈希分区":
                 self.cancel.set()
         started = time.monotonic()
         with self.assertRaises(WordlistCancelled):
@@ -82,8 +82,9 @@ class WordlistProcessTests(unittest.TestCase):
         with self.assertRaises((TimeoutError, RuntimeError)):
             run_isolated(self.request(timeout_seconds=0.001), ProcessCancellation(), lambda _: None)
         self.source.unlink()
-        with self.assertRaisesRegex(RuntimeError, "source.txt"):
-            run_isolated(self.request(), ProcessCancellation(), lambda _: None)
+        result = run_isolated(self.request(), ProcessCancellation(), lambda _: None)
+        self.assertEqual(result["files"], [])
+        self.assertEqual(result["skipped_sources"][0]["path"], str(self.source))
         self.source.write_bytes(b"a\n" * 200000)
         def broken(_):
             raise LookupError("synthetic subscriber failure")

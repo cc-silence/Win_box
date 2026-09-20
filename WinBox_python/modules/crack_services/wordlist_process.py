@@ -8,6 +8,28 @@ import traceback
 
 from .wordlist_operations import WordlistCancelled, run_wordlist_operation
 from modules.platform_services.wordlist_priority import apply_wordlist_priority
+from .wordlist_work_activity import SaveActivity
+
+_COMPARE_SAVE_IDLE_SECONDS = 120.0
+_COMPARE_SAVE_LIMIT_SECONDS = 15 * 60.0
+
+
+class SharedCancellation:
+    """单向取消标记：Windows 共享单字节读取不加锁，等待者仍由事件唤醒。"""
+
+    def __init__(self, context):
+        self._flag = context.RawValue("b", 0)
+        self._wake = context.Event()
+
+    def is_set(self):
+        return bool(self._flag.value)
+
+    def set(self):
+        self._flag.value = 1
+        self._wake.set()
+
+    def wait(self, timeout=None):
+        return self.is_set() or self._wake.wait(timeout)
 
 
 class IsolatedProcessTimeout(TimeoutError, RuntimeError):
@@ -50,6 +72,8 @@ def _child(request, cancel, pipe, operation=None):
 
     watcher = Thread(target=watch_parent, name="WinBoxWordlistParent")
     watcher.start()
+    # 监督专用通道，不转发给界面；只有引擎实际工作或完成刷盘步骤才调用。
+    cancel.report_activity = lambda value: send("activity", value)
     try:
         priority = apply_wordlist_priority(request.performance)
         send("progress", dict(phase="独立进程已启动", current=0, total=0,
@@ -74,12 +98,12 @@ def _child(request, cancel, pipe, operation=None):
 
 
 def run_isolated(request, cancel, progress, operation=None):
-    """后台协调单个子进程；断点任务给 30 秒保存宽限，其他任务 5 秒，不阻塞界面。"""
+    """后台协调子进程；对比断点按实际推进监督保存，其余模式保持原退出策略。"""
     if cancel.is_set():
         raise WordlistCancelled("字典任务已取消。")
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
-    child_cancel = context.Event()
+    child_cancel = SharedCancellation(context)
     args = (request, child_cancel, sender) + ((operation,) if operation is not None else ())
     process = context.Process(target=_child, args=args, name="WinBoxWordlist")
     finished = Event()
@@ -87,6 +111,8 @@ def run_isolated(request, cancel, progress, operation=None):
     timed_out = Event()
     watcher = None
     cleanup_seconds = 30 if getattr(request, "resume_dir", "") else 5
+    compare_save = request.operation == "compare" and bool(getattr(request, "resume_dir", ""))
+    saving = SaveActivity()
 
     def supervise():
         awakened = cancel.wake.wait(request.timeout_seconds)
@@ -95,7 +121,11 @@ def run_isolated(request, cancel, progress, operation=None):
         if not awakened:
             timed_out.set()
         child_cancel.set()
-        process.join(cleanup_seconds)
+        if compare_save:
+            if saving.wait(_COMPARE_SAVE_IDLE_SECONDS, _COMPARE_SAVE_LIMIT_SECONDS):
+                process.join(5)
+        else:
+            process.join(cleanup_seconds)
         if process.is_alive():
             forced.set()
             process.terminate()
@@ -112,10 +142,13 @@ def run_isolated(request, cancel, progress, operation=None):
                 kind, value = receiver.recv()
             except EOFError:
                 break
-            if kind == "progress":
+            if kind == "activity":
+                saving.advance()
+            elif kind == "progress":
                 progress(value)
             else:
                 outcome, result = kind, value
+        saving.finish()
         process.join(5)
         if process.is_alive():
             raise RuntimeError("字典子进程结束超时；请检查系统资源后重试。")
@@ -124,6 +157,8 @@ def run_isolated(request, cancel, progress, operation=None):
                 raise IsolatedProcessTimeout("文件任务超过总期限，所属子进程已回收。")
             detail = ("最近成功提交的进度保留，请继续任务或检查输出目录。" if getattr(request, "resume_dir", "")
                       else "输出目录下可能保留本次 .wordlist- 暂存目录，请核对。")
+            if compare_save:
+                raise RuntimeError("对比任务保存长时间无实际进展或超过保存总期限，已回收；" + detail)
             raise RuntimeError(f"字典子进程未在 {cleanup_seconds} 秒内完成保存或清理，已强制回收；{detail}")
         if timed_out.is_set():
             raise TimeoutError("文件任务超过总期限；请缩小输入后重试。")
@@ -134,6 +169,7 @@ def run_isolated(request, cancel, progress, operation=None):
         raise RuntimeError(result or f"字典子进程异常退出（{process.exitcode}）；请检查系统资源和磁盘后重试。")
     finally:
         finished.set()
+        saving.finish()
         cancel.wake.set()
         if process.pid is not None:
             if process.is_alive():

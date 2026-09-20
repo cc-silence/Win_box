@@ -110,12 +110,19 @@ class UnicodeWordlistTests(unittest.TestCase):
         for bom, bad in invalid:
             source = self.source("bad", bom + bad)
             for mode in ("merge", "auto", "concatenate", "split", "compare"):
-                with self.subTest(mode=mode, bom=bom), self.assertRaises((ValueError, RuntimeError)):
-                    self.run_task(mode, [a] if mode == "compare" else [source],
-                                  **({"target": source} if mode == "compare" else {}))
+                previous = set((self.root / "out").glob("*"))
+                with self.subTest(mode=mode, bom=bom):
+                    if mode in ("merge", "auto"):
+                        result = self.run_task(mode, [source])
+                        self.assertEqual(result["skipped_lines"], 1)
+                        self.assertTrue(all(Path(path).read_bytes() == b"" for path in result["files"]))
+                    else:
+                        with self.assertRaises((ValueError, RuntimeError)):
+                            self.run_task(mode, [a] if mode == "compare" else [source],
+                                          **({"target": source} if mode == "compare" else {}))
+                        self.assertEqual(set((self.root / "out").glob("*")), previous)
                 self.assertEqual(Path(source).read_bytes(), bom + bad)
                 self.assertFalse(list(self.root.glob(".wordlist-*")))
-                self.assertFalse(list((self.root / "out").glob("*")))
 
     def test_unicode_split_bom_alignment_empty_and_reassembly(self):
         text = "\u0a00\u010a😀\r\n\n \n" + "😀" * 40000 + "\nlast\r"

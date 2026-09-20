@@ -24,7 +24,7 @@ from modules.crack_services.crack_service import CrackService
 from modules.crack_services.hashcat_runner import HashcatRunner
 from modules.crack_services.models import CrackTarget
 from modules.crack_services.test_crack_queue import FakeProcess
-from modules.crack_services import wordlist_resume
+from modules.crack_services import wordlist_partition_input
 from modules.crack_services.wordlist_operations import (
     WordlistCancelled, WordlistRequest, run_wordlist_operation,
 )
@@ -486,7 +486,7 @@ class WordlistToolsUiTests(unittest.TestCase):
         tools = page.tools_page
         styles = CapturePageStyleManager(SimpleNamespace(scale_manager=None))
         modes = [tools.operation.itemData(i) for i in range(tools.operation.count())]
-        self.assertEqual(modes, ["auto", "merge", "compare", "concatenate", "split"])
+        self.assertEqual(modes, ["auto", "merge", "compare", "filter", "concatenate", "split"])
         for light in (False, True):
             page.setStyleSheet(styles._capture_stylesheet(light))
             for width in (760, 1100):
@@ -708,7 +708,7 @@ class WordlistToolsUiTests(unittest.TestCase):
             max_length=64, resume_dir=str(resume_dir),
         )
         cancel = Event()
-        original_records = wordlist_resume.raw_records
+        original_records = wordlist_partition_input.raw_records
 
         def records(*args):
             for number, row in enumerate(original_records(*args), 1):
@@ -716,7 +716,7 @@ class WordlistToolsUiTests(unittest.TestCase):
                     cancel.set()
                 yield row
 
-        with patch.object(wordlist_resume, "raw_records", records), self.assertRaises(WordlistCancelled):
+        with patch.object(wordlist_partition_input, "raw_records", records), self.assertRaises(WordlistCancelled):
             run_wordlist_operation(request, cancel, None)
 
         manager = CaptureSettingsManager(self.root / "recovery-settings.json")
@@ -737,7 +737,7 @@ class WordlistToolsUiTests(unittest.TestCase):
             )
             self.assertEqual(service.snapshot["state"], "paused")
             self.assertGreater(service.snapshot["current"], 0)
-            self.assertEqual(service.snapshot["total"], self.a.stat().st_size)
+            self.assertEqual(service.snapshot["total"], 10000)
             self.assertTrue(manager.load()["crack"]["wordlist_tools"]["resume_dir"])
 
             page = CrackPage(owner, manager.load()["crack"])
@@ -860,7 +860,7 @@ class WordlistToolsUiTests(unittest.TestCase):
             max_length=64, resume_dir=str(resume_dir),
         )
         cancel_event = Event()
-        original_records = wordlist_resume.raw_records
+        original_records = wordlist_partition_input.raw_records
 
         def records(*args):
             for number, row in enumerate(original_records(*args), 1):
@@ -868,7 +868,7 @@ class WordlistToolsUiTests(unittest.TestCase):
                     cancel_event.set()
                 yield row
 
-        with patch.object(wordlist_resume, "raw_records", records), self.assertRaises(WordlistCancelled):
+        with patch.object(wordlist_partition_input, "raw_records", records), self.assertRaises(WordlistCancelled):
             run_wordlist_operation(request, cancel_event, None)
         self.assertTrue(resume_dir.is_dir())
         self.service.set_preferences(dict(

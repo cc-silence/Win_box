@@ -1,9 +1,0 @@
-2026-09-14T20:09:19 Backup saved; saving task-owned LocalGPO rule
-2026-09-14T20:09:20 gpupdate started; deadline 120 seconds
-2026-09-14T20:10:02 Traceback (most recent call last):
-  File "C:\Users\CC\Desktop\Work\Win_box\edge-proxy-lock-20260914\manage.py", line 102, in <module>
-    details = main(mode)
-  File "C:\Users\CC\Desktop\Work\Win_box\edge-proxy-lock-20260914\manage.py", line 86, in main
-    raise RuntimeError('Expected one active task-owned rule')
-RuntimeError: Expected one active task-owned rule
-

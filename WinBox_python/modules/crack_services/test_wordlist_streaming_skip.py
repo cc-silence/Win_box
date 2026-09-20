@@ -34,6 +34,8 @@ class StreamingSkipTests(unittest.TestCase):
             **options)
 
     def run_request(self, request, event=None, callback=None):
+        if request.resume_dir and not Path(request.resume_dir).exists():
+            return resume._run_resumable(request, event, callback)
         return engine.run_wordlist_operation(request, event, callback)
 
     def keys(self, result):

@@ -12,6 +12,9 @@ rem hashcat one-click update for WinBox (custom_script strategy).
 rem Args: %1=package(7z) %2=install_dir(unused) %3=target_dir(unused) %4=name %5=work_dir
 rem Only files needed for 22000/2500 are kept into bin\hashcat (about 35MB
 rem instead of ~400MB full package); Linux .so/docs/tools are skipped.
+rem NOTE: keep-list below is a whitelist. When hashcat adds new required
+rem dirs/modules in a future release, extend the list or the trimmed
+rem install will miss files (the existence gate after copy will fail loudly).
 set "PACKAGE=%~1"
 set "SOFTWARE_NAME=%~4"
 if not defined SOFTWARE_NAME set "SOFTWARE_NAME=hashcat"
@@ -35,6 +38,7 @@ if !errorlevel! neq 0 (
     exit /b 1
 )
 set "SRC="
+echo [hashcat] extract done
 for /d %%D in ("!WORK_DIR!\hc\hashcat-*") do if not defined SRC set "SRC=%%D"
 if not defined SRC (
     echo {"success": false, "name": "%SOFTWARE_NAME%", "error": "unexpected archive layout"}
@@ -52,6 +56,21 @@ if not exist "!TARGET!\modules\" md "!TARGET!\modules" >nul 2>nul
 copy /y "!SRC!\modules\module_00000.dll" "!TARGET!\modules\" >nul 2>nul
 copy /y "!SRC!\modules\module_22000.dll" "!TARGET!\modules\" >nul 2>nul
 copy /y "!SRC!\modules\module_02500.dll" "!TARGET!\modules\" >nul 2>nul
+echo [hashcat] files copied
+rem Existence gate: a missing file (e.g. eaten by AV mid-copy) must fail here,
+rem --version alone cannot prove the trimmed install is complete.
+for %%F in ("!TARGET!\hashcat.exe" "!TARGET!\hashcat.bin" "!TARGET!\hashcat.hcstat2" "!TARGET!\modules\module_00000.dll" "!TARGET!\modules\module_22000.dll" "!TARGET!\modules\module_02500.dll") do (
+    if not exist %%F (
+        echo {"success": false, "name": "%SOFTWARE_NAME%", "error": "missing file after copy"}
+        exit /b 1
+    )
+)
+for %%D in (bridges charsets masks tunings rules OpenCL) do (
+    if not exist "!TARGET!\%%D\" (
+        echo {"success": false, "name": "%SOFTWARE_NAME%", "error": "missing dir after copy"}
+        exit /b 1
+    )
+)
 "!TARGET!\hashcat.exe" --version >nul 2>nul
 if !errorlevel! neq 0 (
     echo {"success": false, "name": "%SOFTWARE_NAME%", "error": "hashcat self check failed"}

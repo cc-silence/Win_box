@@ -35,7 +35,7 @@ class WordlistResumeTests(unittest.TestCase):
                     event.set()
                 yield row
         with patch.object(resume, "raw_records", records), self.assertRaises(WordlistCancelled):
-            run_wordlist_operation(request, event, None)
+            resume._run_resumable(request, event, None)
 
     def test_committed_offset_resumes_in_new_process_without_lost_or_duplicate_lines(self):
         self.pause()
@@ -113,7 +113,7 @@ class WordlistResumeTests(unittest.TestCase):
     def test_cancel_before_publish_recovers_completed_dedup(self):
         event = Event()
         def callback(value):
-            if value["phase"] == "完成":
+            if value.get("phase") == "完成":
                 event.set()
         with self.assertRaises(WordlistCancelled):
             run_wordlist_operation(self.request, event, callback)

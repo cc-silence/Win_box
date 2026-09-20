@@ -213,7 +213,8 @@ class CrackService(QObject, TargetGroupsMixin):
     @property
     def has_activity(self):
         """聚合独立任务槽，仅供常驻生命周期与退出等待使用。"""
-        return self.is_busy or self.wordlist_tools.is_busy or self.handshake_conversion.is_busy
+        return (self.is_busy or self.wordlist_tools.is_busy or self.handshake_conversion.is_busy
+                or self.wordlist_tools.directory_open_active)
 
     def work_dir(self):
         """返回软件根目录下的跑包工作目录；不可写时降级到系统临时目录。"""

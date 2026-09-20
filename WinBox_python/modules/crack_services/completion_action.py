@@ -58,7 +58,7 @@ class CompletionAction(QObject):
             self._bind_window_owner(dialog)
 
     def _bind_window_owner(self, dialog):
-        """设置原生窗口归属而非 QObject 父子关系；仅保持在 WinBox 前面，不全局置顶。"""
+        """设置原生窗口归属而非 QObject 父子关系；全局置顶仅由倒计时入口设置。"""
         owner = self._window_owner() if self._window_owner is not None else None
         dialog.winId()
         handle = None
@@ -93,6 +93,7 @@ class CompletionAction(QObject):
         # 顶层窗口由本协调器持有，绝不把可回收的页面作为 Qt 父对象。
         self.dialog = MessageDialog("字典处理完成后" if source == "wordlist" else "跑包完成后", "", button_text="取消操作")
         self.dialog.setWindowModality(Qt.NonModal)
+        self.dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.dialog.setAttribute(Qt.WA_QuitOnClose, False)
         self._bind_window_owner(self.dialog)
         self.dialog.finished.connect(self.cancel)

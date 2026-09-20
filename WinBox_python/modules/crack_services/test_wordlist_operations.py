@@ -63,7 +63,7 @@ class WordlistOperationsTests(unittest.TestCase):
             "operation", "inputs", "output_dir", "memory_mb",
             "split_mode", "split_value", "timeout_seconds", "target", "targets",
             "compare_inner_dedup", "dedup_prefer_large", "performance", "filter_length", "min_length",
-            "max_length", "filter_chinese", "resume_dir"])
+            "max_length", "filter_chinese", "resume_dir", "save_removed"])
         request = self.request()
         first, second = self.run_request(request), self.run_request(request)
         self.assertEqual(set(first), {"output_dir", "files", "input_lines", "output_lines",

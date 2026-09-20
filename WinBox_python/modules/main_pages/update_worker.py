@@ -40,6 +40,7 @@ class UpdateWorker(QObject):
     """
 
     finished = Signal(str, bool, str, str, list)
+    progress = Signal(str, str)
 
     def __init__(self, row_data, config_manager):
         super().__init__()
@@ -59,6 +60,8 @@ class UpdateWorker(QObject):
             update_config = self._resolved_update_config(
                 self.config_manager.normalize_update_config(node.get("update", {}))
             )
+            # 进度回调只活在本次运行时配置里，不写回软件 JSON；脚本标记行由此实时进界面。
+            update_config["_progress_callback"] = lambda text: self.progress.emit(sid, text)
             strategy = update_config.get("strategy", "download_only")
             is_vmware_update = self._is_vmware_update(update_config)
             reboot_state_before = pending_reboot_state() if is_vmware_update else {}

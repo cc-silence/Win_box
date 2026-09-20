@@ -7,14 +7,18 @@
 StrategyExecutor.execute() 入口使用。
 """
 
+import locale
 import os
+import queue
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 import shutil
 from shutil import copy2, rmtree, copytree
+from threading import Event, Thread
 
 from modules.config_manager import resolve_portable_path
 from scripts.python_script_host import build_python_script_command
@@ -751,6 +755,94 @@ class StrategyExecutor:
         return target
 
     @staticmethod
+    def _run_bat_streaming(command, workspace, timeout=600, on_line=None):
+        """后台运行 BAT 并流式回传标记行，窗口始终隐藏。
+
+        参数 command 是 cmd.exe 完整命令字符串；workspace 是工作目录；timeout 是秒；
+        on_line 是每行输出的回调，只接收以“[”开头的标记行（如 [hashcat] extract done）。
+        返回值是 CompletedProcess，stdout 为合并后的全部输出。超时抛
+        subprocess.TimeoutExpired，由调用方按原有契约转成“自定义更新超时”。
+        副作用：任何原因退出都回收子进程，不留 cmd 孤儿；输出超过 4MB 时主动终止。
+        """
+
+        no_window = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+        try:
+            preferred_encoding = locale.getpreferredencoding(False) or "utf-8"
+        except Exception:
+            preferred_encoding = "utf-8"
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, cwd=str(workspace),
+            creationflags=no_window, text=True, encoding=preferred_encoding,
+            errors="replace", bufsize=1,
+        )
+        pending = queue.Queue()
+        stopped = Event()
+
+        def pump():
+            try:
+                for line in process.stdout:
+                    if stopped.is_set():
+                        return
+                    pending.put(line)
+            except (OSError, ValueError):
+                pass
+            finally:
+                pending.put(None)
+
+        reader = Thread(target=pump, daemon=True, name="WinBoxBatOutput")
+        output_parts = []
+        output_size = 0
+        deadline = time.monotonic() + timeout
+        eof = False
+        try:
+            reader.start()
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                try:
+                    item = pending.get(timeout=min(0.5, remaining))
+                except queue.Empty:
+                    if process.poll() is not None and eof:
+                        break
+                    continue
+                if item is None:
+                    eof = True
+                    if process.poll() is not None:
+                        break
+                    continue
+                text = str(item)
+                output_parts.append(text)
+                output_size += len(text)
+                if output_size > 4 * 1024 * 1024:
+                    raise ValueError("BAT 输出超过安全上限，拒绝继续。")
+                stripped = text.strip()
+                if stripped.startswith("[") and on_line is not None:
+                    try:
+                        on_line(stripped)
+                    except Exception:
+                        pass
+            code = process.wait(timeout=5)
+            return subprocess.CompletedProcess(command, code, "".join(output_parts), "")
+        finally:
+            stopped.set()
+            if process.poll() is None:
+                process.kill()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            if process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except (OSError, ValueError):
+                    pass
+            if reader.ident is not None:
+                reader.join(timeout=2)
+
+    @staticmethod
     def _run_custom_script(download_path, config, name, parent=None):
         """运行自定义更新脚本（PRE/POST 步骤由管线统一处理）。"""
         script_path = config.get("update_script", "")
@@ -831,16 +923,17 @@ class StrategyExecutor:
                     creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
                 )
             elif script_type == "bat":
+                # BAT 更新一律后台运行，不再弹出可见 cmd 窗口：输出流式捕获，
+                # 以“[”开头的标记行实时回调给界面做进度显示，其余只进失败信息；
+                # 仓库内更新脚本均无交互式输入，不会因此卡住。
                 # call 处理带空格路径并保留 BAT 的真实退出码；工作目录由 WinBox
                 # 提供，脚本中的相对临时文件不会写入 Program Files 安装目录。
                 # cmd.exe 必须接收完整原始命令字符串。若把 call 子命令拆成参数列表，
                 # subprocess 会把脚本路径的引号转义成 \"，cmd 会把它当作文件名字符。
                 bat_command = "cmd.exe /d /s /c call " + subprocess.list2cmdline([str(script), *script_arg_values])
-                result = subprocess.run(
-                    bat_command,
-                    timeout=600,
-                    cwd=str(workspace),
-                    creationflags=subprocess.CREATE_NEW_CONSOLE if hasattr(subprocess, "CREATE_NEW_CONSOLE") else 0,
+                result = StrategyExecutor._run_bat_streaming(
+                    bat_command, workspace, timeout=600,
+                    on_line=config.get("_progress_callback"),
                 )
             else:
                 return False, f"不支持的脚本类型：{script_type}"
@@ -862,6 +955,8 @@ class StrategyExecutor:
             message = result.stderr or result.stdout if hasattr(result, "stderr") else ""
             details = _exit_code_details(result.returncode)
             write_update_log(config, f"自定义脚本退出码：{result.returncode}；{details}")
+            if message:
+                write_update_log(config, f"自定义脚本输出：{message.strip()[-2000:]}")
             if message:
                 return False, f"{name} 自定义更新失败（{details}）：{message[-1000:]}"
             return False, f"{name} 自定义更新失败（{details}）"

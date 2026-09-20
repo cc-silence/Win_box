@@ -61,6 +61,7 @@ class CompletionActionTests(unittest.TestCase):
         self.finish()
         dialog = self.action.dialog
         self.assertTrue(dialog.isVisible())
+        self.assertTrue(dialog.windowFlags() & Qt.WindowStaysOnTopHint)
         self.assertEqual(dialog.windowModality(), Qt.NonModal)
         self.assertIsNone(dialog.parent())
         self.assertIn("30", dialog.findChild(QLabel, "settingsHint").text())
@@ -116,6 +117,7 @@ class CompletionActionTests(unittest.TestCase):
             self.assertIn("30", text)
             self.assertIn(self.action.LABELS[choice], text)
             self.assertTrue(dialog.isVisible())
+            self.assertTrue(dialog.windowFlags() & Qt.WindowStaysOnTopHint)
             dialog.ok_button.click()
             self.advance(31)
             self.assertFalse(self.jobs)
@@ -158,7 +160,7 @@ class CompletionActionTests(unittest.TestCase):
             for dialog in (result, countdown):
                 self.assertIsNone(dialog.parent())
                 self.assertEqual(dialog.windowHandle().transientParent(), owners[0].windowHandle())
-                self.assertFalse(dialog.windowFlags() & Qt.WindowStaysOnTopHint)
+                self.assertEqual(bool(dialog.windowFlags() & Qt.WindowStaysOnTopHint), dialog is countdown)
                 self.assertEqual(dialog.windowModality(), Qt.NonModal)
             page.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

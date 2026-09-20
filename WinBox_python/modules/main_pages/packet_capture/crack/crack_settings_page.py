@@ -30,6 +30,7 @@ from modules.main_pages.packet_capture.ui_helpers import (
 from modules.main_pages.packet_capture.openwrt.resource_picker import OpenWrtResourcePicker
 from modules.common_widgets.resizable_list_panel import ResizableListPanel
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
+from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 
 
 _WORKLOAD_LABELS = ("节能", "标准", "高性能", "极限（可能卡顿）")
@@ -82,6 +83,10 @@ class AdaptiveGpuCombo(QComboBox):
 
 class _LocalDictionaryDrop:
     """两种来源视图共用本地 URL 校验，内部移动交给各自视图。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self, inset_track=True))
 
     def can_edit(self):
         """默认跟随视图状态；只读表格另行核对页面编辑许可。"""
@@ -189,6 +194,7 @@ def add_source_file_list(parent, layout, add_paths, choose_files, remove_selecte
     clear.setProperty("clearSourceFiles", True)
     clear.clicked.connect(clear_all)
     widget.action_buttons = (add, remove, clear)
+    widget.action_layout = row
     row.addWidget(add)
     row.addWidget(remove)
     row.addWidget(clear)
