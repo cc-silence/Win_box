@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "last_tab": "crack",
+  "last_tab": "openwrt",
   "crack": {
     "last_tab": "tools",
     "hashcat_path": "{APP_DIR}\\bin\\hashcat\\hashcat.exe",
@@ -236,17 +236,12 @@
       "after_action": "none",
       "input_table_height": 160,
       "operation": "compare",
-      "inputs": [
-        "{USER_DOWNLOADS}\\winbox字典\\wordlist-f08f32ef36a44da795ff03cb9da0f28a\\去重_手工字典.txt"
-      ],
+      "inputs": [],
       "target": "",
-      "targets": [
-        "{USER_DOWNLOADS}\\winbox字典\\wordlist-f08f32ef36a44da795ff03cb9da0f28a\\过滤掉的密码\\过滤_手工字典.txt",
-        "{USER_DOWNLOADS}\\winbox字典\\wordlist-f08f32ef36a44da795ff03cb9da0f28a\\去掉的重复密码\\重复_手工字典.txt"
-      ],
+      "targets": [],
       "compare_inner_dedup": true,
       "dedup_prefer_large": false,
-      "save_removed": true,
+      "save_removed": false,
       "performance": "balanced",
       "splitter_sizes": [
         824,

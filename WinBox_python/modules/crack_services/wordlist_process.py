@@ -111,7 +111,7 @@ def run_isolated(request, cancel, progress, operation=None):
     timed_out = Event()
     watcher = None
     cleanup_seconds = 30 if getattr(request, "resume_dir", "") else 5
-    compare_save = request.operation == "compare" and bool(getattr(request, "resume_dir", ""))
+    compare_save = getattr(request, "operation", "") == "compare" and bool(getattr(request, "resume_dir", ""))
     saving = SaveActivity()
 
     def supervise():

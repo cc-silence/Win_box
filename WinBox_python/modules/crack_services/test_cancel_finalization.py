@@ -62,6 +62,15 @@ class RoundCancellationTests(unittest.TestCase):
 
 
 class ServiceCancellationTests(CrackQueueFixture):
+    def setUp(self):
+        super().setUp()
+        second = self.root / "second.txt"
+        patch("modules.crack_services.dictionary_availability.preflight_sources", return_value={
+            "paths": (str(self.root / "dict.txt"), str(second)),
+            "roots": {str(self.root / "dict.txt"): (str(self.root / "dict.txt"),),
+                      str(second): (str(second),)},
+            "failures": {}}).start()
+
     def test_previous_failure_is_not_reported_as_stop_failure(self):
         """先前信号失败后正常取消，明确汇总历史原因而非误报取消故障。"""
         self.two_targets()

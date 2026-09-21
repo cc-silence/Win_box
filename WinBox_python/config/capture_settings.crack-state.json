@@ -77,7 +77,7 @@
         "job_total": 0,
         "eta": "",
         "hw": "",
-        "average_speed": 0.0,
+        "average_speed": 0,
         "phase_id": "",
         "counter_unit": "hashes",
         "speed_unit": "H/s",
@@ -89,7 +89,7 @@
         "workers": "",
         "memory_capacity": ""
       },
-      "elapsed_seconds": 0.0,
+      "elapsed_seconds": 0,
       "attempt": 8,
       "found_dictionary": "",
       "processed": false,
@@ -123,7 +123,7 @@
         "job_total": 0,
         "eta": "",
         "hw": "",
-        "average_speed": 0.0,
+        "average_speed": 0,
         "phase_id": "",
         "counter_unit": "hashes",
         "speed_unit": "H/s",
@@ -135,7 +135,7 @@
         "workers": "",
         "memory_capacity": ""
       },
-      "elapsed_seconds": 0.0,
+      "elapsed_seconds": 0,
       "attempt": 8,
       "found_dictionary": "",
       "processed": false,
@@ -271,7 +271,7 @@
         "job_total": 0,
         "eta": "",
         "hw": "",
-        "average_speed": 0.0,
+        "average_speed": 0,
         "phase_id": "",
         "counter_unit": "hashes",
         "speed_unit": "H/s",
@@ -311,5 +311,5 @@
     "3f776f7762b248f9959bfc020ff49f2b",
     "58900ba0291f4385b5a746b7e6ef5b14"
   ],
-  "revision": 1789527409216349100
+  "revision": 1789881656208247800
 }
