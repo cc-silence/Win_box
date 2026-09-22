@@ -50,6 +50,7 @@ cls
 
 :: 获取自由门最新版本号
 call :zymVersion
+if errorlevel 1 exit /b 1
 
 ping 127.1 -n 2 >nul
 cls
@@ -99,44 +100,71 @@ exit
 
 :: #========== 获取 自由门 版本信息 ==========#
 :zymVersion
-
-:: 下载自由门版本列表
-if exist "releases" del /f /q "releases" >nul 2>nul
-if exist "website" del /f /q "website" >nul 2>nul
-del /f /q temp* >nul 2>nul
-%proxyWget% -O releases --user-agent=%userAgent% --tries=10 "https://api.github.com/repos/freegate-release/website/contents/files?ref=gh-pages" --no-check-certificate
-
-:: 检测是否已下载
-
-if exist "releases" (
-    echo 自由门版本列表已下载！
-    ping -n 1 127.0.0.1 >nul
-) else (
-    echo 自由门版本列表下载失败，将重新下载！
-    ping -n 3 127.0.0.1 >nul
-    goto :zymVersion
+set "final_num="
+set "zymListUrl=https://github.com/freegate-release/website/tree/gh-pages/files"
+set "zymListFile=%temp%\zym_list_%random%_%random%.html"
+set "zymVerFile=%temp%\zym_ver_%random%_%random%.txt"
+set "zymCurl=%~dp0bin\curl\curl.exe"
+if not exist "%zymCurl%" (
+    echo 缺少随包 curl，无法获取版本列表。
+    echo 请检查 bin\curl 目录是否完整。
+    exit /b 1
 )
-
-:: 获取自由门最新版本号
-
-PowerShell.exe -NoProfile -ExecutionPolicy Bypass -Command "$items = Get-Content -Raw -LiteralPath '%~dp0releases' | ConvertFrom-Json; $latest = $items | Where-Object { $_.name -match '^fg\d+p\.zip$' } | Sort-Object { [int]([regex]::Match($_.name, '\d+').Value) } -Descending | Select-Object -First 1 -ExpandProperty name; if ($latest) { ($latest -replace '\.zip$','') | Set-Content -Encoding ascii -LiteralPath '%~dp0temp3.txt' }"
-
-for /F "delims=" %%i in ('type temp3.txt') do (
-     set final_num=%%i
+del /f /q "%zymListFile%" "%zymVerFile%" >nul 2>nul
+for /l %%T in (1,1,3) do (
+    if not defined final_num (
+        echo.
+        echo 正在获取自由门版本列表 第%%T次/共3次...
+"%zymCurl%" -k --fail --location --silent --show-error --connect-timeout 20 --max-time 60 --retry 1 --user-agent %userAgent% --output "%zymListFile%" "%zymListUrl%"
+        if not errorlevel 1 (
+            if exist "%zymListFile%" (
+                PowerShell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { $h = Get-Content -Raw -LiteralPath $env:zymListFile; $m = [regex]::Matches($h, 'fg(\d+)p\.zip'); if ($m.Count -eq 0) { exit 1 }; $n = ($m | ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Descending | Select-Object -First 1); ('fg' + $n + 'p') | Set-Content -Encoding ascii -LiteralPath $env:zymVerFile } catch { exit 1 }"
+                if not errorlevel 1 (
+                    if exist "%zymVerFile%" (
+                        for /f "usebackq delims=" %%V in ("%zymVerFile%") do set "final_num=%%V"
+                    )
+                )
+            )
+        )
+        if not defined final_num (
+            del /f /q "%zymVerFile%" >nul 2>nul
+            if %%T LSS 3 ping -n 4 127.0.0.1 >nul
+        )
+    )
 )
-
-if not defined final_num (echo 自由门版本显示网页下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :zymVersion)
-
-if exist "releases" del /f /q "releases" >nul 2>nul
-del /f /q temp* >nul 2>nul
-
+echo(!final_num!| findstr /r /x "fg[0-9][0-9]*p" >nul || set "final_num="
+if not defined final_num goto :zymVersionFailed
+del /f /q "%zymListFile%" "%zymVerFile%" >nul 2>nul
+set "zymNum=!final_num:~2!"
+set "zymNum=!zymNum:~0,-1!"
+for /l %%N in (1,1,5) do (
+    set /a "zymNext=zymNum+%%N" >nul
+    set "zymTry=fg!zymNext!p"
+"%zymCurl%" -k --fail --location --silent --head --connect-timeout 10 --max-time 20 --user-agent %userAgent% --output NUL "https://github.com/freegate-release/website/raw/gh-pages/files/!zymTry!.zip" >nul 2>nul
+    if not errorlevel 1 set "final_num=!zymTry!"
+)
+set "zymListUrl="
+set "zymListFile="
+set "zymVerFile="
+set "zymCurl="
+set "zymNum="
+set "zymNext="
+set "zymTry="
 echo.
-echo.检测到要下载的自由门最新版本号为%final_num%
+echo.检测到要下载的自由门的最新版本为%final_num%
 echo.
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "是否继续下载，10秒后自动开始下载" -DefaultChoice Y -Seconds 10
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "是否继续下载？10秒后自动开始！" -DefaultChoice Y -Seconds 10
 if %errorlevel%==1 exit
-
 goto :eof
+:zymVersionFailed
+echo.
+echo 无法获取自由门官方版本列表，下载未开始。
+echo 失败资源：GitHub 版本列表页；可能原因：网络/代理异常或页面结构变化。
+echo 建议检查网络与代理配置后重试，列表文件已保留：%zymListFile%
+echo 如使用代理请确认代理类型与端口，检查系统时间是否准确，并用浏览器试访问github.com排查。
+echo.
+pause
+exit /b 1
 :: #===== zym ===== 获取版本信息结束 ==========#
 
 :: #========== 检查是否存在同名文件 ==========#
@@ -183,7 +211,7 @@ goto :eof
 :: #========== 检查单个软件数字签名 ==========#
 :SingleSoftSig
 
-PowerShell -Command "& { $host.UI.RawUI.BufferSize = new-object System.Management.Automation.Host.Size(100,40);$item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
+PowerShell -Command "& { $item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
 
 goto :eof
 :: #=====  数字签名 ===== 检查结束 ==========#
@@ -244,6 +272,12 @@ if not exist "%~dp0bin\proxy\wget.exe" (
 	echo. & echo.请检查后再使用吧！
 	echo. & pause & exit
 )
+if not exist "%~dp0bin\curl\curl.exe" (
+	echo. & echo.缺少 bin\curl 目录下的 curl.exe 程序
+	echo. & echo.不能正常使用吧！
+	echo. & pause & exit
+)
+
 
 :: 获取系统版本
 ver | find /i "6." >nul && if "%PROCESSOR_ARCHITECTURE%"=="AMD64" (set sysVer=8.1&set sysBit=64)

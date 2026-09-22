@@ -261,7 +261,7 @@ if "%~1"=="64" (set "torArch=x86_64") else if "%~1"=="32" (set "torArch=i686") e
 set "torReleaseFile=%temp%\tor_release_%random%_%random%.json"
 set "torReleaseResult=%temp%\tor_release_%random%_%random%.txt"
 set "torReleaseUrl=https://aus1.torproject.org/torbrowser/update_3/release/download-windows-%torArch%.json"
-"%~dp0bin\curl\curl.exe" --fail --location --silent --show-error --connect-timeout 30 --max-time 60 --retry 2 --output "%torReleaseFile%" "%torReleaseUrl%"
+"%~dp0bin\curl\curl.exe" -k --fail --location --silent --show-error --connect-timeout 30 --max-time 60 --retry 2 --output "%torReleaseFile%" "%torReleaseUrl%"
 if errorlevel 1 goto :TorReleaseFailed
 PowerShell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; try { $j = Get-Content -LiteralPath $env:torReleaseFile -Raw | ConvertFrom-Json; $v = [string]$j.version; $u = [string]$j.binary; $uri = [Uri]$u; $n = [IO.Path]::GetFileName($uri.AbsolutePath); if ($v -notmatch '^[0-9]+(\.[0-9]+){2,3}$' -or $uri.Scheme -cne 'https' -or $uri.Host -cne 'dist.torproject.org' -or -not $n.EndsWith('.exe')) { exit 1 }; [IO.File]::WriteAllLines($env:torReleaseResult, [string[]]@($v + '|' + $u + '|' + $n), [Text.Encoding]::ASCII) } catch { exit 1 }"
 if errorlevel 1 goto :TorReleaseFailed
@@ -391,7 +391,7 @@ exit /b 0
 :: #========== 检查单个软件数字签名 ==========#
 :SingleSoftSig
 
-PowerShell -Command "& { $host.UI.RawUI.BufferSize = new-object System.Management.Automation.Host.Size(100,40);$item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
+PowerShell -Command "& { $item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
 
 goto :eof
 :: #=====  数字签名 ===== 检查结束 ==========#

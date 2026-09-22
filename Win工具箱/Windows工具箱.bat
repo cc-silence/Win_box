@@ -68,7 +68,7 @@ Maximize    最大化
         showInTaskbar="yes"
         singleInstance="yes"
         sysMenu="yes"
-        version="4.4"
+        version="4.4.1"
         windowState="normal"
     >
     <style>
@@ -580,11 +580,11 @@ Maximize    最大化
             <button type="button" class="button" id="cloudflareST-ip" onclick="shell('设置\\CloudflareST一键优选IP.bat')">优选IP</button>
             <button type="button" class="button" id="file-move-vbox" onclick="shell('设置\\文件快捷移动vbox.bat')">文件移动（Vbox）</button>
             <button type="button" class="button" id="file-move-vm" onclick="shell('设置\\文件快捷移动VM.bat')">文件移动（VM）</button>
-            <button type="button" class="button" id="clean-virtual-diskspace-v" onclick="shell('设置\\清理虚拟机磁盘空间-虚拟机.bat')">清理磁盘-虚拟机</button>
+            <button type="button" class="button" id="clean-virtual-diskspace-v" onclick="shell('设置\\清理vbox虚拟机磁盘-虚拟机.bat')">清理Vbox磁盘-虚拟机</button>
             <button type="button" class="button" id="clear-idm-time" onclick="shell('设置\\消除idm的时间限制批处理.bat')">消除idm时间限制 </button>
             <button type="button" class="button" id="change-datetime" onclick="shell('设置\\更改时间和日期.bat')">更改日期和时间</button>
             <button type="button" class="button" id="deep-freeze-service" onclick="shell('设置\\冰点图标管理.bat')">冰点图标管理</button>
-            <button type="button" class="button" id="clean-virtual-diskspace-z" onclick="shell('设置\\清理虚拟机磁盘空间-主机.bat')">清理磁盘-主机</button>
+            <button type="button" class="button" id="clean-virtual-diskspace-z" onclick="shell('设置\\清理vbox虚拟机磁盘-主机.bat')">清理Vbox磁盘-主机</button>
             <button type="button" class="button" id="calculate-crypt" onclick="calculateCrypt()">校验文件</button>
         </div>
         <div id="section5">

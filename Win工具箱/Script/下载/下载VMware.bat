@@ -49,6 +49,7 @@ cls
 
 :: 获取vmware内核最新版本号
 call :vmwareVersion
+if errorlevel 1 exit /b 1
 
 
 :: 调用 wget 开始下载
@@ -89,33 +90,66 @@ goto :eof
 
 :: #========== 获取 vmware 版本信息 ==========#
 :vmwareVersion
-
-:: 下载vmware版本信息
-if exist "releases" del /f /q "releases" >nul 2>nul
-del /f /q latest* >nul 2>nul
-del /f /q temp* >nul 2>nul
-%proxyWget% --header="User-Agent: wget" --header="Accept: application/vnd.github.v3+json" -O releases "https://api.github.com/repos/201853910/VMwareWorkstation/releases/latest" --no-check-certificate
-
-:: 检测是否已下载
-if exist "releases" (echo VMware版本信息已下载！ & ping -n 1 127.0.0.1 >nul) else (echo VMware版本信息下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :vmwareVersion)
-
-:: 获取vmware最新版本下载地址
-PowerShell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand JABqAHMAbwBuACAAPQAgAEcAZQB0AC0AQwBvAG4AdABlAG4AdAAgAC0AUgBhAHcAIAAtAEwAaQB0AGUAcgBhAGwAUABhAHQAaAAgACcALgBcAHIAZQBsAGUAYQBzAGUAcwAnACAAfAAgAEMAbwBuAHYAZQByAHQARgByAG8AbQAtAEoAcwBvAG4ACgBmAHUAbgBjAHQAaQBvAG4AIABHAGUAdAAtAFYAbQB3AGEAcgBlAFYAZQByAHMAaQBvAG4ASwBlAHkAKABbAHMAdAByAGkAbgBnAF0AJABuAGEAbQBlACkAIAB7AAoAIAAgACAAIAAkAGgAYQBsAGYAIAA9ACAAWwByAGUAZwBlAHgAXQA6ADoATQBhAHQAYwBoACgAJABuAGEAbQBlACwAIAAnAEYAdQBsAGwALQAoAFwAZAArACkAWwBoAEgAXQAoAFwAZAArACkAKAA/ADoAWwB1AFUAXQAoAFwAZAArACkAKQA/ACgAPwA6AFsALQBfAF0AKABcAGQAKwApACkAPwAnACwAIAAnAEkAZwBuAG8AcgBlAEMAYQBzAGUAJwApAAoAIAAgACAAIABpAGYAIAAoACQAaABhAGwAZgAuAFMAdQBjAGMAZQBzAHMAKQAgAHsACgAgACAAIAAgACAAIAAgACAAJAB1AHAAZABhAHQAZQAgAD0AIAAwAAoAIAAgACAAIAAgACAAIAAgAGkAZgAgACgAJABoAGEAbABmAC4ARwByAG8AdQBwAHMAWwAzAF0ALgBTAHUAYwBjAGUAcwBzACkAIAB7ACAAJAB1AHAAZABhAHQAZQAgAD0AIABbAGkAbgB0AF0AJABoAGEAbABmAC4ARwByAG8AdQBwAHMAWwAzAF0ALgBWAGEAbAB1AGUAIAB9AAoAIAAgACAAIAAgACAAIAAgACQAYgB1AGkAbABkACAAPQAgADAACgAgACAAIAAgACAAIAAgACAAaQBmACAAKAAkAGgAYQBsAGYALgBHAHIAbwB1AHAAcwBbADQAXQAuAFMAdQBjAGMAZQBzAHMAKQAgAHsAIAAkAGIAdQBpAGwAZAAgAD0AIABbAGkAbgB0AF0AJABoAGEAbABmAC4ARwByAG8AdQBwAHMAWwA0AF0ALgBWAGEAbAB1AGUAIAB9AAoAIAAgACAAIAAgACAAIAAgAHIAZQB0AHUAcgBuACAAKAAnADEALQB7ADAAOgBEADYAfQAtAHsAMQA6AEQANgB9AC0AewAyADoARAA2AH0ALQB7ADMAOgBEADEAMgB9ACcAIAAtAGYAIABbAGkAbgB0AF0AJABoAGEAbABmAC4ARwByAG8AdQBwAHMAWwAxAF0ALgBWAGEAbAB1AGUALAAgAFsAaQBuAHQAXQAkAGgAYQBsAGYALgBHAHIAbwB1AHAAcwBbADIAXQAuAFYAYQBsAHUAZQAsACAAJAB1AHAAZABhAHQAZQAsACAAJABiAHUAaQBsAGQAKQAKACAAIAAgACAAfQAKACAAIAAgACAAJABkAG8AdAB0AGUAZAAgAD0AIABbAHIAZQBnAGUAeABdADoAOgBNAGEAdABjAGgAKAAkAG4AYQBtAGUALAAgACcARgB1AGwAbAAtACgAWwAwAC0AOQBdACsAKAA/ADoAXAAuAFsAMAAtADkAXQArACkAKwApACgAPwA6AFsALQBfAF0AKABbADAALQA5AF0AKwApACkAPwAnACwAIAAnAEkAZwBuAG8AcgBlAEMAYQBzAGUAJwApAAoAIAAgACAAIABpAGYAIAAoACQAZABvAHQAdABlAGQALgBTAHUAYwBjAGUAcwBzACkAIAB7AAoAIAAgACAAIAAgACAAIAAgACQAcABhAHIAdABzACAAPQAgAEAAKAAkAGQAbwB0AHQAZQBkAC4ARwByAG8AdQBwAHMAWwAxAF0ALgBWAGEAbAB1AGUAIAAtAHMAcABsAGkAdAAgACcAXAAuACcAIAB8ACAARgBvAHIARQBhAGMAaAAtAE8AYgBqAGUAYwB0ACAAewAgACcAewAwADoARAA2AH0AJwAgAC0AZgAgAFsAaQBuAHQAXQAkAF8AIAB9ACkACgAgACAAIAAgACAAIAAgACAAdwBoAGkAbABlACAAKAAkAHAAYQByAHQAcwAuAEMAbwB1AG4AdAAgAC0AbAB0ACAANAApACAAewAgACQAcABhAHIAdABzACAAKwA9ACAAJwAwADAAMAAwADAAMAAnACAAfQAKACAAIAAgACAAIAAgACAAIAAkAGIAdQBpAGwAZAAgAD0AIAAwAAoAIAAgACAAIAAgACAAIAAgAGkAZgAgACgAJABkAG8AdAB0AGUAZAAuAEcAcgBvAHUAcABzAFsAMgBdAC4AUwB1AGMAYwBlAHMAcwApACAAewAgACQAYgB1AGkAbABkACAAPQAgAFsAaQBuAHQAXQAkAGQAbwB0AHQAZQBkAC4ARwByAG8AdQBwAHMAWwAyAF0ALgBWAGEAbAB1AGUAIAB9AAoAIAAgACAAIAAgACAAIAAgAHIAZQB0AHUAcgBuACAAKAAnADAALQB7ADAAfQAtAHsAMQA6AEQAMQAyAH0AJwAgAC0AZgAgACgAJABwAGEAcgB0AHMAIAAtAGoAbwBpAG4AIAAnAC0AJwApACwAIAAkAGIAdQBpAGwAZAApAAoAIAAgACAAIAB9AAoAIAAgACAAIAByAGUAdAB1AHIAbgAgACcAMAAnAAoAfQAKACQAYQBzAHMAZQB0ACAAPQAgACQAagBzAG8AbgAuAGEAcwBzAGUAdABzACAAfAAgAFcAaABlAHIAZQAtAE8AYgBqAGUAYwB0ACAAewAgACQAXwAuAG4AYQBtAGUAIAAtAG0AYQB0AGMAaAAgACcAXgBWAE0AdwBhAHIAZQAtAFcAbwByAGsAcwB0AGEAdABpAG8AbgAtAEYAdQBsAGwALQAuACoAXAAuAGUAeABlACQAJwAgAH0AIAB8ACAAUwBvAHIAdAAtAE8AYgBqAGUAYwB0ACAAewAgAEcAZQB0AC0AVgBtAHcAYQByAGUAVgBlAHIAcwBpAG8AbgBLAGUAeQAgACQAXwAuAG4AYQBtAGUAIAB9ACAAfAAgAFMAZQBsAGUAYwB0AC0ATwBiAGoAZQBjAHQAIAAtAEwAYQBzAHQAIAAxAAoAaQBmACAAKAAkAGEAcwBzAGUAdAApACAAewAKACAAIAAgACAAJAB2AGUAcgBzAGkAbwBuACAAPQAgACQAYQBzAHMAZQB0AC4AbgBhAG0AZQAgAC0AcgBlAHAAbABhAGMAZQAgACcAXgBWAE0AdwBhAHIAZQAtAFcAbwByAGsAcwB0AGEAdABpAG8AbgAtAEYAdQBsAGwALQAnACwAIAAnACcAIAAtAHIAZQBwAGwAYQBjAGUAIAAnAFwALgBlAHgAZQAkACcALAAgACcAJwAKACAAIAAgACAAQAAoAAoAIAAgACAAIAAgACAAIAAgACIAdQByAGwAdgBtAHcAYQByAGUAPQAkACgAJABhAHMAcwBlAHQALgBiAHIAbwB3AHMAZQByAF8AZABvAHcAbgBsAG8AYQBkAF8AdQByAGwAKQAiAAoAIAAgACAAIAAgACAAIAAgACIAZgBpAGwAZQBuAGEAbQBlAD0AJAAoACQAYQBzAHMAZQB0AC4AbgBhAG0AZQApACIACgAgACAAIAAgACAAIAAgACAAIgB2AGEAcgA9ACQAKAAkAGoAcwBvAG4ALgB0AGEAZwBfAG4AYQBtAGUAKQAiAAoAIAAgACAAIAAgACAAIAAgACIAZgBpAG4AYQBsAF8AbgB1AG0APQAkAHYAZQByAHMAaQBvAG4AIgAKACAAIAAgACAAKQAgAHwAIABTAGUAdAAtAEMAbwBuAHQAZQBuAHQAIAAtAEUAbgBjAG8AZABpAG4AZwAgAGEAcwBjAGkAaQAgAC0ATABpAHQAZQByAGEAbABQAGEAdABoACAAJwAuAFwAdABlAG0AcAA0AC4AdAB4AHQAJwAKAH0ACgA=
-
-set urlvmware=
-set filename=
-set var=
-set final_num=
-if exist "temp4.txt" (
-    for /f "tokens=1* delims==" %%A in ('type temp4.txt') do set "%%A=%%B"
+set "urlvmware="
+set "filename="
+set "final_num="
+set "vmwLatestUrl=https://github.com/201853910/VMwareWorkstation/releases/latest"
+set "vmwTagFile=%temp%\vmw_tag_%random%_%random%.txt"
+set "vmwListFile=%temp%\vmw_list_%random%_%random%.html"
+set "vmwVerFile=%temp%\vmw_ver_%random%_%random%.txt"
+set "vmwCurl=%~dp0bin\curl\curl.exe"
+if not exist "%vmwCurl%" (
+    echo 缺少随包 curl，无法获取版本信息。
+    echo 请检查 bin\curl 目录是否完整。
+    exit /b 1
 )
-
-if not defined urlvmware (echo VMware版本信息解析失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :vmwareVersion)
-if not defined filename (echo VMware版本信息解析失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :vmwareVersion)
-
-if exist "releases" del /f /q "releases" >nul 2>nul
-del /f /q temp* >nul 2>nul
-
+del /f /q "%vmwTagFile%" "%vmwListFile%" "%vmwVerFile%" >nul 2>nul
+for /l %%T in (1,1,3) do (
+    if not defined urlvmware (
+        echo.
+        echo 正在获取VMware版本信息 第%%T次/共3次...
+"%vmwCurl%" -k --fail --location --silent --show-error --connect-timeout 20 --max-time 60 --retry 1 --user-agent %userAgent% --output nul --write-out "%%{url_effective}" "%vmwLatestUrl%" > "%vmwTagFile%" 2>nul
+        if not errorlevel 1 (
+            if exist "%vmwTagFile%" (
+                set "vmwTag="
+                for /f "tokens=7 delims=/" %%G in ('type "%vmwTagFile%" 2^>nul') do set "vmwTag=%%G"
+                if defined vmwTag (
+"%vmwCurl%" -k --fail --location --silent --show-error --connect-timeout 20 --max-time 60 --retry 1 --user-agent %userAgent% --output "%vmwListFile%" "https://github.com/201853910/VMwareWorkstation/releases/tag/!vmwTag!"
+                    if not errorlevel 1 (
+                        if exist "%vmwListFile%" (
+                            PowerShell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { $t=[string]$env:vmwTag; $h=Get-Content -Raw -LiteralPath $env:vmwListFile; $rx='releases/download/'+$t+'/(\S+?\.exe)'; $m=[regex]::Matches($h,$rx); $c=@($m|ForEach-Object{$_.Groups[1].Value}|Where-Object{$_ -match '(?i)VMware-.*Full.*\.exe$'}); if($c.Count -eq 0){exit 1}; $b=$c|Sort-Object{[int]([regex]::Match($_,'(\d+)\.exe$').Groups[1].Value)},{$_} -Descending|Select-Object -First 1; $u='https://github.com/201853910/VMwareWorkstation/releases/download/'+$t+'/'+$b; $v=$b -replace '(?i)^VMware-.*Full-','' -replace '\.exe$',''; ($b+'|'+$u+'|'+$v)|Set-Content -Encoding ascii -LiteralPath $env:vmwVerFile } catch { exit 1 }"
+                            if not errorlevel 1 (
+                                if exist "%vmwVerFile%" (
+                                    for /f "usebackq tokens=1-3 delims=|" %%A in ("%vmwVerFile%") do (
+                                        set "filename=%%A"
+                                        set "urlvmware=%%B"
+                                        set "final_num=%%C"
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        if not defined urlvmware (
+            del /f /q "%vmwVerFile%" >nul 2>nul
+            if %%T LSS 3 ping -n 4 127.0.0.1 >nul
+        )
+    )
+)
+echo(!filename!| findstr /i /r /x ".*\.exe" >nul || set "filename="
+echo(!urlvmware!| findstr /c:"releases/download/" >nul || set "urlvmware="
+if not defined urlvmware goto :vmwareVersionFailed
+if not defined filename goto :vmwareVersionFailed
+if not defined final_num goto :vmwareVersionFailed
+del /f /q "%vmwTagFile%" "%vmwListFile%" "%vmwVerFile%" >nul 2>nul
+set "vmwLatestUrl="
+set "vmwTagFile="
+set "vmwListFile="
+set "vmwVerFile="
+set "vmwCurl="
+set "vmwTag="
 echo.
 echo VMware 最新版本文件为%filename%
 echo.
@@ -123,14 +157,19 @@ echo.检测到要下载的 VMware 软件是%final_num%版本的
 echo.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "是否继续下载，10秒后自动开始下载" -DefaultChoice Y -Seconds 10
 if %errorlevel%==1 exit
-
 MODE con: COLS=85 lines=36
 cls
-
 echo. & echo. 开始下载 VMware 软件 & echo.
 ping 127.1 -n 2 >nul
-
 goto :eof
+:vmwareVersionFailed
+echo.
+echo 无法获取VMware官方版本信息，下载未开始。
+echo 失败资源：GitHub 版本发布页；可能原因：网络/代理异常或页面结构变化。
+echo 建议检查网络与代理配置后重试，列表文件已保留：%vmwListFile%
+echo.
+pause
+exit /b 1
 :: #====VMware======下载结束==========#
 :: #========== 后期检查 ==========#
 :CheckDownload
@@ -154,7 +193,7 @@ exit /b 0
 :: #========== 检查单个软件数字签名 ==========#
 :SingleSoftSig
 
-PowerShell -Command "& { $host.UI.RawUI.BufferSize = new-object System.Management.Automation.Host.Size(100,40);$item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
+PowerShell -Command "& { $item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
 
 goto :eof
 :: #=====  数字签名 ===== 检查结束 ==========#
@@ -210,6 +249,12 @@ if not exist "%~dp0bin\proxy\wget.exe" (
 	echo. & echo.请检查后再使用吧！
 	echo. & pause & exit
 )
+if not exist "%~dp0bin\curl\curl.exe" (
+	echo. & echo.缺少 bin\curl 目录下的 curl.exe 程序
+	echo. & echo.不能正常使用吧！
+	echo. & pause & exit
+)
+
 
 :: 获取系统版本
 ver | find /i "6." >nul && if "%PROCESSOR_ARCHITECTURE%"=="AMD64" (set sysVer=8.1&set sysBit=64)

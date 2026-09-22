@@ -107,10 +107,10 @@ ping 127.1 -n 2 >nul
 
 if not exist "%~dp0%thisMonth%\" mkdir "%thisMonth%"
 PowerShell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\curl\download_with_progress.ps1" -CurlPath "%downloadCurl%" -Url "https://download.virtualbox.org/virtualbox/%var%/Oracle_VirtualBox_Extension_Pack-%var%.vbox-extpack" -OutputPath "%~dp0%thisMonth%\Oracle_VirtualBox_Extension_Pack-%var%.vbox-extpack" -ProxyUrl "%http_proxy%"
-if errorlevel 1 (echo VirtualBox extension pack download failed. & call :de & pause & exit /b 1)
+if errorlevel 1 (echo VirtualBox extension pack download failed. Partial file kept, re-run to resume. & pause & exit /b 1)
 
 PowerShell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\curl\download_with_progress.ps1" -CurlPath "%downloadCurl%" -Url "https://download.virtualbox.org/virtualbox/%var%/VirtualBox-%var%-%max%-Win.exe" -OutputPath "%~dp0%thisMonth%\VirtualBox-%var%-%max%-Win.exe" -ProxyUrl "%http_proxy%"
-if errorlevel 1 (echo VirtualBox installer download failed. & call :de & pause & exit /b 1)
+if errorlevel 1 (echo VirtualBox installer download failed. Partial file kept, re-run to resume. & pause & exit /b 1)
 
 if not exist "%downloadDirResolved%" md "%downloadDirResolved%" >nul
 xcopy "%~dp0%thisMonth%\*VirtualBox*.*" "%downloadDirResolved%\" /f /r /y >nul 2>nul
@@ -150,7 +150,7 @@ goto :eof
 :: #========== 检查单个软件数字签名 ==========#
 :SingleSoftSig
 
-PowerShell -Command "& { $host.UI.RawUI.BufferSize = new-object System.Management.Automation.Host.Size(100,40);$item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
+PowerShell -Command "& { $item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
 
 goto :eof
 :: #=====  数字签名 ===== 检查结束 ==========#

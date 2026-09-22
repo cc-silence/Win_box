@@ -5,11 +5,61 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
+from subprocess import Popen as _REAL_POPEN
 from unittest.mock import Mock, patch
 
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
 from .crack_service import CrackService, _CrackQueueWorker
 from .test_crack_queue import CrackQueueFixture, FakeProcess, FakeOutput
+
+
+class CollateralProcess:
+    """行为端正的杂散进程替身（备用：直通真实短命令失败时才用，不记入进程表）。
+
+    首选永远是真实短命令；本替身只在真实执行失败时兜底，避免标准库调用崩溃。
+    """
+
+    def __init__(self, args=None):
+        self.args = args
+        self.stdin = io.BytesIO()
+        self.stdout = io.BytesIO()
+        self.stderr = io.BytesIO()
+        self.returncode = 0
+        self.killed = False
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def communicate(self, input=None, timeout=None):  # noqa: A002 - 与 Popen 同签名
+        return b"", b""
+
+    def kill(self):
+        self.killed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _is_hashcat_probe(args):
+    """版本/设备探针不算真正的跑包进程。"""
+
+    if not isinstance(args, (list, tuple)):
+        return False
+    return "--version" in args or "-I" in args
+
+
+def _is_real_hashcat_run(args):
+    """真正的跑包进程：fake.exe 发起且不是版本/设备探针。"""
+
+    if not isinstance(args, (list, tuple)) or not args:
+        return False
+    return str(args[0]).lower().endswith("fake.exe") and not _is_hashcat_probe(args)
 
 
 class CheckpointProcess(FakeProcess):
@@ -161,10 +211,45 @@ class CrackResumeTests(CrackQueueFixture):
                 super().kill()
                 self.returncode = 1
         self.factory = lambda: KilledWithOne(hold=True)
-        self.service.snapshotChanged.connect(lambda snapshot:
-            self.service.stop_async() if snapshot.task_state == "running" else None)
-        self.assertTrue(self.service.start_async(self.options))
-        self.finish()
+        base_spawn = self.popen.side_effect
+
+        def spawn(args, **kwargs):
+            # hashcat 本体走假进程并记入进程表；标准库/系统顺手起的短命令走真实
+            # 执行（瞬间结束、调用方自回收），不记入进程表、不干扰收尾断言。
+            if isinstance(args, (list, tuple)) and args \
+                    and str(args[0]).lower().endswith("fake.exe"):
+                return base_spawn(args, **kwargs)
+            try:
+                return _REAL_POPEN(args, **kwargs)
+            except OSError:
+                return CollateralProcess(args)
+
+        self.popen.side_effect = spawn
+
+        def maybe_stop(snapshot):
+            runs = [args for args in self.args if _is_real_hashcat_run(args)]
+            if snapshot.task_state == "running" and runs:
+                self.service.stop_async()
+
+        self.service.snapshotChanged.connect(maybe_stop)
+        # 预检与设备探针只负责前置可读性，不是本用例的被测对象；双双秒过，
+        # 队列直达真跑包，stop 精确落在活的 hashcat 进程上，不依赖任何耗时。
+        from .test_gpu_backend import device_text
+        clean_report = {"paths": (str(self.root / "dict.txt"),), "failures": {}, "roots": {}}
+
+        def fake_capture(exe, args, cancel_event=None, timeout=None):
+            if list(args or [])[:1] == ["--version"]:
+                return 0, "v7.1.2"
+            return 0, device_text()
+
+        with patch("modules.crack_services.dictionary_availability.preflight_sources",
+                   return_value=clean_report), \
+                patch("modules.crack_services.device_probe._run_capture",
+                      side_effect=fake_capture):
+            self.assertTrue(self.service.start_async(self.options))
+            self.finish()
+        # 杀必须真实落到跑包进程身上（而不是开始前就停导致无进程可杀的空心通过）。
+        self.assertTrue(any(getattr(proc, "killed", False) for proc in self.processes))
         self.assertEqual(self.service.snapshot.targets[0].status, "pending")
         self.assertFalse(list(self.root.rglob("*.exhausted")))
         self.assertFalse(list(self.root.rglob("*.restore")))

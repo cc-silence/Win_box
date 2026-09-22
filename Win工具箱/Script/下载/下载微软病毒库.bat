@@ -146,7 +146,7 @@ if "%~1"=="64" call :CheckDownload "mpam-fe64.exe"
 ::删除多余文件
 pushd %~dp0
 call :de
-START "%downloadDirResolved%"
+START "" "%downloadDirResolved%"
 exit
 :: #==== 病毒库 ======下载结束==========#
 
@@ -174,7 +174,7 @@ goto :eof
 :: #========== 检查单个软件数字签名 ==========#
 :SingleSoftSig
 
-PowerShell -Command "& { $host.UI.RawUI.BufferSize = new-object System.Management.Automation.Host.Size(100,40);$item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
+PowerShell -Command "& { $item = dir '%~1';Write-Host "`n正在检查 $($item.Name) 的数字签名...";$sig=Get-AuthenticodeSignature $item.FullName;if ( $sig.Status -eq 'Valid' ){Write-Host "`n此数字签名正常" -ForegroundColor Green;exit 0} else {Write-Host "`n此数字签名异常" -ForegroundColor Red;exit 1}}"
 
 goto :eof
 :: #=====  数字签名 ===== 检查结束 ==========#
