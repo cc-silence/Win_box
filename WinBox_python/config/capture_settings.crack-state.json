@@ -298,18 +298,30 @@
     {
       "group_id": "c2cbb1ffb3f84319a1d34b35f9f14aa2",
       "name": "2",
-      "expanded": true
+      "expanded": false
     },
     {
       "group_id": "3f776f7762b248f9959bfc020ff49f2b",
       "name": "1",
+      "expanded": false
+    },
+    {
+      "group_id": "01a61c4e56c94758984f2cfe4be2b20c",
+      "name": "转换产物",
+      "expanded": true
+    },
+    {
+      "group_id": "84343c34cc5e47649ca30878df566e7b",
+      "name": "导出包",
       "expanded": true
     }
   ],
   "root_order": [
     "c2cbb1ffb3f84319a1d34b35f9f14aa2",
     "3f776f7762b248f9959bfc020ff49f2b",
-    "58900ba0291f4385b5a746b7e6ef5b14"
+    "58900ba0291f4385b5a746b7e6ef5b14",
+    "01a61c4e56c94758984f2cfe4be2b20c",
+    "84343c34cc5e47649ca30878df566e7b"
   ],
-  "revision": 1789881656208247800
+  "revision": 1789913635879576700
 }

@@ -1,9 +1,12 @@
+import io
 import json
 import os
 import sys
 import tempfile
 from configparser import ConfigParser
 from pathlib import Path
+
+from modules.config_services.config_store import ConfigPair, user_config_dir
 
 
 # 项目根目录固定为 WinBox_python；后续配置、主题、下载模块都从这里推导路径。
@@ -246,20 +249,36 @@ class ConfigManager:
         },
     }
 
-    def __init__(self, path=SETTINGS_FILE):
-        # 允许测试或后续模块传入自定义配置路径，正常运行时使用 config/settings.ini。
-        self.path = Path(path)
+    def __init__(self, path=None):
+        # 正常运行时 path 为 None：使用双份存储，主副本在用户级配置目录，
+        # 镜像仍是软件目录 config/settings.ini；显式传入路径（测试等）退化为单文件。
+        if path is None:
+            self.path = SETTINGS_FILE
+            self._pair = ConfigPair(user_config_dir() / "settings.ini", SETTINGS_FILE)
+        else:
+            self.path = Path(path)
+            self._pair = None
 
     def load(self):
         # 先加载默认值，再读取用户配置文件。
         # 这样旧版本配置文件缺少新增字段时，也不会因为 KeyError 导致程序启动失败。
         config = ConfigParser()
         config.read_dict(self.DEFAULTS)
-        if self.path.exists():
+        if self._pair is not None:
+            text = self._pair.read_newest_ini_text()
+            if text:
+                config.read_string(text)
+        elif self.path.exists():
             config.read(self.path, encoding="utf-8")
         return config
 
     def save(self, config):
+        # 双份存储：主副本必须成功（沿用原先的报错约定），镜像失败静默降级。
+        if self._pair is not None:
+            buffer = io.StringIO()
+            config.write(buffer)
+            self._pair.write_ini_text(buffer.getvalue())
+            return
         # 保存前确保 config 目录存在；写入时明确使用 UTF-8，避免 Windows 默认编码导致中文乱码。
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("w", encoding="utf-8") as file:
@@ -329,16 +348,25 @@ class DownloadConfigManager:
         },
     }
 
-    def __init__(self, path=DOWNLOAD_FILE):
-        # 正常运行时写入 config/download.ini；测试时可传入临时路径。
-        self.path = Path(path)
+    def __init__(self, path=None):
+        # 正常运行时 path 为 None：使用双份存储，镜像仍是软件目录 config/download.ini。
+        if path is None:
+            self.path = DOWNLOAD_FILE
+            self._pair = ConfigPair(user_config_dir() / "download.ini", DOWNLOAD_FILE)
+        else:
+            self.path = Path(path)
+            self._pair = None
 
     def load(self):
         # 和全局配置一样，先放入默认值，再叠加用户已经保存过的配置。
         # 这样以后新增下载参数时，旧配置文件也不会缺字段导致界面打开失败。
         config = ConfigParser()
         config.read_dict(self.DEFAULTS)
-        if self.path.exists():
+        if self._pair is not None:
+            text = self._pair.read_newest_ini_text()
+            if text:
+                config.read_string(text)
+        elif self.path.exists():
             config.read(self.path, encoding="utf-8")
         if self._normalize_portable_paths(config):
             # 用户直接替换 config 目录时，旧电脑的 aria2 和默认下载目录可能仍是
@@ -348,6 +376,11 @@ class DownloadConfigManager:
 
     def save(self, config):
         # download.ini 也统一使用 UTF-8，避免路径里有中文时写坏。
+        if self._pair is not None:
+            buffer = io.StringIO()
+            config.write(buffer)
+            self._pair.write_ini_text(buffer.getvalue())
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("w", encoding="utf-8") as file:
             config.write(file)

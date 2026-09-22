@@ -122,8 +122,8 @@ class PacketCapturePage(QFrame):
         )
         self.tabs.addTab(self.openwrt_tab, "路由器抓包")
         self.tabs.addTab(self.crack_tab, "跑包")
-        initial_index = 1 if self.settings.get("last_tab") == "crack" else 0
-        self.tabs.setCurrentIndex(initial_index)
+        # 每次进入抓包都先停在路由器抓包，不再恢复上次停留的跑包页。
+        self.tabs.setCurrentIndex(0)
         self.root_layout.addWidget(self.tabs, 1)
 
         self.tabs.currentChanged.connect(self._save_current_tab)
@@ -187,10 +187,14 @@ class PacketCapturePage(QFrame):
         )
 
     def _save_current_tab(self, index):
-        """标签切换后保存最后页面；只写普通偏好，不影响正在运行的抓包服务。"""
+        """标签切换后保存最后页面；切回路由器抓包时内层回到登录页。
+
+        只写普通偏好，不影响正在运行的抓包服务。
+        """
 
         if 0 <= index < len(self.TAB_KEYS):
-            self.settings["last_tab"] = self.TAB_KEYS[index]
+            if self.TAB_KEYS[index] == "openwrt":
+                self.openwrt_tab.tabs.setCurrentIndex(0)
             self._save_settings_with_feedback()
 
     def _show_task_result_notice(self, title, text):
@@ -199,7 +203,7 @@ class PacketCapturePage(QFrame):
         MessageDialog(str(title), str(text), self).exec()
 
     def _save_crack_settings(self, navigation=None):
-        """保存跑包普通设置；字典顺序、设备、档位与目标列表一起落盘，不含密码。"""
+        """保存跑包普通设置；目标账本由跑包状态存储独占，不含密码。"""
 
         if navigation is not None:
             # 导航先留在页面状态，随下一次设置保存或页面释放一次落盘。
@@ -208,7 +212,6 @@ class PacketCapturePage(QFrame):
             return
         self.settings["crack"].update(self.crack_tab.collect_settings())
         self.crack_service.update_preferences(self.settings["crack"])
-        self.settings["crack"]["targets"] = self.crack_service.saved_targets_snapshot()
         self._save_settings_with_feedback()
 
     def _retry_crack_targets(self, indexes):
@@ -982,10 +985,10 @@ class PacketCapturePage(QFrame):
                 return
         dictionary = str(settings.get("password_dictionary") or "").strip()
         if not dictionary or not Path(dictionary).is_file():
-            message = "密码字典不存在，请先在“抓包设置 → 猜密码设置”中选择字典文件。"
+            message = "密码字典不存在，请先在“设置 → 猜密码设置”中选择字典文件。"
             self.info_panel.append_info(message, "warning")
             MessageDialog("请选择字典", message, self).exec()
-            self.openwrt_tab.tabs.setCurrentIndex(2)
+            self.openwrt_tab.tabs.setCurrentIndex(3)
             return
         names = [
             point.ssid or point.bssid
@@ -1280,8 +1283,9 @@ class PacketCapturePage(QFrame):
         except OSError as exc:
             MessageDialog(
                 "抓包设置保存失败",
-                f"无法写入抓包配置：{self.settings_manager.path}\n\n原因：{exc}\n\n"
-                "请确认 WinBox 程序目录可写、磁盘空间充足，并关闭占用该文件的软件后重试。",
+                f"无法写入抓包配置：{self.settings_manager.storage_hint()}\n\n原因：{exc}\n\n"
+                "只有主副本写入失败才会报错；请确认磁盘空间充足、用户配置目录可写，"
+                "并关闭占用配置文件的软件后重试。（软件目录只读不影响保存）",
                 self,
             ).exec()
             return False

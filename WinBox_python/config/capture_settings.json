@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "last_tab": "openwrt",
+  "last_tab": "crack",
   "crack": {
-    "last_tab": "tools",
+    "last_tab": "work",
     "hashcat_path": "{APP_DIR}\\bin\\hashcat\\hashcat.exe",
     "compute_mode": "cpu",
     "gpu_device": "",
@@ -88,7 +88,7 @@
     "mask": "",
     "after_action": "none",
     "import_dir": "{USER_DOWNLOADS}\\winbox抓包",
-    "import_folder_dir": "",
+    "import_folder_dir": "{USER_DOWNLOADS}\\winbox抓包\\转换产物",
     "dictionary_dir": "\\\\vmware-host\\Shared Folders\\share\\winbox",
     "dictionary_table_height": 357,
     "settings_splitter_sizes": [
@@ -215,8 +215,8 @@
       }
     ],
     "info_splitter_sizes": [
-      673,
-      227
+      372,
+      208
     ],
     "output_dir": "{USER_DOWNLOADS}\\winbox跑包",
     "auto_open_dir": true,
@@ -333,5 +333,9 @@
       "mode": "normal"
     },
     "password_dictionary": "{APP_DIR}\\bin\\crack_password.txt"
+  },
+  "_winbox": {
+    "last_write_ms": 1789913636238,
+    "schema_version": 1
   }
 }

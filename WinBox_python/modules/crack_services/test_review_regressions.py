@@ -138,7 +138,8 @@ class ReviewRegressions(unittest.TestCase):
             with patch("modules.crack_services.background_job.import_handshake_files", return_value=(targets, ())):
                 self.assertTrue(self.service.import_files_async([source], {}))
                 self.finish()
-            self.assertEqual(len(self.manager.load()["crack"]["targets"]), 1)
+            from .state_store import CrackStateStore
+            self.assertEqual(len(CrackStateStore(self.manager).load()), 1)
             page.dispose()
             self.pages.remove(page)
             reference = weakref.ref(page)

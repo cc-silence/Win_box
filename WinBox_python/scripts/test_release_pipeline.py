@@ -51,16 +51,17 @@ class ReleasePipelineTests(unittest.TestCase):
             root = Path(temporary)
             source = root / "source.json"
             package = root / "package"
-            (package / "config").mkdir(parents=True)
-            source.write_text(json.dumps({"crack": {
-                "dictionary_dir": "{USER_HOME}\\bad\\{APP_DIR}\\bin",
-                "import_dir": "private", "dictionary_presets": [{"id": "private"}],
+            capture = package / "config" / "capture"
+            capture.mkdir(parents=True)
+            source.write_text(json.dumps({
                 "wordlist_tools": {"inputs": ["secret"], "target": "secret", "targets": ["secret"],
-                                   "operation": "split", "resume_dir": "secret"}},
-                "openwrt": {"password": "secret", "private_key": "secret"}}), encoding="utf-8")
+                                   "operation": "split", "resume_dir": "secret"},
+                "dictionary_dir": "{USER_HOME}\\bad\\{APP_DIR}\\bin"},), encoding="utf-8")
             before = source.read_bytes()
-            target = package / "config/capture_settings.json"
+            target = capture / "crack_settings.json"
             target.write_bytes(before)
+            (capture / "openwrt_settings.json").write_text(json.dumps(
+                {"password": "secret", "private_key": "secret"}), encoding="utf-8")
             with patch.object(build, "PACKAGE_DIR", package):
                 build.clean_package_runtime_state()
                 once = target.read_bytes()
@@ -69,12 +70,12 @@ class ReleasePipelineTests(unittest.TestCase):
                 build.verify_capture_history(package / "config")
             self.assertEqual(source.read_bytes(), before)
             data = json.loads(once)
-            self.assertEqual(data["crack"]["dictionary_dir"], "")
-            self.assertEqual(data["crack"]["wordlist_tools"]["inputs"], [])
+            self.assertEqual(data["dictionary_dir"], "")
+            self.assertEqual(data["wordlist_tools"]["inputs"], [])
             for field in ("operation", "resume_dir", "targets"):
-                self.assertNotIn(field, data["crack"]["wordlist_tools"])
+                self.assertNotIn(field, data["wordlist_tools"])
             from modules.config_services.capture_settings_manager import CaptureSettingsManager
-            defaults = CaptureSettingsManager.normalize_wordlist_tools(data["crack"]["wordlist_tools"])
+            defaults = CaptureSettingsManager.normalize_wordlist_tools(data["wordlist_tools"])
             self.assertEqual(defaults["operation"], "auto")
             self.assertEqual(defaults["resume_dir"], "")
             self.assertEqual(defaults["targets"], [])
@@ -136,7 +137,8 @@ class ReleasePipelineTests(unittest.TestCase):
             with patch.object(build, "DIST_DIR", root), patch.object(build, "PACKAGE_DIR", package), \
                     patch.object(build, "REQUIRED_PATHS", [required]):
                 build.clean_package_runtime_state()
-                (package / "config/capture_settings.json").write_text('{"crack": {}}', encoding="utf-8")
+                (package / "config" / "capture").mkdir(parents=True, exist_ok=True)
+                (package / "config/capture/crack_settings.json").write_text('{}', encoding="utf-8")
                 archive = build.make_zip()
                 build.verify_zip(archive)
                 with self.assertRaises(FileExistsError):

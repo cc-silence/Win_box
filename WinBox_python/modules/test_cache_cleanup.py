@@ -414,6 +414,37 @@ class CacheCleanupTests(unittest.TestCase):
         self.assertTrue(path.exists())
         maintenance.deleteLater()
 
+    def test_startup_hook_protects_dictionary_cache_from_split_config(self):
+        from modules.cache_maintenance import CacheMaintenance
+        from modules.desktop_shell.resident_runtime import ResidentRuntime
+        from modules.desktop_shell.startup_cache_cleanup import cleanup_startup_caches
+        from modules.config_services import capture_settings_manager as manager_module
+        from modules.config_services.capture_settings_manager import CaptureSettingsManager
+        folder, path = self.dictionary()
+        env = patch.dict(os.environ, {"WINBOX_USER_CONFIG_DIR": str(self.root / "appdata")})
+        env.start()
+        self.addCleanup(env.stop)
+        mirror = patch.object(manager_module, "CAPTURE_MIRROR_DIR", self.root / "mirror")
+        mirror.start()
+        self.addCleanup(mirror.stop)
+        # 旧单文件不存在：拆分模式下保护名单只能来自实时配置。
+        manager = CaptureSettingsManager()
+        settings = manager.load()
+        settings["crack"]["dictionaries"] = [{"path": str(path), "enabled": True}]
+        manager.save(settings)
+        maintenance = CacheMaintenance()
+        runtime = SimpleNamespace(_cache_startup_started=False, cache_maintenance=maintenance,
+                                  apply_settings=Mock(), has_features=lambda: True,
+                                  show_main_window=Mock(), exit_application=Mock())
+        with patch("modules.desktop_shell.startup_cache_cleanup.cleanup_startup_caches", wraps=cleanup_startup_caches) as cleanup, \
+                patch("modules.desktop_shell.startup_cache_cleanup.startup_cache_roots",
+                      return_value=(self.work, self.root / "WinBox/update-work")):
+            ResidentRuntime.start(runtime)
+            self.wait(lambda: maintenance.active)
+            self.assertEqual(cleanup.call_count, 1)
+        self.assertTrue(path.exists())
+        maintenance.deleteLater()
+
     def test_exit_hook_waits_for_services_then_cleans_before_quit(self):
         from modules.cache_maintenance import CacheMaintenance
         from modules.desktop_shell.resident_runtime import ResidentRuntime

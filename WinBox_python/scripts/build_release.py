@@ -62,7 +62,12 @@ REQUIRED_PATHS = [
     PACKAGE_DIR / "config" / "settings.ini",
     PACKAGE_DIR / "config" / "download.ini",
     PACKAGE_DIR / "config" / "software_items.json",
-    PACKAGE_DIR / "config" / "capture_settings.json",
+    PACKAGE_DIR / "config" / "capture" / "openwrt_settings.json",
+    PACKAGE_DIR / "config" / "capture" / "openwrt_state.json",
+    PACKAGE_DIR / "config" / "capture" / "openwrt_ui.json",
+    PACKAGE_DIR / "config" / "capture" / "crack_settings.json",
+    PACKAGE_DIR / "config" / "capture" / "crack_state.json",
+    PACKAGE_DIR / "config" / "capture" / "crack_ui.json",
     PACKAGE_DIR / "themes" / "dark.qss",
     PACKAGE_DIR / "themes" / "light.qss",
     PACKAGE_DIR / "themes" / "page_partials" / "packet_capture_dark.qss",
@@ -253,6 +258,9 @@ def make_package_paths_portable() -> None:
         return normalized
 
     config_paths = sorted((PACKAGE_DIR / "config").glob("*.json"))
+    capture_dir = PACKAGE_DIR / "config" / "capture"
+    if capture_dir.is_dir():
+        config_paths += sorted(capture_dir.glob("*.json"))
     if not config_paths:
         raise BuildError(f"发布包缺少 JSON 配置目录：{PACKAGE_DIR / 'config'}")
     for config_path in config_paths:
@@ -266,6 +274,31 @@ def make_package_paths_portable() -> None:
             encoding="utf-8",
         )
     log(f"converted {converted} package config paths to {{APP_DIR}}")
+
+
+def _seed_package_capture_configs() -> None:
+    """发布包缺失抓包跑包配置文件时按代码默认值生成，保证 REQUIRED 可校验。"""
+
+    from modules.config_services.capture_settings_manager import CaptureSettingsManager
+    capture_dir = PACKAGE_DIR / "config" / "capture"
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    seed = CaptureSettingsManager(capture_dir / ".seed.json")
+    payload = seed.normalize({"crack": {}, "openwrt": {}})
+    crack_settings, crack_ui = CaptureSettingsManager._split_crack_section(payload["crack"])
+    openwrt_settings, openwrt_ui = CaptureSettingsManager._split_openwrt_section(payload["openwrt"])
+    defaults = {
+        "openwrt_settings": openwrt_settings,
+        "openwrt_state": {"verified_bssids": {}},
+        "openwrt_ui": openwrt_ui,
+        "crack_settings": crack_settings,
+        "crack_state": {"version": 2, "grouping_version": 2, "targets": [], "groups": [],
+                        "root_order": []},
+        "crack_ui": crack_ui,
+    }
+    for name, content in defaults.items():
+        path = capture_dir / f"{name}.json"
+        if not path.is_file():
+            path.write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def clean_package_runtime_state() -> None:
@@ -284,38 +317,52 @@ def clean_package_runtime_state() -> None:
     )
     first_launch_marker = PACKAGE_DIR / "config" / ".first_launch_done"
     first_launch_marker.unlink(missing_ok=True)
-    crack_state_path = PACKAGE_DIR / "config" / "capture_settings.crack-state.json"
+    crack_state_path = PACKAGE_DIR / "config" / "capture" / "crack_state.json"
+    # 作废的老单文件不得随包发布（源码树里留着不管，只清发布副本）。
+    for orphan in ("capture_settings.json", "capture_settings.crack-state.json"):
+        (PACKAGE_DIR / "config" / orphan).unlink(missing_ok=True)
     # 仅删除发布副本的恢复记录和未提交快照，防止启动时恢复开发机历史。
-    for path in crack_state_path.parent.iterdir():
-        if path.name.startswith("capture_settings.crack-state.") and path != crack_state_path:
-            path.unlink()
+    capture_dir = PACKAGE_DIR / "config" / "capture"
+    if capture_dir.is_dir():
+        for path in capture_dir.iterdir():
+            if (path.name.startswith("crack_state.") and path.name != "crack_state.json") \
+                    or path.suffix == ".tmp" or path.name.endswith(".recovery.json"):
+                path.unlink()
+    _seed_package_capture_configs()
     crack_state_path.write_text(
         json.dumps({"version": 2, "grouping_version": 2, "targets": [], "groups": [],
                     "root_order": []}, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+    (capture_dir / "openwrt_state.json").write_text(
+        json.dumps({"verified_bssids": {}}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     # 路由器地址可以作为普通默认值发布，但开发机的认证方式、私钥、记住密码和主机指纹
     # 属于本机身份状态，绝不能带给新用户。
-    capture_settings_path = PACKAGE_DIR / "config" / "capture_settings.json"
-    if capture_settings_path.is_file():
-        capture_settings = json.loads(capture_settings_path.read_text(encoding="utf-8"))
-        openwrt = capture_settings.get("openwrt")
-        if isinstance(openwrt, dict):
-            openwrt["auth_method"] = "password"
-            openwrt["private_key_path"] = ""
-            openwrt["remember_password"] = False
-            openwrt["trusted_host_fingerprints"] = {}
-            openwrt["verified_bssids"] = []
+    settings_path = capture_dir / "openwrt_settings.json"
+    if settings_path.is_file():
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        if isinstance(settings, dict):
+            settings["auth_method"] = "password"
+            settings["private_key_path"] = ""
+            settings["remember_password"] = False
+            settings["trusted_host_fingerprints"] = {}
             for key in ("password", "private_key", "passphrase"):
-                openwrt.pop(key, None)
-        # 独立状态缺失时会回退到旧字段，因此两处破解目标都必须清空。
-        crack = capture_settings.get("crack")
+                settings.pop(key, None)
+        settings_path.write_text(
+            json.dumps(settings, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    # 独立状态缺失时会回退到旧字段，因此破解目标账本只由状态文件承载；
+    # 设置文件里绝不能出现目标分组键。
+    crack_settings_path = capture_dir / "crack_settings.json"
+    if crack_settings_path.is_file():
+        crack = json.loads(crack_settings_path.read_text(encoding="utf-8"))
         if isinstance(crack, dict):
-            crack["targets"] = []
-            crack.pop("groups", None)
-            crack.pop("root_order", None)
-            crack.pop("grouping_version", None)
+            for key in ("targets", "groups", "root_order", "grouping_version"):
+                crack.pop(key, None)
             presets = crack.get("dictionary_presets")
             default = next((item for item in presets if isinstance(item, dict) and item.get("id") == "default"), {}) if isinstance(presets, list) and presets else {}
             dictionaries = default.get("dictionaries", []) if presets else crack.get("dictionaries", [])
@@ -339,14 +386,22 @@ def clean_package_runtime_state() -> None:
             crack["compute_mode"] = "gpu"
             crack["try_ssid_password"] = True
             crack["gpu_device"] = ""
-            # 开发机残留的分割尺寸合计可能只有几十像素；发布包删掉该键，
-            # 首次启动走代码默认比例，避免信息面板吞掉设置区。
-            crack.pop("settings_splitter_sizes", None)
-            crack.pop("info_splitter_sizes", None)
-        capture_settings_path.write_text(
-            json.dumps(capture_settings, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+            crack_settings_path.write_text(
+                json.dumps(crack, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        # 开发机残留的分割尺寸合计可能只有几十像素；发布包删掉这些键，
+        # 首次启动走代码默认比例，避免信息面板吞掉设置区。
+        ui_path = capture_dir / "crack_ui.json"
+        if ui_path.is_file():
+            ui = json.loads(ui_path.read_text(encoding="utf-8"))
+            if isinstance(ui, dict):
+                ui.pop("settings_splitter_sizes", None)
+                ui.pop("info_splitter_sizes", None)
+                ui_path.write_text(
+                    json.dumps(ui, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
 
     scripts_dir = PACKAGE_DIR / "user_scripts"
     # 仅规范发布副本的 BAT 行尾，保留原始编码和源码工作树。
@@ -415,31 +470,41 @@ def parse_json_object(text: str) -> dict:
 def verify_capture_history(config_dir: Path | zipfile.Path) -> None:
     """只读校验发布目录或 ZIP 的配置，历史非空或格式无效时抛出 BuildError。"""
 
-    for path in config_dir.iterdir():
-        if (path.name.startswith("capture_settings.crack-state.")
-                and path.name != "capture_settings.crack-state.json"):
-            raise BuildError(f"Release contains runtime snapshot: {path}")
-    for filename, fields in (
-        ("capture_settings.json", (("crack", "targets"), ("crack", "groups"),
-                                   ("crack", "root_order"), ("openwrt", "verified_bssids"))),
-        ("capture_settings.crack-state.json", (("targets",), ("groups",), ("root_order",))),
-    ):
-        path = config_dir / filename
+    def read_json(path):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise BuildError(f"Cannot read release history config: {path}: {exc}") from exc
-        if filename == "capture_settings.crack-state.json" and data != {
-                "version": 2, "grouping_version": 2, "targets": [], "groups": [], "root_order": []}:
-            raise BuildError(f"Invalid or nonempty release target state: {path}")
-        for field in fields:
-            value = data
-            for key in field:
-                if not isinstance(value, dict):
-                    raise BuildError(f"Invalid release history config: {path}: {'.'.join(field)}")
-                value = value.get(key, [] if key == field[-1] else {})
-            if value != []:
-                raise BuildError(f"Release contains runtime history: {path}: {'.'.join(field)}")
+        if not isinstance(data, dict):
+            raise BuildError(f"Invalid release history config: {path}")
+        return data
+
+    capture_dir = config_dir / "capture"
+    # 作废的老单文件不得进包。
+    for name in ("capture_settings.json", "capture_settings.crack-state.json"):
+        if (config_dir / name).exists():
+            raise BuildError(f"Release contains legacy capture config: {name}")
+    # 未提交快照和临时文件不得进包（只用 name 判断，兼容 ZIP 路径）。
+    for path in capture_dir.iterdir():
+        name = path.name
+        if (name.startswith("crack_state.") and name != "crack_state.json") \
+                or name.endswith(".tmp") or name.endswith(".recovery.json"):
+            raise BuildError(f"Release contains runtime snapshot: {path}")
+    # 状态必须为空。
+    if read_json(capture_dir / "openwrt_state.json").get("verified_bssids", {}) != {}:
+        raise BuildError("Release contains runtime history: openwrt_state.verified_bssids")
+    if read_json(capture_dir / "crack_state.json") != {
+            "version": 2, "grouping_version": 2, "targets": [], "groups": [], "root_order": []}:
+        raise BuildError("Invalid or nonempty release target state: crack_state.json")
+    # 设置文件里不得出现目标账本与密码键。
+    crack_settings = read_json(capture_dir / "crack_settings.json")
+    for key in ("targets", "groups", "root_order", "grouping_version"):
+        if key in crack_settings:
+            raise BuildError(f"Release contains runtime history: crack_settings.{key}")
+    openwrt_settings = read_json(capture_dir / "openwrt_settings.json")
+    for key in ("password", "private_key", "passphrase"):
+        if key in openwrt_settings:
+            raise BuildError(f"Release contains credential key: openwrt_settings.{key}")
 
 
 def verify_required_paths() -> None:

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from modules.config_manager import APP_DIR_TOKEN, CONFIG_DIR, USER_DOWNLOADS_TOKEN, make_portable_path, resolve_portable_path
+from modules.config_services.config_store import ConfigPair, user_config_dir
 from modules.config_services.verified_result_paths import PATH_FIELDS, bounded_paths
 
 
@@ -12,11 +13,43 @@ CAPTURE_SETTINGS_FILE = CONFIG_DIR / "capture_settings.json"
 CAPTURE_OUTPUT_DIR_NAME = "winbox抓包"
 CRACK_OUTPUT_DIR_NAME = "winbox跑包"
 
+# 拆分后的抓包跑包配置文件（B 方案）：设置与状态账本、界面偏好分文件存放。
+# 双存文件走 ConfigPair（用户级主副本 + 软件目录镜像），与 settings.ini 同机制；
+# 界面偏好只放软件目录，丢了重调即可，不值得双写。
+CAPTURE_CONFIG_SUBDIR = "capture"
+CAPTURE_MIRROR_DIR = CONFIG_DIR / CAPTURE_CONFIG_SUBDIR
+CAPTURE_SPLIT_FILES = (
+    "openwrt_settings",
+    "openwrt_state",
+    "openwrt_ui",
+    "crack_settings",
+    "crack_ui",
+)
+CAPTURE_DUAL_FILES = frozenset({
+    "openwrt_settings",
+    "openwrt_state",
+    "crack_settings",
+})
+# 跑包目标账本由 CrackStateStore 独占（crack_state.json），管理器只提供路径，不读写内容。
+CRACK_STATE_FILENAME = "crack_state.json"
+# 各自归入界面偏好文件的键；其余键归设置文件。verified_bssids 与 targets
+# 是状态账本，前者走 openwrt_state 文件，后者只由状态存储写入。
+OPENWRT_UI_KEYS = frozenset({"access_point_column_widths"})
+CRACK_UI_KEYS = frozenset({
+    "last_tab",
+    "settings_splitter_sizes",
+    "info_splitter_sizes",
+    "dictionary_table_height",
+})
+CONVERSION_UI_KEYS = frozenset({"input_table_height", "splitter_sizes"})
+WORDLIST_UI_KEYS = frozenset({"input_table_height", "splitter_sizes"})
+
 
 class CaptureSettingsManager:
     """读取、标准化并保存抓包设置。
 
-    参数：path 默认指向 config/capture_settings.json，测试可传临时文件。
+    参数：path 默认使用双份存储（用户级主副本 + 软件目录 config/capture_settings.json
+    镜像）；测试可显式传入临时文件退化为单文件模式。
     返回值：load 返回完整字典；save 写入标准化字典。
     副作用：save 使用临时文件原子替换目标配置；SSH 密码明确不进入配置文件。
     """
@@ -100,7 +133,6 @@ class CaptureSettingsManager:
             "keep_raw_capture": True,
             "generate_22000": True,
             "pmkid_active_beacon": False,
-            "idle_radio_only": False,
             "auto_parallel_radios": False,
             "active_deauth": True,
             "online_dependency_install": True,
@@ -132,32 +164,210 @@ class CaptureSettingsManager:
         },
     }
 
-    def __init__(self, path=CAPTURE_SETTINGS_FILE):
-        self.path = Path(path)
+    def __init__(self, path=None):
+        # 默认构造使用拆分后的多文件：4 个设置/状态文件双份存储（用户级主副本 +
+        # 软件目录镜像），2 个界面偏好仅放软件目录；显式传入路径（测试等）退化为
+        # 老单文件模式，行为与拆分前完全一致。
+        if path is None:
+            self.path = CAPTURE_SETTINGS_FILE
+            self._split = True
+            self._primary_dir = user_config_dir() / CAPTURE_CONFIG_SUBDIR
+            self._mirror_dir = CAPTURE_MIRROR_DIR
+            self._written = {}
+        else:
+            self.path = Path(path)
+            self._split = False
+
+    def _split_pair(self, name):
+        """双存文件的 ConfigPair；单存文件返回 None。"""
+
+        if name not in CAPTURE_DUAL_FILES:
+            return None
+        return ConfigPair(self._primary_dir / f"{name}.json", self._mirror_dir / f"{name}.json")
+
+    def _split_single_path(self, name):
+        """单存文件的软件目录路径（按需建目录）。"""
+
+        return self._mirror_dir / f"{name}.json"
+
+    @staticmethod
+    def _read_json_file(path):
+        """读普通 JSON 文件；缺失或损坏返回 None。"""
+
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    @classmethod
+    def _write_json_file(cls, path, payload):
+        """原子写普通 JSON 文件（单存界面偏好用）。"""
+
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = path.with_suffix(path.suffix + ".tmp")
+        temp_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temp_path.replace(path)
+
+    def crack_state_paths(self):
+        """跑包账本主副本与镜像路径；老单文件模式返回 None，沿用旧推导。"""
+
+        if not self._split:
+            return None
+        return (self._primary_dir / CRACK_STATE_FILENAME,
+                self._mirror_dir / CRACK_STATE_FILENAME)
+
+    def storage_hint(self):
+        """返回写入失败时展示给用户的存储位置说明。
+
+        拆分模式显示主副本与镜像两个目录（只有主副本失败才会报错，
+        镜像只读不影响）；老单文件模式显示实际文件路径。
+        """
+
+        if not self._split:
+            return str(self.path)
+        return f"主副本：{self._primary_dir}；镜像：{self._mirror_dir}"
+
+    @staticmethod
+    def _split_nested(data, ui_keys):
+        """把含界面键的嵌套字典拆成（设置部分，界面部分）。"""
+
+        data = data if isinstance(data, dict) else {}
+        return ({key: value for key, value in data.items() if key not in ui_keys},
+                {key: data[key] for key in ui_keys if key in data})
+
+    @classmethod
+    def _split_crack_section(cls, crack):
+        """跑包整节拆成（设置，界面）；targets 是状态存储专属，这里直接丢弃。"""
+
+        crack = crack if isinstance(crack, dict) else {}
+        settings = {key: value for key, value in crack.items()
+                    if key not in CRACK_UI_KEYS and key != "targets"}
+        ui = {key: crack[key] for key in CRACK_UI_KEYS if key in crack}
+        conv_settings, conv_ui = cls._split_nested(crack.get("handshake_conversion"), CONVERSION_UI_KEYS)
+        tools_settings, tools_ui = cls._split_nested(crack.get("wordlist_tools"), WORDLIST_UI_KEYS)
+        settings["handshake_conversion"] = conv_settings
+        settings["wordlist_tools"] = tools_settings
+        ui["handshake_conversion"] = conv_ui
+        ui["wordlist_tools"] = tools_ui
+        return settings, ui
+
+    @classmethod
+    def _merge_crack_section(cls, settings, ui):
+        """设置与界面两片拼回整节（不含 targets，目标只由状态存储读写）。"""
+
+        merged = dict(settings) if isinstance(settings, dict) else {}
+        for key, value in (ui if isinstance(ui, dict) else {}).items():
+            if key in ("handshake_conversion", "wordlist_tools"):
+                base = merged.get(key)
+                merged[key] = dict(base if isinstance(base, dict) else {})
+                merged[key].update(value if isinstance(value, dict) else {})
+            else:
+                merged[key] = value
+        merged.pop("targets", None)
+        return merged
+
+    @classmethod
+    def _split_openwrt_section(cls, openwrt):
+        """抓包整节拆成（设置，界面）；verified_bssids 走状态文件，这里直接丢弃。"""
+
+        openwrt = openwrt if isinstance(openwrt, dict) else {}
+        settings = {key: value for key, value in openwrt.items()
+                    if key not in OPENWRT_UI_KEYS and key not in {"verified_bssids", "last_tab"}}
+        ui = {key: openwrt[key] for key in OPENWRT_UI_KEYS if key in openwrt}
+        return settings, ui
 
     def load(self):
         """读取配置并补齐默认字段；损坏、类型错误或缺失时安全回退默认值。"""
 
+        if not self._split:
+            return self._load_legacy()
         data = copy.deepcopy(self.DEFAULTS)
-        if self.path.is_file():
-            try:
-                source = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                source = {}
-            if isinstance(source, dict):
-                data.update({key: value for key, value in source.items() if key not in {"crack", "openwrt"}})
-                for section in ("crack", "openwrt"):
-                    value = source.get(section)
-                    if isinstance(value, dict):
-                        data[section].update(value)
+        data.pop("version", None)
+        data.pop("last_tab", None)
+        for section, names in (("openwrt", ("openwrt_settings", "openwrt_ui")),
+                               ("crack", ("crack_settings", "crack_ui"))):
+            merged = {}
+            for name in names:
+                pair = self._split_pair(name)
+                if pair is not None:
+                    content = pair.read_newest_json()
+                else:
+                    content = self._read_json_file(self._split_single_path(name))
+                if isinstance(content, dict):
+                    merged.update(content)
+            data[section].update({key: merged[key] for key in data[section] if key in merged})
+        state = self.load_openwrt_state()
+        data["openwrt"]["verified_bssids"] = state
+        data["crack"].pop("targets", None)
+        data["openwrt"].pop("last_tab", None)
         result = self.normalize(data)
+        result.pop("version", None)
+        result.pop("last_tab", None)
+        result["crack"].pop("targets", None)
+        result["openwrt"].pop("last_tab", None)
+        self._written = self._snapshot_split_payload(result)
         self._saved_payload = copy.deepcopy(result)
         return result
 
-    def save(self, data):
-        """标准化并原子保存配置，返回最终写入的数据。"""
+    def _snapshot_split_payload(self, payload):
+        """按文件切分当前落盘形态，用于下次保存时只写变化的文件。"""
 
+        crack_settings, crack_ui = self._split_crack_section(payload.get("crack"))
+        openwrt_settings, openwrt_ui = self._split_openwrt_section(payload.get("openwrt"))
+        return {
+            "openwrt_settings": openwrt_settings,
+            "openwrt_state": {"verified_bssids": payload.get("openwrt", {}).get("verified_bssids", {})},
+            "openwrt_ui": openwrt_ui,
+            "crack_settings": crack_settings,
+            "crack_ui": crack_ui,
+        }
+
+    def save(self, data):
+        """标准化并保存配置，返回最终写入的数据。
+
+        拆分模式只写内容变化的文件，不碰状态存储专属的跑包目标；
+        verified_bssids 如随整包传入则路由到状态文件。老单文件模式行为不变。
+        """
+
+        if not self._split:
+            payload = self.normalize(data)
+            self._store_payload(payload)
+            self._saved_payload = copy.deepcopy(payload)
+            return payload
         payload = self.normalize(data)
+        snapshot = self._snapshot_split_payload(payload)
+        incoming = data.get("openwrt") if isinstance(data.get("openwrt"), dict) else {}
+        if "verified_bssids" in incoming:
+            snapshot["openwrt_state"] = {"verified_bssids": payload.get("openwrt", {}).get("verified_bssids", {})}
+        for name, content in snapshot.items():
+            if content != self._written.get(name):
+                self._write_split_file(name, content)
+                self._written[name] = copy.deepcopy(content)
+        result = copy.deepcopy(payload)
+        result.pop("version", None)
+        result.pop("last_tab", None)
+        result["crack"].pop("targets", None)
+        result["openwrt"].pop("last_tab", None)
+        self._saved_payload = copy.deepcopy(result)
+        return result
+
+    def _write_split_file(self, name, content):
+        """写单个拆分文件；双存走 ConfigPair，单存走原子替换。"""
+
+        pair = self._split_pair(name)
+        if pair is not None:
+            pair.write_json(content)
+            return
+        self._write_json_file(self._split_single_path(name), content)
+
+    def _store_payload(self, payload):
+        """老单文件模式原子替换（测试显式传路径用）。"""
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = self.path.with_suffix(self.path.suffix + ".tmp")
         temp_path.write_text(
@@ -165,8 +375,54 @@ class CaptureSettingsManager:
             encoding="utf-8",
         )
         temp_path.replace(self.path)
-        self._saved_payload = copy.deepcopy(payload)
-        return payload
+
+    def load_openwrt_state(self):
+        """只读已抓名单状态；缺失或损坏返回空字典。"""
+
+        if not self._split:
+            return self._verified_history(self.load()["openwrt"].get("verified_bssids"))
+        pair = self._split_pair("openwrt_state")
+        content = pair.read_newest_json() if pair is not None else None
+        if not isinstance(content, dict):
+            return {}
+        return self._verified_history(content.get("verified_bssids", {}))
+
+    def save_openwrt_state(self, history):
+        """只写已抓名单状态文件，不碰设置与界面文件。"""
+
+        cleaned = self._verified_history(history if isinstance(history, dict) else {})
+        if not self._split:
+            settings = self.load()
+            settings["openwrt"]["verified_bssids"] = cleaned
+            self.save(settings)
+            return cleaned
+        content = {"verified_bssids": cleaned}
+        if content != self._written.get("openwrt_state"):
+            self._write_split_file("openwrt_state", content)
+            self._written["openwrt_state"] = copy.deepcopy(content)
+        return cleaned
+
+    def _load_legacy(self):
+        """老单文件模式读取（测试显式传路径用），行为与拆分前一致。"""
+
+        data = copy.deepcopy(self.DEFAULTS)
+        source = None
+        if self.path.is_file():
+            try:
+                source = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                source = None
+            if not isinstance(source, dict):
+                source = None
+        if isinstance(source, dict):
+            data.update({key: value for key, value in source.items() if key not in {"crack", "openwrt"}})
+            for section in ("crack", "openwrt"):
+                value = source.get(section)
+                if isinstance(value, dict):
+                    data[section].update(value)
+        result = self.normalize(data)
+        self._saved_payload = copy.deepcopy(result)
+        return result
 
     def normalize(self, data):
         """把外部或损坏配置限制到执行器可接受的范围，不修改传入对象。"""
@@ -268,7 +524,6 @@ class CaptureSettingsManager:
         openwrt["keep_raw_capture"] = self._bool(openwrt.get("keep_raw_capture"), True)
         openwrt["generate_22000"] = self._bool(openwrt.get("generate_22000"), True)
         openwrt["pmkid_active_beacon"] = self._bool(openwrt.get("pmkid_active_beacon"), False)
-        openwrt["idle_radio_only"] = self._bool(openwrt.get("idle_radio_only"), False)
         openwrt["auto_parallel_radios"] = self._bool(openwrt.get("auto_parallel_radios"), False)
         openwrt["active_deauth"] = self._bool(openwrt.get("active_deauth"), True)
         openwrt["online_dependency_install"] = self._bool(openwrt.get("online_dependency_install"), True)
@@ -324,17 +579,12 @@ class CaptureSettingsManager:
 
     def save_crack_navigation(self, tab):
         """只持久化导航位置，避免切页重收集目标、字典和解析全部文件路径。"""
+
         if tab not in {"work", "settings", "dictionary", "tools", "conversion"}:
             raise ValueError("无效的跑包标签位置。")
-        if not hasattr(self, "_saved_payload"):
-            self.load()
-        payload = dict(self._saved_payload)
-        payload["crack"] = dict(payload["crack"], last_tab=tab)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = self.path.with_suffix(self.path.suffix + ".tmp")
-        temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        temp_path.replace(self.path)
-        self._saved_payload = payload
+        settings = self.load()
+        settings["crack"]["last_tab"] = tab
+        self.save(settings)
 
     @classmethod
     def normalize_handshake_conversion(cls, value):

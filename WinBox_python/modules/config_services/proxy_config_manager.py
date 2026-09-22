@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 
 from ..config_manager import CONFIG_DIR
+from .config_store import ConfigPair, user_config_dir
 
 
 PROXY_CONFIG_FILE = CONFIG_DIR / "proxy_config.json"
@@ -45,32 +46,50 @@ class ProxyConfigManager:
     """
 
     def __init__(self, path: str | Path | None = None):
-        self.path = Path(path) if path else PROXY_CONFIG_FILE
+        # 默认构造（path=None）使用双份存储：主副本在用户级配置目录，镜像仍是
+        # 软件目录 config/proxy_config.json；显式传入路径（测试等）退化为单文件。
+        if path is None:
+            self.path = PROXY_CONFIG_FILE
+            self._pair = ConfigPair(user_config_dir() / "proxy_config.json", PROXY_CONFIG_FILE)
+            self._data: dict | None = None
+            return
+        self.path = Path(path)
+        self._pair = None
         self._data: dict | None = None
 
     def _ensure_loaded(self):
-        """懒加载 JSON 文件，文件损坏或不存在时恢复默认空配置。"""
+        """懒加载配置，读取最新副本后逐级补默认值。
+
+        时间戳相同的双份副本优先主副本；文件损坏或不存在时恢复默认空配置。
+        """
         if self._data is not None:
             return
-        if self.path.exists():
-            try:
-                raw = self.path.read_text(encoding="utf-8")
-                self._data = json.loads(raw)
-                if LEVEL_PRIMARY in self._data and LEVEL_SECONDARY in self._data:
-                    return
-            except (json.JSONDecodeError, OSError):
-                self._data = None
-        # 空配置：两级代理均为空白
+        if self._pair is not None:
+            raw = self._pair.read_newest_json()
+        else:
+            raw = None
+            if self.path.exists():
+                try:
+                    raw = json.loads(self.path.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+                    raw = None
+        if not isinstance(raw, dict):
+            raw = {}
+        # 逐级合并默认值：升级后旧文件缺少的新字段自动补上，已有字段保留。
         self._data = {
-            LEVEL_PRIMARY: dict(DEFAULT_LEVEL_DATA),
-            LEVEL_SECONDARY: dict(DEFAULT_LEVEL_DATA),
+            LEVEL_PRIMARY: merge_json_defaults(raw.get(LEVEL_PRIMARY), DEFAULT_LEVEL_DATA),
+            LEVEL_SECONDARY: merge_json_defaults(raw.get(LEVEL_SECONDARY), DEFAULT_LEVEL_DATA),
         }
 
     def save(self):
         """将当前配置写入磁盘。
 
-        副作用：创建 config 目录（如需），覆盖写入 JSON 文件。
+        副作用：双份存储时主副本必须成功、镜像失败静默降级；单文件模式创建 config
+        目录（如需），覆盖写入 JSON 文件。
         """
+        if self._pair is not None:
+            self._pair.write_json(self._data)
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(
             json.dumps(self._data, ensure_ascii=False, indent=2),

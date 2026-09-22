@@ -47,7 +47,7 @@ class AutoUiTests(unittest.TestCase):
     def build(self, light=False, width=760):
         self.page = PacketCapturePage(self.service, settings_manager=self.manager, light_theme=light)
         self.page.resize(width, 660)
-        self.page.openwrt_tab.tabs.setCurrentIndex(1)
+        self.page.openwrt_tab.tabs.setCurrentIndex(2)
         self.page.show()
         self.app.processEvents()
         return self.page.openwrt_tab.capture_page.tools
@@ -161,12 +161,12 @@ class AutoUiTests(unittest.TestCase):
             self.dispose_page()
             tools = self.build(light, 760)
             self.assertTrue(self.page.openwrt_tab.settings_page.auto_parallel_radios.isChecked())
-            self.page.openwrt_tab.tabs.setCurrentIndex(2)
+            self.page.openwrt_tab.tabs.setCurrentIndex(3)
             self.page.openwrt_tab.settings_page.scroll_area.ensureWidgetVisible(
                 self.page.openwrt_tab.settings_page.auto_parallel_radios)
             self.app.processEvents()
             self.assertFalse(self.page.grab().isNull())
-            self.page.openwrt_tab.tabs.setCurrentIndex(1)
+            self.page.openwrt_tab.tabs.setCurrentIndex(2)
             self.dialog.return_value.exec.return_value = 0
             QTest.mouseClick(tools.auto_handshake_button, Qt.LeftButton)
             self.assertIn("多网卡", self.dialog.call_args.args[1])

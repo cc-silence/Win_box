@@ -1,6 +1,8 @@
 """服务拥有的目标状态存储；旧配置仅在首次创建状态文件时迁移。"""
 
+import json
 from dataclasses import asdict
+from pathlib import Path
 from uuid import uuid4
 
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
@@ -61,7 +63,13 @@ class CrackStateStore:
 
     def __init__(self, settings_manager):
         self.manager = settings_manager
-        self.path = settings_manager.path.with_suffix(".crack-state.json")
+        paths = (settings_manager.crack_state_paths()
+                 if hasattr(settings_manager, "crack_state_paths") else None)
+        if paths is None:
+            self.path = settings_manager.path.with_suffix(".crack-state.json")
+            self._mirror_path = None
+        else:
+            self.path, self._mirror_path = (Path(item) for item in paths)
         self._snapshots = AtomicJsonSnapshots(self.path, self._normalize)
         self.recovery_path = self._snapshots.recovery_path
 
@@ -75,10 +83,50 @@ class CrackStateStore:
         return self.load_state()["targets"]
 
     def load_state(self):
-        """恢复最新有效快照；只有两份都不存在时才迁移旧配置。"""
+        """恢复最新有效快照；主副本缺失时回退镜像，之后才考虑旧配置。"""
         data = self._snapshots.load()
-        return data if data is not None else self._normalize(
-            {"version": 1, "targets": self.manager.load()["crack"]["targets"]})
+        if data is not None:
+            return data
+        data = self._load_mirror()
+        if data is not None:
+            return data
+        return self._normalize(
+            {"version": 1, "targets": self.manager.load()["crack"].get("targets", [])})
+
+    def _load_mirror(self):
+        """读镜像副本并校验；缺失或损坏返回 None，不抛错。"""
+        if self._mirror_path is None:
+            return None
+        try:
+            text = self._mirror_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return None
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        try:
+            return self._normalize(data)
+        except ValueError:
+            return None
+
+    def _mirror_committed(self):
+        """主快照落盘后尽力同步镜像；失败静默，读时回退。"""
+        if self._mirror_path is None:
+            return
+        try:
+            raw = self.path.read_bytes()
+        except OSError:
+            return
+        try:
+            self._mirror_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self._mirror_path.with_name(self._mirror_path.name + ".tmp")
+            temporary.write_bytes(raw)
+            temporary.replace(self._mirror_path)
+        except OSError:
+            pass
 
     def _normalize(self, data):
         """沿用旧版迁移与引用校验，不修改磁盘内容。"""
@@ -153,4 +201,6 @@ class CrackStateStore:
         data["root_order"] = list(root_order) if root_order is not None else (
             [t["target_id"] for t in targets if not t["group_id"]] + [g["group_id"] for g in groups])
         self.validate(data)
-        return self._snapshots.save(data)
+        warning = self._snapshots.save(data)
+        self._mirror_committed()
+        return warning

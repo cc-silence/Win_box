@@ -252,7 +252,6 @@ class CrackPage(QWidget):
                 item.setToolTip(6, text)
         data.update(self.work_page.tools.collect_settings())
         data.update(self.work_page.targets.mask_state())
-        data["targets"] = self.service.saved_targets_snapshot()
         data["info_splitter_sizes"] = self.work_page.splitter_sizes()
         data["wordlist_tools"] = self.service.wordlist_tools.preferences
         data["handshake_conversion"] = self.service.handshake_conversion.preferences

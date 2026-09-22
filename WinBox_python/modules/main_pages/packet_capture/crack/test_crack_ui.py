@@ -242,7 +242,7 @@ class CrackUiTests(unittest.TestCase):
         self.assertTrue(self.service.snapshot.targets[0].selected)
         self.manager.save({"crack": page.collect_settings()})
         restored = CrackService()
-        restored.set_saved_targets(self.manager.load()["crack"]["targets"])
+        restored.set_saved_targets(self.service.saved_targets_snapshot())
         self.assertTrue(restored.snapshot.targets[0].selected)
         table.set_targets(restored.snapshot.targets)
         self.assertEqual(table.topLevelItem(0).checkState(1), Qt.Checked)

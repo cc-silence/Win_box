@@ -89,7 +89,7 @@ class OpenWrtCaptureTab(QWidget):
         self.timeout_spin.setObjectName("captureSpinBox")
         self.timeout_spin.setRange(0, 3600)
         self.timeout_spin.setSuffix(" 秒")
-        self.deauth_check = QCheckBox("允许主动断连（默认关闭）", policy_card)
+        self.deauth_check = QCheckBox("允许主动断连（默认开启）", policy_card)
         self.deauth_check.setObjectName("captureRiskCheckBox")
         self.deauth_check.setToolTip("开启后可能中断目标客户端网络；后续执行前仍会要求再次确认授权和影响。")
         self.install_check = QCheckBox("允许通过 opkg 在线安装缺失依赖", policy_card)

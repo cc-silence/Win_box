@@ -517,13 +517,28 @@ class ResultStateTests(unittest.TestCase):
                 "handshake_rounds_infinite": True, "pmkid_idle_timeout_seconds": 0}})["openwrt"]
             page = CaptureSettingsPage(self.service, settings)
             try:
-                self.assertFalse(page.handshake_rounds.isEnabled())
-                self.assertIn("无进展", page.handshake_rounds_infinite.text())
+                # 无限循环时轮数整行隐藏，只剩模式下拉可见。
+                self.assertEqual(page.handshake_rounds_mode.currentData(), "infinite")
+                self.assertIn("无限循环", page.handshake_rounds_mode.currentText())
+                for index in range(page._rounds_number_row.count()):
+                    widget = page._rounds_number_row.itemAt(index).widget()
+                    if widget is not None:
+                        self.assertTrue(widget.isHidden())
                 manager.save({"openwrt": page.collect_settings()})
                 reopened = manager.load()["openwrt"]
                 self.assertEqual(reopened["handshake_rounds"], 7)
                 self.assertTrue(reopened["handshake_rounds_infinite"])
                 self.assertEqual(reopened["pmkid_idle_timeout_seconds"], 0)
+                # 切回固定轮数后轮数行重新出现，改值可保存。
+                page.handshake_rounds_mode.setCurrentIndex(0)
+                for index in range(page._rounds_number_row.count()):
+                    widget = page._rounds_number_row.itemAt(index).widget()
+                    if widget is not None:
+                        self.assertFalse(widget.isHidden())
+                page.handshake_rounds.setValue(5)
+                resaved = manager.save({"openwrt": page.collect_settings()})["openwrt"]
+                self.assertEqual(resaved["handshake_rounds"], 5)
+                self.assertFalse(resaved["handshake_rounds_infinite"])
             finally:
                 page.cancel_preview()
                 page.deleteLater()

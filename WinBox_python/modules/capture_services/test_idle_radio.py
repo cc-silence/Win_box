@@ -292,48 +292,44 @@ class SettingsAndPageTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_save_reopen_toggle_and_service_execution_use_same_boolean(self):
+    def test_no_strict_option_saved_and_service_execution_defaults_to_non_strict(self):
         from modules.capture_services.capture_service import CaptureService
         from modules.main_pages.packet_capture.openwrt.capture_settings_page import CaptureSettingsPage
 
         snapshot = OpenWrtSessionSnapshot(connection_state=OpenWrtConnectionState.CONNECTED)
         with tempfile.TemporaryDirectory() as directory:
             manager = CaptureSettingsManager(Path(directory) / "settings.json")
-            self.assertFalse(manager.load()["openwrt"]["idle_radio_only"])
-            for value, expected in (("true", True), ("false", False), (None, False)):
-                saved = manager.save({"openwrt": {"idle_radio_only": value}})
-                self.assertIs(saved["openwrt"]["idle_radio_only"], expected)
-                service = Mock(openwrt_snapshot=snapshot)
-                with patch.object(CaptureSettingsPage, "_refresh_dictionary_count"):
-                    page = CaptureSettingsPage(service, manager.load()["openwrt"])
-                try:
-                    self.assertIs(page.idle_radio_only.isChecked(), expected)
-                    self.assertIn("未连接 STA", page.idle_radio_only.toolTip())
-                    changed = Mock()
-                    page.settingsChanged.connect(changed)
-                    page.idle_radio_only.setChecked(not expected)
-                    changed.assert_called_once()
-                    settings = manager.save({"openwrt": page.collect_settings()})["openwrt"]
-                    self.assertIs(manager.load()["openwrt"]["idle_radio_only"], not expected)
-                    # 调用真实服务入口及其 worker operation，后端为 mock，不运行线程/网络。
-                    service._shutting_down = False
-                    service.task_controller.busy = False
-                    service.task_controller.begin.return_value = Event()
-                    service.verified_results.freeze.return_value = ({}, (), 0, "")
-                    service.openwrt_backend.snapshot = snapshot
-                    self.assertTrue(CaptureService.scan_openwrt_wifi_async(service, settings))
-                    operation = service._start_openwrt_worker.call_args.args[1]
-                    message = Mock()
-                    operation(Event(), Mock(), message)
-                    call = service.openwrt_backend.scan_wifi.call_args
-                    self.assertIs(call.args[1]["idle_radio_only"], not expected)
-                    self.assertIs(call.args[4], message)
-                finally:
-                    page.cancel_preview()
-                    service.openwrtSnapshotChanged.disconnect(page._apply_snapshot)
-                    page.deleteLater()
-                    from PySide6.QtCore import QCoreApplication, QEvent
-                    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            # 严格空闲开关已下架：新配置不再声明该键，老配置残留值不被接收。
+            self.assertNotIn("idle_radio_only", manager.load()["openwrt"])
+            saved = manager.save({"openwrt": {"idle_radio_only": True}})
+            self.assertNotIn("idle_radio_only", saved["openwrt"])
+            service = Mock(openwrt_snapshot=snapshot)
+            with patch.object(CaptureSettingsPage, "_refresh_dictionary_count"):
+                page = CaptureSettingsPage(service, manager.load()["openwrt"])
+            try:
+                self.assertFalse(hasattr(page, "idle_radio_only"))
+                settings = manager.save({"openwrt": page.collect_settings()})["openwrt"]
+                self.assertNotIn("idle_radio_only", settings)
+                # 调用真实服务入口及其 worker operation，后端为 mock，不运行线程/网络。
+                service._shutting_down = False
+                service.task_controller.busy = False
+                service.task_controller.begin.return_value = Event()
+                service.verified_results.freeze.return_value = ({}, (), 0, "")
+                service.openwrt_backend.snapshot = snapshot
+                self.assertTrue(CaptureService.scan_openwrt_wifi_async(service, settings))
+                operation = service._start_openwrt_worker.call_args.args[1]
+                message = Mock()
+                operation(Event(), Mock(), message)
+                call = service.openwrt_backend.scan_wifi.call_args
+                # 设置里已无该键，后端按 .get 默认走非严格分支。
+                self.assertFalse(call.args[1].get("idle_radio_only", False))
+                self.assertIs(call.args[4], message)
+            finally:
+                page.cancel_preview()
+                service.openwrtSnapshotChanged.disconnect(page._apply_snapshot)
+                page.deleteLater()
+                from PySide6.QtCore import QCoreApplication, QEvent
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
     def test_strict_page_never_asks_takeover_and_cancel_never_starts(self):
         from modules.main_pages.packet_capture_page import PacketCapturePage

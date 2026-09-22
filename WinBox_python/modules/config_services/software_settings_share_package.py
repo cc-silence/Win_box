@@ -24,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config_merge import merge_ini_config, merge_json_defaults
+from .config_store import META_INI_SECTION
 from .proxy_config_manager import DEFAULT_LEVEL_DATA
 
 
@@ -64,6 +65,32 @@ class SoftwareSettingsSharePackageManager:
         self.confirm = confirm or (lambda *_: True)
         self.get_save_file_name = get_save_file_name or (lambda *_: (None, None))
         self.get_open_file_name = get_open_file_name or (lambda *_: (None, None))
+
+    @staticmethod
+    def _newest_ini_text(manager):
+        """读取配置两份副本中较新的一份正文；都不存在时返回空字符串。"""
+
+        pair = getattr(manager, "_pair", None)
+        if pair is not None:
+            text = pair.read_newest_ini_text()
+            return text if text is not None else ""
+        if manager.path.is_file():
+            return manager.path.read_text(encoding="utf-8")
+        return ""
+
+    @staticmethod
+    def _newest_json_text(manager):
+        """读取配置两份副本中较新的一份并序列化；都不存在时返回空字符串。"""
+
+        pair = getattr(manager, "_pair", None)
+        if pair is not None:
+            data = pair.read_newest_json()
+            if data is None:
+                return ""
+            return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        if manager.path.is_file():
+            return manager.path.read_text(encoding="utf-8")
+        return ""
 
     def export_settings(self, parent):
         """导出三份配置文件为 .winboxsoftwareset 分享包。
@@ -155,24 +182,14 @@ class SoftwareSettingsSharePackageManager:
             "created_at": datetime.now().isoformat(timespec="seconds"),
         }
 
-        # settings.ini 内容
-        if self.config_manager.path.exists():
-            manifest["settings_ini"] = self.config_manager.path.read_text(encoding="utf-8")
-        else:
-            manifest["settings_ini"] = ""
+        # settings.ini 内容：双份存储时取主/镜像中较新的副本，镜像只读缺失也能导出。
+        manifest["settings_ini"] = self._newest_ini_text(self.config_manager)
 
         # download.ini 内容
-        if self.download_config_manager.path.exists():
-            manifest["download_ini"] = self.download_config_manager.path.read_text(encoding="utf-8")
-        else:
-            manifest["download_ini"] = ""
+        manifest["download_ini"] = self._newest_ini_text(self.download_config_manager)
 
         # proxy_config.json 内容
-        proxy_path = self.proxy_config_manager.path
-        if proxy_path.exists():
-            manifest["proxy_config_json"] = proxy_path.read_text(encoding="utf-8")
-        else:
-            manifest["proxy_config_json"] = ""
+        manifest["proxy_config_json"] = self._newest_json_text(self.proxy_config_manager)
 
         return manifest
 
@@ -197,6 +214,10 @@ class SoftwareSettingsSharePackageManager:
         ini_text = manifest.get("settings_ini", "")
         if ini_text:
             user_config.read_string(ini_text)
+        # 分享包里的元信息段是仲裁用的内部时间戳，不能带进业务配置；
+        # 否则保存时会和新打的时间戳形成重复段，导致该副本被判损坏。
+        if user_config.has_section(META_INI_SECTION):
+            user_config.remove_section(META_INI_SECTION)
         # 确保缺失的 key 被补上
         merge_ini_config(user_config, self.config_manager.DEFAULTS)
         return user_config
@@ -208,6 +229,9 @@ class SoftwareSettingsSharePackageManager:
         ini_text = manifest.get("download_ini", "")
         if ini_text:
             user_config.read_string(ini_text)
+        # 同上：剥离仲裁用的内部元信息段，防止保存后出现重复段。
+        if user_config.has_section(META_INI_SECTION):
+            user_config.remove_section(META_INI_SECTION)
         merge_ini_config(user_config, self.download_config_manager.DEFAULTS)
         return user_config
 

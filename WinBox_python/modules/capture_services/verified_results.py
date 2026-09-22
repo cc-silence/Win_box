@@ -62,16 +62,15 @@ class VerifiedResults(QObject):
 
     @Slot(object)
     def persist(self, history):
-        """沿用配置管理器原子保存，只合并最新文件中的历史字段，不回写旧页面表单。"""
+        """只写已抓名单状态文件，不碰设置与界面文件。"""
         if self.settings_manager is None:
             return
         try:
-            settings = self.settings_manager.load()
-            settings["openwrt"]["verified_bssids"] = history
-            self.settings_manager.save(settings)
+            self.settings_manager.save_openwrt_state(history)
         except OSError as exc:
             self.owner.messageGenerated.emit(
-                f"保存完成记录失败：{self.settings_manager.path}；{exc}。请检查配置目录权限和磁盘空间。", "error",
+                f"保存完成记录失败（{self.settings_manager.storage_hint()}）：{exc}。"
+                "请检查磁盘空间和用户配置目录权限。（软件目录只读不影响保存）", "error",
             )
 
     def freeze(self):

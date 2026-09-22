@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from modules.main_pages.page_action_buttons import create_page_icon_button
+from modules.common_widgets.combo_box import CommonComboBox
 from modules.main_pages.packet_capture.ui_helpers import create_capture_card, create_form_row, create_path_row
 from .resource_picker import OpenWrtResourcePicker
 
@@ -42,17 +43,20 @@ class CaptureSettingsPage(QWidget):
         self.scroll_area.setWidget(content)
         outer.addWidget(self.scroll_area, 3)
 
-        self._build_capture_options(content, root, settings)
+        self._build_common_options(content, root, settings)
+        self._build_handshake_options(content, root, settings)
+        self._build_pmkid_options(content, root, settings)
+        self._build_auto_options(content, root, settings)
         self._build_password_options(content, root, settings)
         root.addStretch(1)
 
         service.openwrtSnapshotChanged.connect(self._apply_snapshot)
         self._apply_snapshot(service.openwrt_snapshot)
 
-    def _build_capture_options(self, parent, root, settings):
-        """创建抓包保存、轮询、超时和安全开关设置。"""
+    def _build_common_options(self, parent, root, settings):
+        """创建通用设置：扫描、常规抓包、PMKID、WPS 都用；猜密码不受影响。"""
 
-        card, layout = create_capture_card(parent, "抓包设置", "这些设置同时供扫描、PMKID和定向握手任务使用。原始 PCAPNG 默认保留。")
+        card, layout = create_capture_card(parent, "通用设置", "扫描、常规抓包、PMKID、WPS 都用这些；落盘文件（原始包、22000、打开目录）也是常规抓包和 PMKID 共用。在线密码验证（猜密码）走独立设置，不受影响。")
         self.output_dir = QLineEdit(card)
         self.output_dir.setObjectName("captureLineEdit")
         self.output_dir_button = create_page_icon_button(
@@ -64,28 +68,6 @@ class CaptureSettingsPage(QWidget):
         self.refresh_seconds.setObjectName("captureSpinBox")
         self.refresh_seconds.setRange(1, 60)
         self.refresh_seconds.setSuffix(" 秒")
-        self.pmkid_idle_seconds = QSpinBox(card)
-        self.pmkid_idle_seconds.setObjectName("captureSpinBox")
-        self.pmkid_idle_seconds.setRange(0, 3600)
-        self.pmkid_idle_seconds.setSuffix(" 秒")
-        self.pmkid_idle_seconds.setSpecialValueText("关闭")
-        self.pmkid_idle_seconds.setToolTip(
-            "建议保留 180 秒。收到过数据后，连续这么久没有新增数据就提前结束，避免空等。"
-            "想等久一些就调高；设为 0 关闭这项提前结束规则。全程没收到数据时，仍按任务总时长等待。"
-        )
-        self.handshake_rounds = QSpinBox(card)
-        self.handshake_rounds.setObjectName("captureSpinBox")
-        self.handshake_rounds.setRange(1, 99)
-        self.handshake_rounds.setSuffix(" 轮")
-        self.handshake_rounds.setToolTip(
-            "建议保留 3 轮。未抓到可用包的信号会再尝试，轮数越多等待越久。"
-            "已完成的信号会跳过，连续两轮没有新内容时也会结束；勾选“无限循环”后这个数字不生效。"
-        )
-        self.handshake_rounds_infinite = QCheckBox("无限循环（无进展时结束）", card)
-        self.handshake_rounds_infinite.setObjectName("captureCheckBox")
-        self.handshake_rounds_infinite.setToolTip(
-            "通常不勾选。需要长时间等待时才开启，不再限制尝试轮数；抓到结果、连续两轮没有新内容、发生错误或手动停止时结束。长时间运行会一直占用网卡。"
-        )
         self.keep_raw = QCheckBox("保留原始 PCAPNG", card)
         self.keep_raw.setObjectName("captureCheckBox")
         self.keep_raw.setToolTip(
@@ -102,38 +84,11 @@ class CaptureSettingsPage(QWidget):
             "开启后，定向抓包和 PMKID 任务成功、且确实有文件落盘时，自动打开结果目录。\n"
             "不勾选也不丢文件，自己点“打开包存储目录”就行。"
         )
-        self.active_deauth = QCheckBox("允许主动断连（默认开启）", card)
-        self.active_deauth.setObjectName("captureCheckBox")
-        self.active_deauth.setToolTip(
-            "只影响常规抓包。开启会让目标设备短暂断网并重新连接，以便抓到连接数据；不想影响正在上网的设备就关闭。仅用于自有或明确授权的网络，开始前会要求确认。部分路由器可能因此断开无线连接，遇到这种情况请关闭。"
-        )
-        self.pmkid_beacon = QCheckBox("PMKID 主动发射（默认关闭）", card)
-        self.pmkid_beacon.setObjectName("captureCheckBox")
-        self.pmkid_beacon.setToolTip(
-            "通常保持关闭，只接收数据。开启后会主动发出无线信号，可能被周围设备发现，开始前仍需确认授权。只支持特定工具版本的全局模式，不兼容时会拒绝启动；它不负责断开目标连接。"
-        )
-        self.idle_radio_only = QCheckBox("仅使用空闲网卡", card)
-        self.idle_radio_only.setObjectName("captureCheckBox")
-        self.idle_radio_only.setToolTip(
-            "不想借用路由器正在使用的网卡时建议勾选；没有完全空闲的网卡就不执行，已配置但暂未连接的网卡也不算空闲。关闭时可能请求你同意临时借用网卡。此项不关闭主动断连或主动发射，也不限制“猜密码”功能。"
-        )
-        self.auto_parallel_radios = QCheckBox("自动抓包使用多块空闲网卡（默认关闭）", card)
-        self.auto_parallel_radios.setObjectName("captureCheckBox")
-        self.auto_parallel_radios.setToolTip(
-            "通常保持关闭。路由器有多块支持所选频段的空闲网卡、且要抓多个信号时，可开启来同时处理，减少总等待时间，但会增加路由器负担。只有一块可用时仍逐个处理。只影响下次自动常规抓包，扫描仍使用所选频段。"
-        )
         layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择电脑上空间充足、容易找到的文件夹。软件会在下面创建 winbox抓包 文件夹存放结果。"))
         layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "建议保留 10 秒。数值越小，列表和结果更新越及时，但会增加路由器和连接的负担；连接慢或不稳定时可调大。"))
-        layout.addLayout(create_form_row(card, "PMKID 无新数据超时", self.pmkid_idle_seconds, self.pmkid_idle_seconds.toolTip()))
-        layout.addLayout(create_form_row(card, "定向抓包轮数", self.handshake_rounds, self.handshake_rounds.toolTip()))
-        layout.addWidget(self.handshake_rounds_infinite)
         layout.addWidget(self.keep_raw)
         layout.addWidget(self.generate_22000)
         layout.addWidget(self.auto_open)
-        layout.addWidget(self.active_deauth)
-        layout.addWidget(self.pmkid_beacon)
-        layout.addWidget(self.idle_radio_only)
-        layout.addWidget(self.auto_parallel_radios)
         self.clear_history_button = QPushButton(card)
         self.clear_history_button.setObjectName("captureSecondaryButton")
         self.clear_history_button.setToolTip(
@@ -152,32 +107,105 @@ class CaptureSettingsPage(QWidget):
             )
         )
         self.refresh_seconds.setValue(int(settings.get("refresh_seconds", 10)))
-        self.pmkid_idle_seconds.setValue(int(settings.get("pmkid_idle_timeout_seconds", 180)))
-        self.handshake_rounds.setValue(int(settings.get("handshake_rounds", 3)))
-        self.handshake_rounds_infinite.setChecked(bool(settings.get("handshake_rounds_infinite", False)))
-        # 两种设置互斥：勾选无限循环时轮数输入框禁用，避免用户误以为数字仍生效。
-        self.handshake_rounds.setEnabled(not self.handshake_rounds_infinite.isChecked())
         self.keep_raw.setChecked(bool(settings.get("keep_raw_capture", True)))
         self.generate_22000.setChecked(bool(settings.get("generate_22000", True)))
         self.auto_open.setChecked(bool(settings.get("auto_open_dir", True)))
-        self.active_deauth.setChecked(bool(settings.get("active_deauth", True)))
-        self.pmkid_beacon.setChecked(bool(settings.get("pmkid_active_beacon", False)))
-        self.idle_radio_only.setChecked(bool(settings.get("idle_radio_only", False)))
-        self.auto_parallel_radios.setChecked(bool(settings.get("auto_parallel_radios", False)))
         self._refresh_history_button()
         self.output_dir.editingFinished.connect(self._normalize_output_dir)
         self.output_dir_button.clicked.connect(lambda: self.resource_picker.choose_output_dir(self.output_dir))
         self.refresh_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
-        self.pmkid_idle_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
-        self.handshake_rounds.lineEdit().editingFinished.connect(self.settingsChanged)
-        self.handshake_rounds_infinite.toggled.connect(self._sync_rounds_enabled)
-        for control in (self.keep_raw, self.generate_22000, self.auto_open, self.active_deauth, self.pmkid_beacon, self.idle_radio_only, self.auto_parallel_radios):
+        for control in (self.keep_raw, self.generate_22000, self.auto_open):
             control.toggled.connect(lambda _checked: self.settingsChanged.emit())
 
-    def _sync_rounds_enabled(self, infinite):
-        """无限循环与轮数互斥：勾选时禁用轮数输入框，同时标记配置已改。"""
+    def _build_handshake_options(self, parent, root, settings):
+        """创建常规抓包专用设置：只管手动「常规抓包」按钮。"""
 
-        self.handshake_rounds.setEnabled(not bool(infinite))
+        card, layout = create_capture_card(parent, "常规抓包", "只管手动「常规抓包」按钮；不管 PMKID。自动抓包固定只跑 1 轮、不主动断连，也不受这里影响。")
+        self.handshake_rounds_mode = CommonComboBox(card)
+        self.handshake_rounds_mode.addItem("按固定轮数", "fixed")
+        self.handshake_rounds_mode.addItem("无限循环（无进展时结束）", "infinite")
+        self.handshake_rounds_mode.setToolTip(
+            "选“按固定轮数”时按下面的轮数尝试；选“无限循环”时不再限制轮数，抓到结果、连续两轮没有新内容、发生错误或手动停止时结束，此时轮数输入框隐藏。长时间运行会一直占用网卡。"
+        )
+        self.handshake_rounds = QSpinBox(card)
+        self.handshake_rounds.setObjectName("captureSpinBox")
+        self.handshake_rounds.setRange(1, 99)
+        self.handshake_rounds.setSuffix(" 轮")
+        self.handshake_rounds.setToolTip(
+            "建议保留 3 轮。未抓到可用包的信号会再尝试，轮数越多等待越久。"
+            "已完成的信号会跳过，连续两轮没有新内容时也会结束。"
+        )
+        self.active_deauth = QCheckBox("允许主动断连（默认开启）", card)
+        self.active_deauth.setObjectName("captureCheckBox")
+        self.active_deauth.setToolTip(
+            "只影响常规抓包。开启会让目标设备短暂断网并重新连接，以便抓到连接数据；不想影响正在上网的设备就关闭。仅用于自有或明确授权的网络，开始前会要求确认。部分路由器可能因此断开无线连接，遇到这种情况请关闭。"
+        )
+        layout.addLayout(create_form_row(card, "抓包轮数模式", self.handshake_rounds_mode, self.handshake_rounds_mode.toolTip()))
+        self._rounds_number_row = create_form_row(card, "定向抓包轮数", self.handshake_rounds, self.handshake_rounds.toolTip())
+        layout.addLayout(self._rounds_number_row)
+        layout.addWidget(self.active_deauth)
+        root.addWidget(card)
+        self.handshake_rounds.setValue(int(settings.get("handshake_rounds", 3)))
+        self.handshake_rounds_mode.setCurrentIndex(1 if bool(settings.get("handshake_rounds_infinite", False)) else 0)
+        self._apply_rounds_mode_visible()
+        self.active_deauth.setChecked(bool(settings.get("active_deauth", True)))
+        self.handshake_rounds.lineEdit().editingFinished.connect(self.settingsChanged)
+        self.handshake_rounds_mode.currentIndexChanged.connect(self._sync_rounds_mode)
+        self.active_deauth.toggled.connect(lambda _checked: self.settingsChanged.emit())
+
+    def _build_pmkid_options(self, parent, root, settings):
+        """创建 PMKID 抓包专用设置：只管「PMKID 抓包」按钮。"""
+
+        card, layout = create_capture_card(parent, "PMKID 抓包", "只管「PMKID 抓包」按钮；不管常规抓包。")
+        self.pmkid_idle_seconds = QSpinBox(card)
+        self.pmkid_idle_seconds.setObjectName("captureSpinBox")
+        self.pmkid_idle_seconds.setRange(0, 3600)
+        self.pmkid_idle_seconds.setSuffix(" 秒")
+        self.pmkid_idle_seconds.setSpecialValueText("关闭")
+        self.pmkid_idle_seconds.setToolTip(
+            "建议保留 180 秒。收到过数据后，连续这么久没有新增数据就提前结束，避免空等。"
+            "想等久一些就调高；设为 0 关闭这项提前结束规则。全程没收到数据时，仍按任务总时长等待。"
+        )
+        self.pmkid_beacon = QCheckBox("PMKID 主动发射（默认关闭）", card)
+        self.pmkid_beacon.setObjectName("captureCheckBox")
+        self.pmkid_beacon.setToolTip(
+            "通常保持关闭，只接收数据。开启后会主动发出无线信号，可能被周围设备发现，开始前仍需确认授权。只支持特定工具版本的全局模式，不兼容时会拒绝启动；它不负责断开目标连接。"
+        )
+        layout.addLayout(create_form_row(card, "PMKID 无新数据超时", self.pmkid_idle_seconds, self.pmkid_idle_seconds.toolTip()))
+        layout.addWidget(self.pmkid_beacon)
+        root.addWidget(card)
+        self.pmkid_idle_seconds.setValue(int(settings.get("pmkid_idle_timeout_seconds", 180)))
+        self.pmkid_beacon.setChecked(bool(settings.get("pmkid_active_beacon", False)))
+        self.pmkid_idle_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
+        self.pmkid_beacon.toggled.connect(lambda _checked: self.settingsChanged.emit())
+
+    def _build_auto_options(self, parent, root, settings):
+        """创建自动抓包专用设置：只管「自动抓包」按钮。"""
+
+        card, layout = create_capture_card(parent, "自动抓包", "只管「自动抓包」按钮；手动常规抓包和 PMKID 不用多块网卡，同时只用一块。")
+        self.auto_parallel_radios = QCheckBox("自动抓包使用多块空闲网卡（默认关闭）", card)
+        self.auto_parallel_radios.setObjectName("captureCheckBox")
+        self.auto_parallel_radios.setToolTip(
+            "通常保持关闭。路由器有多块支持所选频段的空闲网卡、且要抓多个信号时，可开启来同时处理，减少总等待时间，但会增加路由器负担。只有一块可用时仍逐个处理。只影响下次自动常规抓包，扫描仍使用所选频段。"
+        )
+        layout.addWidget(self.auto_parallel_radios)
+        root.addWidget(card)
+        self.auto_parallel_radios.setChecked(bool(settings.get("auto_parallel_radios", False)))
+        self.auto_parallel_radios.toggled.connect(lambda _checked: self.settingsChanged.emit())
+
+    def _apply_rounds_mode_visible(self):
+        """按当前轮数模式显示或隐藏轮数输入框整行，不触发保存。"""
+
+        infinite = self.handshake_rounds_mode.currentData() == "infinite"
+        for index in range(self._rounds_number_row.count()):
+            widget = self._rounds_number_row.itemAt(index).widget()
+            if widget is not None:
+                widget.setVisible(not infinite)
+
+    def _sync_rounds_mode(self, _index):
+        """轮数模式变化后同步输入框显隐，同时标记配置已改。"""
+
+        self._apply_rounds_mode_visible()
         self.settingsChanged.emit()
 
     def _refresh_history_button(self):
@@ -285,13 +313,12 @@ class CaptureSettingsPage(QWidget):
             "output_dir": self.output_dir.text().strip(),
             "refresh_seconds": self.refresh_seconds.value(),
             "handshake_rounds": self.handshake_rounds.value(),
-            "handshake_rounds_infinite": self.handshake_rounds_infinite.isChecked(),
+            "handshake_rounds_infinite": self.handshake_rounds_mode.currentData() == "infinite",
             "keep_raw_capture": self.keep_raw.isChecked(),
             "generate_22000": self.generate_22000.isChecked(),
             "auto_open_dir": self.auto_open.isChecked(),
             "active_deauth": self.active_deauth.isChecked(),
             "pmkid_active_beacon": self.pmkid_beacon.isChecked(),
-            "idle_radio_only": self.idle_radio_only.isChecked(),
             "auto_parallel_radios": self.auto_parallel_radios.isChecked(),
             "pmkid_idle_timeout_seconds": self.pmkid_idle_seconds.value(),
             "password_dictionary": self.password_dictionary.text().strip(),

@@ -4,3 +4,5 @@
 win工具箱_20260529/
 windows工具箱V3.1/
 MintToolBox/
+# 抓包跑包拆分后的运行时配置（6 文件双存/单存），首次运行自动生成，不进仓库。
+WinBox_python/config/capture/

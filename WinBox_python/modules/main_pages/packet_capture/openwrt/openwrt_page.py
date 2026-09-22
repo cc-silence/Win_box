@@ -66,7 +66,7 @@ class OpenWrtCapturePage(QWidget):
             left_splitter.setSizes([390, 170])
         root.addWidget(left_splitter, 3)
         self.tools = CaptureToolPanel(settings, self)
-        # 右侧只承担快速操作，固定为窄栏；详细设置仍放在“抓包设置”页面。
+        # 右侧只承担快速操作，固定为窄栏；详细设置仍放在“设置”页面。
         self.tools.setMinimumWidth(176)
         self.tools.setMaximumWidth(186)
         root.addWidget(self.tools, 1)
@@ -167,11 +167,11 @@ class OpenWrtPage(QWidget):
             settings,
             self.tabs,
         )
-        self.tabs.addTab(self.login_page, "路由器登录")
-        self.tabs.addTab(self.capture_page, "常规抓包")
-        self.tabs.addTab(self.settings_page, "抓包设置")
         self.signal_page = RouterSignalPage(service.router_signals, signal_info_panel, self.tabs)
-        self.tabs.addTab(self.signal_page, "路由器信号管理")
+        self.tabs.addTab(self.login_page, "路由器登录")
+        self.tabs.addTab(self.signal_page, "信号管理")
+        self.tabs.addTab(self.capture_page, "抓包")
+        self.tabs.addTab(self.settings_page, "设置")
         # 每次进入路由器抓包都先停在路由器登录，方便用户直接登录；页内切换仍会记住位置。
         self.tabs.setCurrentIndex(0)
         root.addWidget(self.tabs)
@@ -187,9 +187,8 @@ class OpenWrtPage(QWidget):
         self.tabs.currentChanged.connect(self._tab_changed)
 
     def _tab_changed(self, index):
-        """保存四个内部标签的最后位置，不触发远程动作。"""
+        """内部标签切换只触发保存；每次进入默认回登录，不再记忆位置。"""
 
-        self.settings["last_tab"] = ("login", "capture", "settings", "signals")[index]
         self.settingsChanged.emit()
 
     def _on_advanced_wps_requested(self):

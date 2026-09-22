@@ -6,6 +6,7 @@
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from modules.capture_services.privacy_mask import mask_text
 from modules.common_widgets.bounce_scroll_area import BounceScrollArea
 from modules.common_widgets.common_dialogs import ConfirmDialog, MessageDialog
 from modules.main_pages.page_action_buttons import create_page_text_button
@@ -27,7 +29,7 @@ class RouterSignalPage(QWidget):
     """
 
     loginRequested = Signal()
-    """未登录时用户确认去登录，容器切到抓包设置页。"""
+    """未登录时用户确认去登录，容器切到设置页。"""
 
     def __init__(self, service, info_panel, parent=None):
         """创建无网络副作用的页面；信息通道只订阅本模块服务。
@@ -39,6 +41,8 @@ class RouterSignalPage(QWidget):
         self.service = service
         self.info_panel = info_panel
         self.setObjectName("openwrtSignalPage")
+        # 名称隐藏是纯本机显示偏好，每次打开默认关闭，不保存、不恢复。
+        self._mask_names = False
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
@@ -69,6 +73,12 @@ class RouterSignalPage(QWidget):
         self.status_label = QLabel("尚未读取路由器无线配置。", left)
         self.status_label.setObjectName("captureDescription")
         self.status_label.setWordWrap(True)
+        self.mask_names_check = QCheckBox("隐藏信号名称", left)
+        self.mask_names_check.setObjectName("captureCheckBox")
+        self.mask_names_check.setToolTip(
+            "勾选后，列表里的 WiFi 名称只显示圆点，不分自己发的还是连上级的；启停操作不受影响，确认框里仍能看到频段和网卡来分辨是哪一个。"
+        )
+        top_row.addWidget(self.mask_names_check)
         top_row.addWidget(self.status_label, 1)
         top_row.addWidget(self.install_button)
         top_row.addWidget(self.refresh_button)
@@ -96,6 +106,7 @@ class RouterSignalPage(QWidget):
         self.refresh_button.clicked.connect(self._on_refresh)
         self.stop_button.clicked.connect(self._on_stop)
         self.install_button.clicked.connect(self._on_install)
+        self.mask_names_check.toggled.connect(lambda _checked: self._on_mask_toggled())
         service.snapshotChanged.connect(self.apply_snapshot)
         service.reconnectRequired.connect(self._on_reconnect_required)
         if info_panel is not None:
@@ -141,6 +152,17 @@ class RouterSignalPage(QWidget):
 
         self._request_cancel("信号读取或核实")
 
+    def _on_mask_toggled(self):
+        """开关变化只改当次显示，不保存；下次打开页面恢复默认关闭。"""
+
+        self._mask_names = bool(self.mask_names_check.isChecked())
+        self.apply_snapshot(self.service.snapshot)
+
+    def _shown_name(self, row):
+        """显示用名称：开关打开时全部行只显示圆点；操作仍用配置段名。"""
+
+        return mask_text(self._display_name(row), self._mask_names)
+
     def _on_install(self):
         """主线程确认后安装信号依赖；装完服务自动重读，不在这里断言成功。"""
 
@@ -174,18 +196,18 @@ class RouterSignalPage(QWidget):
         """
         if row.reason:
             if self.info_panel is not None:
-                self.info_panel.append_info(f"{self._display_name(row)}：{row.reason}", "warning")
+                self.info_panel.append_info(f"{self._shown_name(row)}：{row.reason}", "warning")
             return
         if row.radio_disabled:
             if self.info_panel is not None:
                 self.info_panel.append_info(
-                    f"{self._display_name(row)}：父 radio 已禁用，请在路由器管理界面处理。",
+                    f"{self._shown_name(row)}：父 radio 已禁用，请在路由器管理界面处理。",
                     "warning",
                 )
             return
         target_enabled = row.disabled
         verb = "启用" if target_enabled else "禁用"
-        name = self._display_name(row)
+        name = self._shown_name(row)
         # 诚实说明：启用/禁用会提交 UCI 并重载对应 radio，可能短暂影响同频段
         # 其他信号，甚至让通过该 Wi-Fi 连接的 SSH 暂时断开。
         dialog = ConfirmDialog(
@@ -304,7 +326,7 @@ class RouterSignalPage(QWidget):
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(10, 4, 10, 4)
         layout.setSpacing(8)
-        name_label = QLabel(self._display_name(row), frame)
+        name_label = QLabel(self._shown_name(row), frame)
         name_label.setObjectName("captureDescription")
         name_label.setToolTip(f"这个信号使用的网卡：{row.radio}。同一网卡上的信号在启用或禁用时可能一起短暂断网。")
         state_label = QLabel(self._state_text(row), frame)
