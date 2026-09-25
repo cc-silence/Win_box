@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from modules.display_privacy import PrivacyLabel as QLabel, PrivacyLineEdit as QLineEdit, controller_for
 from modules.common_widgets.common_dialogs import apply_common_dialog_theme
 from modules.common_widgets.frameless_dialog import FramelessDialog
 
@@ -46,6 +47,9 @@ class ExportPackageDialog(FramelessDialog):
         self.set_scaled_size((520, 420), (620, 560))
         self._result = None
         targets = tuple(targets or ())
+        privacy = controller_for(self)
+        if privacy is not None:
+            privacy.register_targets(targets)
         names = ", ".join(
             str(target.ssid or "") or Path(str(target.source or "")).name or "目标"
             for target in list(targets or ())[:3])

@@ -2,11 +2,12 @@
 
 from dataclasses import replace
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal, QTimer
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QSplitter, QStylePainter, QVBoxLayout, QWidget
 
 from modules.main_pages.packet_capture.openwrt.task_progress import CaptureTaskProgress
+from modules.display_privacy import PrivacyLabel as QLabel
 from .crack_target_table import CrackTargetTable
 from .crack_tool_panel import CrackToolPanel
 from modules.capture_services.privacy_mask import mask_text
@@ -139,6 +140,19 @@ class CrackWorkPage(QWidget):
         upper_layout.addWidget(self.targets, 1)
         upper_layout.addWidget(self.status_grid)
         upper_layout.addWidget(self.device_grid)
+        self.rest_bar = QWidget(upper_panel)
+        rest_layout = QHBoxLayout(self.rest_bar)
+        rest_layout.setContentsMargins(0, 0, 0, 0)
+        self.rest_label = QLabel(self.rest_bar)
+        self.rest_label.setObjectName("captureDescription")
+        self.rest_label.setWordWrap(True)
+        from modules.main_pages.page_action_buttons import create_page_text_button
+        self.rest_hold_button = create_page_text_button(self.rest_bar, "保持暂停",
+            "改为手动暂停，取消本次自动继续；需要时点击右侧“继续”。")
+        self.rest_hold_button.clicked.connect(lambda: self.service.set_paused(True))
+        rest_layout.addWidget(self.rest_label, 1)
+        rest_layout.addWidget(self.rest_hold_button)
+        upper_layout.addWidget(self.rest_bar)
         left_splitter.addWidget(upper_panel)
         if info_panel is not None:
             left_splitter.addWidget(info_panel)
@@ -166,6 +180,9 @@ class CrackWorkPage(QWidget):
         self.targets.targetsMoved.connect(service.move_targets)
         self.targets.sortRequested.connect(service.sort_targets)
         self.targets.privacyDisplayChanged.connect(self._refresh_privacy)
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(1000)
+        self._elapsed_timer.timeout.connect(self._tick_elapsed)
         service.snapshotChanged.connect(self.apply_snapshot)
         self.apply_snapshot(service.snapshot)
 
@@ -193,6 +210,8 @@ class CrackWorkPage(QWidget):
             row, column = divmod(index, 4)
             field = self._field_label(name, box)
             field.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            if key == "elapsed":
+                field.setToolTip("本次点击开始跑包后的队列总运行时间，包含准备及切换；不计手动暂停和定时休息。切换信号、字典及预设不归零。")
             if key == "eta":
                 field.setToolTip("当前信号还要计算多久，不是全部信号的总时间。按当前速度估算，可能变化；读取字典等准备时间不计入。")
             grid.addWidget(field, row, column * 2)
@@ -258,6 +277,9 @@ class CrackWorkPage(QWidget):
         """从跑包快照刷新状态格、列表、进度、猜测与按钮状态；密码按需取数。"""
 
         from modules.crack_services.models import CrackProgress
+        self.rest_label.setText(snapshot.rest_status)
+        self.rest_bar.setVisible(bool(snapshot.rest_status))
+        self.rest_hold_button.setVisible(snapshot.rest_can_hold)
         if snapshot.targets is self._source_targets and self._rendered_targets is not None:
             table_targets = self._rendered_targets
         else:
@@ -291,7 +313,7 @@ class CrackWorkPage(QWidget):
         shown = replace(snapshot, progress=display.progress, last_cracked_file=display.hash_file) if display else snapshot
         if busy:
             shown = replace(shown, progress=snapshot.progress)
-        name = mask_text(display.ssid or "（未知信号）", self.targets.mask_state()["mask_ssid_column"]) if display else "—"
+        name = mask_text(display.ssid or "（未知信号）", self.targets.display_mask_state()["mask_ssid_column"]) if display else "—"
         self._status_values["target"].setText(name)
         self._status_values["target"].setToolTip(name)
         bar_progress = shown.progress
@@ -347,6 +369,7 @@ class CrackWorkPage(QWidget):
     def showEvent(self, event):
         """重新显示时重读结果，进度事件只更新任务字段。"""
         super().showEvent(event)
+        self._tick_elapsed()
         self._rendered_targets = None
         self.apply_snapshot(self.service.snapshot)
 
@@ -377,19 +400,21 @@ class CrackWorkPage(QWidget):
         self._tick_elapsed()
 
     def _tick_elapsed(self):
-        """运行中刷新已用时间，终局和历史选择保持该目标的最后数值。"""
+        """仅刷新本次队列总用时；隐藏、暂停或结束后不再产生时钟刷新。"""
+        elapsed = getattr(self.service, "queue_elapsed", lambda: None)()
+        text = _format_duration(elapsed) if elapsed is not None else "—"
+        self._status_values["elapsed"].setText(text)
+        self._status_values["elapsed"].setToolTip(text)
+        running = self.isVisible() and bool(getattr(self.service, "queue_elapsed_running", False))
+        if running and not self._elapsed_timer.isActive():
+            self._elapsed_timer.start()
+        elif not running:
+            self._elapsed_timer.stop()
 
-        snapshot = self.service.snapshot
-        target = next((item for item in snapshot.targets if item.hash_file == self._display_hash), None)
-        if target and (target.progress.title or target.elapsed_seconds):
-            seconds = target.elapsed_seconds
-            if target.status == "running" and snapshot.task_state == "running" and snapshot.started_at:
-                seconds = max(seconds, self.service.target_elapsed())
-            self._status_values["elapsed"].setText(_format_duration(seconds))
-            self._status_values["elapsed"].setToolTip(_format_duration(seconds))
-        else:
-            self._status_values["elapsed"].setText("—")
-            self._status_values["elapsed"].setToolTip("")
+    def hideEvent(self, event):
+        self._elapsed_timer.stop()
+        super().hideEvent(event)
+
 
 
 __all__ = ["CrackWorkPage"]

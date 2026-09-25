@@ -115,6 +115,8 @@ class CrackSnapshot:
     groups: Tuple[TargetGroup, ...] = ()
     root_order: Tuple[str, ...] = ()
     gpu_requested_cuda: bool = False
+    rest_status: str = ""
+    rest_can_hold: bool = False
 
 
 __all__ = [

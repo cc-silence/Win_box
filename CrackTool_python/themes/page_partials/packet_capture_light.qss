@@ -35,6 +35,7 @@ QTableWidget#crackRunningRowPalette::item { color: #5b4300; background-color: #f
 QTableWidget#crackCrackedRowPalette { color: #154526; background-color: #ccebd5; }
 QTableWidget#crackCrackedRowPalette::item { color: #154526; background-color: #ccebd5; }
 QListWidget#crackDictionaryList, QTreeWidget#crackDictionaryList { background: #e9eff6; color: #172033; border: 1px solid #c6cdde; border-radius: 5px; padding: 6px; outline: none; }
+QTreeWidget#crackDictionaryList QHeaderView, QTreeWidget#crackDictionaryList QHeaderView > QWidget { background-color: #e9eff6; border: none; }
 QListWidget#crackDictionaryList::item, QTreeWidget#crackDictionaryList::item { min-height: 22px; padding: 2px 6px; border-radius: 4px; }
 QListWidget#crackDictionaryList::item:hover, QTreeWidget#crackDictionaryList::item:hover { background: #e7eef6; min-height: 22px; padding: 2px 6px; border-radius: 4px; }
 QListWidget#crackDictionaryList::item:selected, QTreeWidget#crackDictionaryList::item:selected { background: #c9dff3; color: #24405c; }

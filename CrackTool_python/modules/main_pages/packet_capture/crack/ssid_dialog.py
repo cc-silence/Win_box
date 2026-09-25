@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFormLayout, QLineEdit, QPushButton, QLabel
 
+from modules.display_privacy import PrivacyLabel as QLabel, PrivacyLineEdit as QLineEdit, controller_for
 from modules.common_widgets.common_dialogs import apply_common_dialog_theme
 from modules.common_widgets.frameless_dialog import FramelessDialog
 from modules.crack_services.hash_import import guess_ssid
@@ -33,6 +34,10 @@ class SsidConfirmDialog(FramelessDialog):
         super().__init__("确认信号名", parent, inherit_parent_stylesheet=False)
         apply_common_dialog_theme(self, parent)
         self.set_scaled_size((520, 260), (620, 380))
+        privacy = controller_for(self)
+        if privacy is not None:
+            privacy.register_values(value for raw in cap_files or ()
+                                    for value in (Path(str(raw)).name, guess_ssid(str(raw))))
         self.edits = {}
         self.validation_labels = {}
         form = QFormLayout()
@@ -40,12 +45,12 @@ class SsidConfirmDialog(FramelessDialog):
         form.setSpacing(8)
         for raw in cap_files or ():
             path = str(raw)
-            edit = QLineEdit(self)
+            edit = QLineEdit(self, sensitive=True)
             edit.setObjectName("captureLineEdit")
             edit.setText(guess_ssid(path))
             reason = (diagnostics or {}).get(path, "未识别到可用信号名，请填写真实名称。")
             edit.setToolTip(reason)
-            form.addRow(Path(path).name, edit)
+            form.addRow(QLabel(Path(path).name, self), edit)
             label = QLabel(reason, self)
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
@@ -83,6 +88,9 @@ class SsidConfirmDialog(FramelessDialog):
         result = {}
         for path, edit in self.edits.items():
             result[str(_Path(str(path)))] = edit.text()
+        privacy = controller_for(self)
+        if privacy is not None:
+            privacy.register_values(result.values())
         return result
 
 

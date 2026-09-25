@@ -3,9 +3,10 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QFontDatabase, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QSplitter
@@ -114,6 +115,90 @@ class WindowChromeTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertEqual(window.root_layout.getContentsMargins(), (round(10*scale/100),)*4)
                 self.assertFalse(window.window_frame.property("windowExpanded"))
+
+    def test_scale_updates_all_hit_regions_without_window_resize(self):
+        window = self.window
+        monitor = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 4096, 2160))
+        screen_patch = patch.object(window, "screen", return_value=monitor)
+        screen_patch.start()
+        self.addCleanup(screen_patch.stop)
+        for light in (True, False):
+            window.light_theme = light
+            for level in (100, 125, 150, 175, 100):
+                window.set_appearance(level, "default", "ask")
+                expected = window.scale_manager.px(16)
+                # No event wait and no explicit resize to repair stale grip geometry.
+                self.assertEqual(window.top_left_grip.width(), expected)
+                self.assertEqual(window.left_grip.width(), expected)
+                self.assertEqual(window.top_grip.height(), expected)
+                image = window.grab().toImage()
+                dpr = image.devicePixelRatio()
+                for grip in window._all_grips():
+                    rect = grip.geometry().intersected(window.window_frame.geometry())
+                    self.assertFalse(rect.isEmpty(), (level, grip.corner))
+                    alpha = max(image.pixelColor(round(x*dpr), round(y*dpr)).alpha()
+                                for x in range(rect.left(), rect.right()+1)
+                                for y in range(rect.top(), rect.bottom()+1)
+                                if x == rect.left() or x == rect.right()
+                                or y == rect.top() or y == rect.bottom())
+                    self.assertGreater(alpha, 0, (level, grip.corner))
+                    point = grip.geometry().center()
+                    if "left" in grip.corner:
+                        point.setX(grip.geometry().right()-1)
+                    if "right" in grip.corner:
+                        point.setX(grip.geometry().left()+1)
+                    if "top" in grip.corner:
+                        point.setY(grip.geometry().bottom()-1)
+                    if "bottom" in grip.corner:
+                        point.setY(grip.geometry().top()+1)
+                    self.assertIs(window.childAt(point), grip)
+
+    def test_title_icons_render_at_each_requested_size(self):
+        for level in (100, 125, 150, 175):
+            self.window.set_appearance(level, "default", "ask")
+            for button in (self.window.minimize_button, self.window.maximize_button,
+                           self.window.theme_button, self.window.close_btn):
+                size = QSize(self.window.scale_manager.px(20), self.window.scale_manager.px(20))
+                self.assertEqual(button.iconSize(), size)
+                self.assertEqual(button.icon().pixmap(size).size(), size)
+
+    def test_relocated_bundle_icons_stay_vector_but_custom_images_do_not(self):
+        import shutil
+        from modules import icon_utils
+        destination = self.root / "portable/images"
+        (destination / "icons").mkdir(parents=True)
+        name = "icon_maximize.png"
+        shutil.copy2(icon_utils.IMAGES_DIR / "icons" / name, destination / "icons" / name)
+        custom = self.root / name
+        shutil.copy2(destination / "icons" / name, custom)
+        try:
+            with patch.object(icon_utils, "__file__", str(self.root / "portable/resources/modules/icon_utils.py")), \
+                 patch.object(icon_utils, "IMAGES_DIR", destination):
+                icon_utils.clear_icon_cache()
+                for light in (True, False):
+                    icon = icon_utils.get_theme_icon(str(destination / "icons" / name), light)
+                    self.assertEqual(icon.pixmap(35, 35).size(), QSize(35, 35))
+                self.assertIsNone(icon_utils._small_vector_icon(str(custom), None))
+        finally:
+            icon_utils.clear_icon_cache()
+
+    def test_scale_resizes_normal_window_and_maximizes_when_needed(self):
+        window = self.window
+        monitor = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 1920, 1040))
+        with patch.object(window, "screen", return_value=monitor):
+            window.set_appearance(100, "default", "ask")
+            window.showNormal()
+            window.setGeometry(100, 80, 1000, 650)
+            window.set_appearance(125, "default", "ask")
+            self.assertFalse(window.isMaximized())
+            self.assertEqual(window.size(), QSize(1250, 812))
+            same = window.geometry()
+            window.set_appearance(125, "Microsoft YaHei", "tray")
+            self.assertEqual(window.geometry(), same)
+            window.set_appearance(175, "default", "ask")
+            self.assertTrue(window.isMaximized())
+            window.set_appearance(100, "default", "ask")
+            self.assertTrue(window.isMaximized())
 
     def test_display_branding_without_storage_rename(self):
         self.assertEqual(self.window.windowTitle(), APP_DISPLAY_NAME)

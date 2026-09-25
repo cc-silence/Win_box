@@ -1,7 +1,7 @@
 """目标分组名称编辑，沿用公共无边框弹窗主题。"""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLineEdit
+from modules.display_privacy import PrivacyLineEdit as QLineEdit
 from modules.common_widgets.common_dialogs import apply_common_dialog_theme
 from modules.common_widgets.frameless_dialog import FramelessDialog
 from .ssid_dialog import _dialog_button
@@ -14,7 +14,8 @@ class GroupNameDialog(FramelessDialog):
         super().__init__("分组名称", parent, inherit_parent_stylesheet=False)
         apply_common_dialog_theme(self, parent)
         self.set_scaled_size((460, 220))
-        self.edit = QLineEdit(name, self)
+        self.edit = QLineEdit(self)
+        self.edit.setText(name)
         self.edit.setMaxLength(128)
         self.content_layout.addWidget(self.edit)
         accept = _dialog_button("确认", self, True)

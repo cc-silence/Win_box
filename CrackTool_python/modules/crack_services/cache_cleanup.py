@@ -89,33 +89,41 @@ def cleanup_removed_targets(root, removed, retained, cancel, warn, protected=())
             warn(f"保留导入目录：{folder}；{exc}。请核对剩余引用。", "warning")
 
 
-def cleanup_finished_sessions(root, finished_targets, cancel, warn):
-    """跑包结束后清理已完成目标的独占会话；引用不明或失败时保留现场。"""
+def cleanup_finished_sessions(root, finished_targets, cancel, warn, retained=()):
+    """清理已完成及更早的尝试；保护未完成目标、来源、结果和未来尝试。"""
     root = Path(root)
     if not root.exists():
         return
     checked_path(root, root)
     deadline = time.monotonic() + 30
-    identities = set()
+    finished_targets, retained = tuple(finished_targets), tuple(retained)
+    protected = {_key(value) for target in (*finished_targets, *retained)
+                 for value in (target.hash_file, target.source, target.result_file) if value}
+    unfinished = {_key(t.hash_file) for t in retained
+                  if t.status not in {"cracked", "exhausted"} and t.hash_file}
+    identities = {}
     for target in finished_targets:
+        if not target.hash_file or _key(target.hash_file) in unfinished:
+            continue
         try:
             identity = hashlib.sha256(str(Path(target.hash_file).resolve()).encode("utf-8")).hexdigest()[:20]
         except OSError:
             continue
-        suffix = f"-{target.attempt}" if getattr(target, "attempt", 0) else ""
-        identities.add(f"session-{identity}{suffix}")
-    for name in identities:
+        identities[identity] = max(identities.get(identity, 0), getattr(target, "attempt", 0))
+    if not identities:
+        return
+    for count, path in enumerate(root.iterdir(), 1):
         if cancel.is_set():
             raise InterruptedError("Target cache cleanup cancelled")
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or count > 20000:
             raise TimeoutError("Target cache cleanup budget exceeded")
-        path = root / name
-        if not path.exists():
+        match = re.fullmatch(r"session-([a-f0-9]{20})(?:-([1-9][0-9]{0,9}))?", path.name)
+        if not match or match[1] not in identities or int(match[2] or 0) > identities[match[1]]:
             continue
         try:
-            if not re.fullmatch(r"session-[a-f0-9]{20}(?:-[1-9][0-9]*)?", path.name):
-                raise ValueError("会话目录身份未知")
             entries = inventory(root, path, cancel, deadline)
+            if any(_key(item) in protected for item, _info in entries):
+                raise ValueError(f"Referenced session retained: {path}")
             delete_inventory(root, entries, cancel, deadline)
         except (InterruptedError, TimeoutError):
             raise

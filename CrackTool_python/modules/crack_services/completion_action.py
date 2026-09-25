@@ -91,7 +91,9 @@ class CompletionAction(QObject):
             self.service.messageGenerated.emit("无法显示完成倒计时，已跳过电源动作。", "error")
             return
         # 顶层窗口由本协调器持有，绝不把可回收的页面作为 Qt 父对象。
-        self.dialog = MessageDialog("字典处理完成后" if source == "wordlist" else "跑包完成后", "", button_text="取消操作")
+        owner = self._window_owner() if self._window_owner is not None else None
+        parent = owner if owner is not None and isValid(owner) else None
+        self.dialog = MessageDialog("字典处理完成后" if source == "wordlist" else "跑包完成后", "", parent, button_text="取消操作")
         self.dialog.setWindowModality(Qt.NonModal)
         self.dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.dialog.setAttribute(Qt.WA_QuitOnClose, False)

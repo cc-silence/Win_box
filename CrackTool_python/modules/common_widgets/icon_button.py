@@ -23,6 +23,9 @@ class WindowCloseButton(QPushButton):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("settingsCloseBtn")
+        # 标题栏关闭不是表单提交，不能被 QDialog 自动选作回车默认按钮。
+        self.setAutoDefault(False)
+        self.setDefault(False)
         UiScaleManager.for_widget(parent).bind_metrics(self, fixed_size=(28, 28), icon_size=20)
         self._refresh_icon()
 

@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from collections import deque
+from modules.display_privacy import controller_for
 from modules.dialog_theme import create_themed_menu
 from modules.ui_scale_manager import UiScaleManager
 from modules.icon_utils import get_theme_icon, get_visibility_icon
@@ -51,6 +53,8 @@ class InfoPanel(QFrame):
         self._floating_zoom_controls = bool(floating_zoom_controls)
         self._color_success_messages = bool(color_success_messages)
         self._content_hidden = False
+        self._privacy = controller_for(self)
+        self._entries = deque(((line, "info") for line in str(default_text).split("\n")), maxlen=2000)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -72,7 +76,7 @@ class InfoPanel(QFrame):
             self.info_box.setHorizontalScrollBar(AutoHideScrollBar(Qt.Horizontal, self.info_box))
         self.info_box.setProperty("floatingZoomControls", self._floating_zoom_controls)
         self.info_box.setPlaceholderText(placeholder_text)
-        self.info_box.setPlainText(default_text)
+        self.info_box.setPlainText(self._privacy.text(default_text) if self._privacy else default_text)
         layout.addWidget(self.info_box, 1)
 
         # 抓包页可使用悬浮小面板，避免底部整行工具栏压缩信息文本；下载和更新页
@@ -136,6 +140,8 @@ class InfoPanel(QFrame):
         self.info_box.customContextMenuRequested.connect(self._show_context_menu)
         # 长任务逐目标播报会无限堆行；保留最近 2000 行，超出时自动丢弃最旧的。
         self.info_box.setMaximumBlockCount(2000)
+        if self._privacy is not None:
+            self._privacy.changed.connect(self._refresh_privacy)
 
         self._apply_font()
 
@@ -162,9 +168,16 @@ class InfoPanel(QFrame):
           "warning" — 需注意的设置（琥珀色）
           "error"   — 失败/错误（红色）
         """
+        text = str(text)
+        if len(self._entries) == 1 and self._entries[0] == ("", "info"):
+            self._entries.clear()
+        self._entries.extend((line, level) for line in text.split("\n"))
+        self._append_rendered(text, level)
+
+    def _append_rendered(self, text, level):
         cursor = self.info_box.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
-        if self.info_box.toPlainText():
+        if not self.info_box.document().isEmpty():
             cursor.insertText("\n")
 
         fmt = QTextCharFormat()
@@ -183,14 +196,27 @@ class InfoPanel(QFrame):
                 }
             if level != "success" or self._color_success_messages:
                 fmt.setForeground(colors[level])
-        cursor.insertText(str(text), fmt)
+        cursor.insertText(self._privacy.text(text) if self._privacy else str(text), fmt)
 
         self.info_box.setTextCursor(cursor)
         self.info_box.ensureCursorVisible()
 
     def clear(self):
         """清空信息框内容。"""
+        self._entries.clear()
         self.info_box.clear()
+
+    def _refresh_privacy(self):
+        bar = self.info_box.verticalScrollBar()
+        position, at_end = bar.value(), bar.value() == bar.maximum()
+        self.info_box.setUpdatesEnabled(False)
+        try:
+            self.info_box.clear()
+            for text, level in self._entries:
+                self._append_rendered(text, level)
+            bar.setValue(bar.maximum() if at_end else position)
+        finally:
+            self.info_box.setUpdatesEnabled(True)
 
     def set_content_hidden(self, hidden):
         """仅遮住正文视口；文档继续接收消息，按钮与面板尺寸保持可用。"""

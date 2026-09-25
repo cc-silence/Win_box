@@ -3,9 +3,10 @@ import hashlib
 import re
 import subprocess
 from pathlib import Path
-from release_resources import is_hashcat_runtime_cache
+from release_resources import is_hashcat_runtime_cache, is_excluded_release_resource
+from modules.desktop_shell.application_identity import PACKAGE_NAME
 ROOT_DIR = Path(__file__).resolve().parents[1]
-PACKAGE_DIR = ROOT_DIR / "dist" / "CrackTool"
+PACKAGE_DIR = ROOT_DIR / "dist" / PACKAGE_NAME
 BuildError = RuntimeError
 def log(message):
     print(message, flush=True)
@@ -31,7 +32,7 @@ def verify_packaged_hashcat(strict=False) -> None:
     checked = 0
     expected = set()
     for path in source.rglob("*"):
-        if not path.is_file() or is_hashcat_runtime_cache(path.relative_to(ROOT_DIR)):
+        if not path.is_file() or is_excluded_release_resource(path.relative_to(ROOT_DIR)):
             continue
         target = packaged / path.relative_to(source)
         expected.add(path.relative_to(source))

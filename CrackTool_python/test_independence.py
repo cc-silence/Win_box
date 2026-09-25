@@ -60,6 +60,30 @@ class IndependenceTests(unittest.TestCase):
         self.assertEqual(self.window.page.crack_tab.tabs.count(), 5)
         self.assertFalse(hasattr(self.window.page, "openwrt_tab"))
 
+    def test_removed_cleanup_group_leaves_task_controls_and_table_actions(self):
+        from PySide6.QtWidgets import QGroupBox, QPushButton
+        work = self.window.page.crack_tab.work_page
+        tools = work.tools
+        removed = {"reset_exhausted", "remove_cracked", "remove_exhausted"}
+        for name in ("reset_button", "remove_cracked_button", "remove_exhausted_button"):
+            self.assertFalse(hasattr(tools, name))
+        self.assertFalse(removed.intersection(
+            button.property("captureAction") for button in tools.findChildren(QPushButton)))
+        groups = tools.findChildren(QGroupBox)
+        self.assertEqual(len(groups), 4)
+        layout = tools.layout()
+        self.assertEqual(layout.indexOf(tools.rest_panel),
+                         layout.indexOf(tools.preset_combo.parentWidget()) + 1)
+        self.assertEqual(layout.indexOf(tools.after_combo.parentWidget()),
+                         layout.indexOf(tools.rest_panel) + 1)
+        for state in ("idle", "running", "paused", "stopping"):
+            tools.set_state(state, paused=state == "paused", has_targets=True)
+        tools.set_state("idle", has_targets=True)
+        self.assertTrue(tools.import_button.isEnabled())
+        self.assertTrue(tools.import_folder_button.isEnabled())
+        self.assertIsNotNone(work.targets.retryRequested)
+        self.assertIsNotNone(work.targets.clearFinishedRequested)
+
     def test_defaults_and_persistence_are_independent(self):
         manager = self.window.page.settings_manager
         settings = manager.load()

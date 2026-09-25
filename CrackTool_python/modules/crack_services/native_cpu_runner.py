@@ -9,11 +9,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Condition, Event
 
+from modules.platform_services.cpu_compute_priority import prepare_cpu_worker
+
 from .hash_records import read_hash_records
 from .progress_metrics import format_duration
 from .dictionary_completion import DictionaryCompletion
 from .dictionary_availability import DictionarySourceUnavailable, source_call
 from .atomic_json import AtomicJsonSnapshots
+from .cpu_checkpoint import CpuCheckpoint
 
 
 def worker_count(selected=0):
@@ -122,10 +125,12 @@ class NativeCpuRunner:
             self._condition.notify_all()
         return True
 
-    def _checkpoint(self):
+    def _checkpoint(self, before_wait=None):
         """只有队列线程等待，计算线程完成当前批次后才确认暂停。"""
         with self._condition:
             if self._pause_requested and not self._stop_event.is_set():
+                if before_wait is not None:
+                    before_wait()
                 started = time.monotonic()
                 self._progress({"paused": True, "active_at": started})
                 self._condition.wait_for(lambda: not self._pause_requested or self._stop_event.is_set())
@@ -213,7 +218,7 @@ class NativeCpuRunner:
         except InterruptedError:
             return {"cracked": False, "cancelled": True, "exhausted": False, "worked": self._worked, "error": ""}
         except Exception as exc:
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() and self.retry_allowed:
                 return {"cracked": False, "cancelled": True, "exhausted": False, "worked": self._worked, "error": ""}
             unsupported = isinstance(exc, CpuUnsupportedError)
             return {"cracked": False, "exhausted": False, "error": f"CPU 后端失败：{exc}",
@@ -252,6 +257,15 @@ class NativeCpuRunner:
         checkpoint_warnings = {checkpoint_warning} if checkpoint_warning else set()
         if checkpoint_warning:
             self._message(checkpoint_warning, "warning")
+        def save_checkpoint(data):
+            self.retry_allowed = False
+            warning = snapshots.save(data)
+            if warning and warning not in checkpoint_warnings:
+                self._message(warning, "warning")
+                checkpoint_warnings.add(warning)
+            self.retry_allowed = True
+
+        checkpoint_writer = CpuCheckpoint(save_checkpoint)
         title = f"CPU 字典：{path.name}"
         job = self._job_text
         self._message(f"当前{job}，从字节 {offset} 开始。", "info")
@@ -284,75 +298,74 @@ class NativeCpuRunner:
                 "detail": f"按字节进度；已验证 {checked} 行，跳过长度不符 {skipped} 行。剩余时间按本次字节吞吐估算，候选长度和有效行比例变化会影响估计。密码长度按 8-63 字节计算，原始 PMK 不作为口令。"})
 
         def verify(password):
+            prepare_cpu_worker()
             self._check()
             matched = verify_candidate(password, records)
             self._worked = True
             return matched
 
         report()
-        with source_call(path, path.open, "rb") as stream:
-            if offset and offset != stamp.st_size:
-                source_call(path, stream.seek, offset - 1)
-                if source_call(path, stream.read, 1) != b"\n":
-                    raise ValueError("CPU 检查点不在字典行边界，请移开损坏的会话文件。")
-            source_call(path, stream.seek, offset)
-            while True:
-                self._checkpoint()
-                candidates = []
-                invalid = 0
-                for _ in range(workers * 4):
-                    self._check()
-                    position = source_call(path, stream.tell)
-                    raw = source_call(path, stream.readline, 1024 * 1024 + 1)
-                    if not raw:
+        try:
+            with source_call(path, path.open, "rb") as stream:
+                if offset and offset != stamp.st_size:
+                    source_call(path, stream.seek, offset - 1)
+                    if source_call(path, stream.read, 1) != b"\n":
+                        raise ValueError("CPU 检查点不在字典行边界，请移开损坏的会话文件。")
+                source_call(path, stream.seek, offset)
+                while True:
+                    self._checkpoint(checkpoint_writer.flush)
+                    candidates = []
+                    invalid = 0
+                    for _ in range(workers * 4):
+                        self._check()
+                        position = source_call(path, stream.tell)
+                        raw = source_call(path, stream.readline, 1024 * 1024 + 1)
+                        if not raw:
+                            break
+                        if len(raw) > 1024 * 1024:
+                            raise ValueError("CPU 字典单行超过 1 MiB，请检查字典格式。")
+                        candidate = dictionary_candidate(raw, first=position == 0)
+                        if candidate is None:
+                            invalid += 1
+                        else:
+                            candidates.append(candidate)
+                    end = source_call(path, stream.tell)
+                    if end == offset:
                         break
-                    if len(raw) > 1024 * 1024:
-                        raise ValueError("CPU 字典单行超过 1 MiB，请检查字典格式。")
-                    candidate = dictionary_candidate(raw, first=position == 0)
-                    if candidate is None:
-                        invalid += 1
-                    else:
-                        candidates.append(candidate)
-                end = source_call(path, stream.tell)
-                if end == offset:
-                    break
-                matches = list(pool.map(verify, candidates))
-                if candidates:
-                    guess = candidates[-1].decode("utf-8", errors="replace")
-                if (source_call(path, path.stat).st_size, source_call(path, path.stat).st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns):
-                    raise ValueError("CPU 字典运行期间发生变化，请重新开始。")
-                for candidate, matched in zip(candidates, matches):
-                    if matched:
-                        self._check()
-                        try:
-                            password = candidate.decode("utf-8")
-                        except UnicodeDecodeError:
-                            password = ""
-                        if not password or any(ord(c) < 32 or ord(c) == 127 for c in password) or password.startswith("$HEX["):
-                            password = "$HEX[" + candidate.hex() + "]"
-                            self._message("命中口令包含非 UTF-8 字节或控制字符，结果使用 $HEX[] 无损表示。", "info")
-                        checked += len(candidates)
-                        skipped += invalid
-                        offset = end
+                    matches = list(pool.map(verify, candidates))
+                    if candidates:
+                        guess = candidates[-1].decode("utf-8", errors="replace")
+                    if (source_call(path, path.stat).st_size, source_call(path, path.stat).st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns):
+                        raise ValueError("CPU 字典运行期间发生变化，请重新开始。")
+                    for candidate, matched in zip(candidates, matches):
+                        if matched:
+                            self._check()
+                            try:
+                                password = candidate.decode("utf-8")
+                            except UnicodeDecodeError:
+                                password = ""
+                            if not password or any(ord(c) < 32 or ord(c) == 127 for c in password) or password.startswith("$HEX["):
+                                password = "$HEX[" + candidate.hex() + "]"
+                                self._message("命中口令包含非 UTF-8 字节或控制字符，结果使用 $HEX[] 无损表示。", "info")
+                            checked += len(candidates)
+                            skipped += invalid
+                            offset = end
+                            report()
+                            self._check()
+                            return {"cracked": True, "password": password, "exhausted": False, "error": "",
+                                    "password_encoded": password.encode("utf-8") != candidate}
+                    checked += len(candidates)
+                    skipped += invalid
+                    offset = end
+                    now = time.monotonic()
+                    # 只提交全部验证完且未命中的批次；取消不能丢掉已计算的偏移。
+                    checkpoint_writer.update({"key": key, "offset": offset, "checked": checked, "skipped": skipped})
+                    self._check()
+                    if now - last_emit >= 0.5 or offset == stamp.st_size:
                         report()
-                        self._check()
-                        return {"cracked": True, "password": password, "exhausted": False, "error": "",
-                                "password_encoded": password.encode("utf-8") != candidate}
-                checked += len(candidates)
-                skipped += invalid
-                offset = end
-                now = time.monotonic()
-                # 只提交全部验证完且未命中的批次；取消不能丢掉已计算的偏移。
-                self.retry_allowed = False
-                warning = snapshots.save({"key": key, "offset": offset, "checked": checked, "skipped": skipped})
-                if warning and warning not in checkpoint_warnings:
-                    self._message(warning, "warning")
-                    checkpoint_warnings.add(warning)
-                self.retry_allowed = True
-                self._check()
-                if now - last_emit >= 0.5 or offset == stamp.st_size:
-                    report()
-                    last_emit = now
+                        last_emit = now
+        finally:
+            checkpoint_writer.flush()
         report()
         self._check()
         if (source_call(path, path.stat).st_size, source_call(path, path.stat).st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns):
@@ -376,6 +389,7 @@ def benchmark_cpu(selected, cancel, seconds=2.0):
     count = 0
 
     def verify(_):
+        prepare_cpu_worker()
         if cancel.is_set():
             raise InterruptedError("CPU 基准已取消。")
         return verify_candidate(b"benchmark-password", records)

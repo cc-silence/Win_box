@@ -3,6 +3,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
+from modules.display_privacy import PrivacyLabel as QLabel, PrivacyLineEdit as QLineEdit, controller_for
 from modules.common_widgets.common_dialogs import apply_common_dialog_theme
 from modules.common_widgets.frameless_dialog import FramelessDialog
 
@@ -18,6 +19,9 @@ class CrackResultDialog(FramelessDialog):
         super().__init__("跑出密码", parent, inherit_parent_stylesheet=False)
         apply_common_dialog_theme(self, parent)
         self.set_scaled_size((520, 240), (620, 300))
+        privacy = controller_for(self)
+        if privacy is not None:
+            privacy.register_values((display,))
         body = QVBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(8)

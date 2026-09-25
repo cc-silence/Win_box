@@ -15,8 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 sys.path.insert(0, str(ROOT))
-from release_resources import is_hashcat_runtime_cache
-from modules.desktop_shell.application_identity import EXECUTABLE_NAME
+from release_resources import verify_release_resources, verify_qt_dependencies
+from modules.desktop_shell.application_identity import APP_VERSION, EXECUTABLE_NAME, PACKAGE_NAME
 
 
 def source_digest():
@@ -24,6 +24,7 @@ def source_digest():
     digest = hashlib.sha256()
     paths = [ROOT / "main.py", ROOT / "CrackTool.spec", ROOT / "requirements-build.txt"]
     paths += sorted((ROOT / "modules").rglob("*.py"))
+    paths += sorted((ROOT / "scripts").glob("*.py"))
     for path in paths:
         if path.name.startswith("test_"):
             continue
@@ -135,10 +136,11 @@ def main():
         def postprocess():
             for name in ("images", "themes", "bin"):
                 shutil.move(str(package / "resources" / name), str(package / name))
-            shutil.copy2(package / "resources/icon.ico", package / "icon.ico")
             (package / "CrackTool.exe").rename(package / EXECUTABLE_NAME)
             verify_no_user_config(package)
         phase("postprocess", postprocess)
+        verify_release_resources(path.relative_to(package) for path in package.rglob("*"))
+        state["qt_binaries_checked"] = phase("qt_dependency_check", lambda: verify_qt_dependencies(package))
         state["frozen_modules"] = phase("frozen_source_identity", lambda: verify_frozen(package))
         import hashcat_release
         hashcat_release.PACKAGE_DIR = package
@@ -160,12 +162,12 @@ def main():
         if source_digest() != initial:
             raise RuntimeError("Source changed during build")
         verify_no_user_config(package)
-        destination = DIST / "跑包工具"
+        destination = DIST / PACKAGE_NAME
         if destination.exists():
             previous = ROOT / "build" / ("previous_release_" + stamp)
             destination.rename(previous)
         package.rename(destination)
-        archive = DIST / ("跑包工具_" + started.strftime("%Y%m%d_%H%M") + ".zip")
+        archive = DIST / (f"{PACKAGE_NAME}_v{APP_VERSION}_" + started.strftime("%Y%m%d_%H%M") + ".zip")
         if archive.exists():
             raise FileExistsError(archive)
 
@@ -173,7 +175,7 @@ def main():
             with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
                 for path in sorted(destination.rglob("*")):
                     if path.is_file():
-                        output.write(path, Path("跑包工具") / path.relative_to(destination))
+                        output.write(path, Path(PACKAGE_NAME) / path.relative_to(destination))
         phase("zip_compress", compress)
 
         def verify_zip():
@@ -183,12 +185,13 @@ def main():
                     raise RuntimeError("ZIP CRC failed: " + bad)
                 names = set(zipped.namelist())
                 for name in (EXECUTABLE_NAME, "bin/hashcat/hashcat.exe", "bin/7zip/7z.exe"):
-                    if "跑包工具/" + name not in names:
+                    if PACKAGE_NAME + "/" + name not in names:
                         raise RuntimeError("ZIP missing: " + name)
-                forbidden = ("跑包工具/config/", "跑包工具/resources/config/")
+                forbidden = (PACKAGE_NAME + "/config/", PACKAGE_NAME + "/resources/config/")
                 if any(name.startswith(forbidden) for name in names):
                     raise RuntimeError("ZIP contains application config")
                 hashcat_release.verify_no_hashcat_cache(names)
+                verify_release_resources(names)
         phase("zip_crc_inventory", verify_zip)
         state.update(status="passed", exit_code=0, zip_path=str(archive), zip_bytes=archive.stat().st_size)
         return 0

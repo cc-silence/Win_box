@@ -61,7 +61,9 @@ class TimeoutRecovery:
             runner = None
             result = {}
             try:
-                runner = runner_type(plan, worker.progress.emit, worker.message.emit)
+                create_runner = getattr(worker, "create_runner", None)
+                runner = (create_runner(runner_type, plan) if create_runner is not None
+                          else runner_type(plan, worker.progress.emit, worker.message.emit))
                 worker._runner = runner
                 if worker._cancel.is_set():
                     result = {"cancelled": True}

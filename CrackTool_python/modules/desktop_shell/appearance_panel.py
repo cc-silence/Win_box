@@ -14,7 +14,7 @@ class AppearancePanel(QWidget):
         super().__init__(parent)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        card, layout = create_capture_card(self, "界面外观", "缩放同时调整文字与控件；信息窗口仍可单独调整文字。")
+        card, layout = create_capture_card(self, "界面外观", "缩放同时调整文字与控件；信息窗口可临时调整文字，重启恢复默认。")
         root.addWidget(card)
         self.scale_combo = CommonComboBox(card)
         for level, label in zip(UiScaleManager.GLOBAL_LEVELS, ("标准", "较大", "大", "特大")):

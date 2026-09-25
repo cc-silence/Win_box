@@ -9,7 +9,7 @@ from release_resources import filter_resource_toc
 a = Analysis(
     ["main.py"], pathex=[str(ROOT)],
     binaries=[], datas=[("themes", "themes"), ("images/icons", "images/icons"),
-                       ("bin", "bin"), ("icon.ico", "."),
+                       ("bin", "bin"),
                        ("images/security-protection-protect-key-password-login_108554.svg", "images")],
     hiddenimports=[], hookspath=[], hooksconfig={}, runtime_hooks=[],
     excludes=["tkinter", "matplotlib", "numpy", "pandas", "pytest", "paramiko",

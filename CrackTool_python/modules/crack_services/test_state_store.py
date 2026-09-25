@@ -123,22 +123,25 @@ class StateStoreTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = [pool.submit(work, index) for index in range(4)]
             for future in futures:
-                future.result(timeout=15)
+                # Eighty real durable commits include independent recovery generations.
+                # This is a correctness/deadlock guard, not a disk throughput benchmark.
+                future.result(timeout=40)
         self.assertEqual(list(self.store.path.parent.glob("*.tmp")), [])
 
     def test_invalid_state_is_not_overwritten_by_load(self):
         self.store.path.write_text('{"version": 2, "targets": []}', encoding="utf-8")
         self.store._snapshots.previous_path.write_bytes(b"broken-backup")
-        with self.assertRaises(ValueError):
-            self.store.load()
+        self.assertEqual(self.store.load(), [dict(self.record, status="pending")])
+        self.assertTrue(self.store.warning)
         self.assertIn('"version": 2', self.store.path.read_text(encoding="utf-8"))
 
     def test_previous_snapshot_survives_truncated_primary(self):
         original = self.store.load()
-        self.store.save([dict(self.record, status="cracked", final_password="fixture-only")])
+        latest = [dict(self.record, status="cracked", final_password="fixture-only")]
+        self.store.save(latest)
         self.store.path.write_bytes(b'{"targets": [')
         restarted = CrackStateStore(self.manager)
-        self.assertEqual(restarted.load(), original)
+        self.assertEqual(restarted.load(), latest)
         self.assertTrue(restarted.warning)
         restarted.save(original)
         self.assertTrue(list(self.store.path.parent.glob("*.corrupt-*.bak")))
@@ -159,7 +162,7 @@ class StateStoreTests(unittest.TestCase):
         store._snapshots.previous_path.write_bytes(b"bad-old")
         recovered = CrackStateStore(manager)
         self.assertEqual(recovered.load(), data)
-        self.assertIn("镜像", recovered.warning)
+        self.assertTrue(recovered.warning)
         recovered.save(data)
         self.assertEqual(CrackStateStore(manager).load(), data)
 

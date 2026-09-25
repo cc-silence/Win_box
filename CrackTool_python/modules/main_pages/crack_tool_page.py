@@ -3,8 +3,8 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout
-from modules.config_manager import ConfigManager
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
+from modules.crack_services.hash_import import supported_suffixes
 from modules.main_pages.info_panel import InfoPanel
 from modules.main_pages.packet_capture.capture_page_styles import CapturePageStyleManager
 from modules.main_pages.packet_capture.crack.crack_page import CrackPage
@@ -25,19 +25,18 @@ class CrackToolPage(QFrame):
         self.style_mgr = CapturePageStyleManager(self)
         self.root_layout = QHBoxLayout(self)
         self.root_layout.setContentsMargins(0, 0, 0, 0)
-        saved_font_delta = int(ConfigManager().load().get("ui", "info_font_delta", fallback="0"))
         self.crack_info_panel = self._create_info_panel(
-            saved_font_delta,
             "跑包导入与任务信息会显示在这里。",
-            "导入握手包后在这里看校验结论；跑包进度、速度与结果也会留在这里。",
+            "支持导入：" + "、".join(supported_suffixes()) + "，以及 .pcapng-数字（如 .pcapng-12）。\n"
+            "可直接将握手包文件或文件夹拖拽到跑包表格中导入，也可使用右侧导入按钮。\n"
+            "导入后在这里查看校验结论、跑包进度、速度与结果。",
         )
         self.crack_settings_info_panel = self._create_info_panel(
-            saved_font_delta,
             "设备探测与基准测试信息会显示在这里。",
             "CPU 使用内置 OpenSSL 字典后端，无需 OpenCL；GPU 使用 Hashcat。检测设备和性能测试按当前 CPU/GPU 选择执行，CPU 适合小字典。",
         )
         self.wordlist_info_panel = self._create_info_panel(
-            saved_font_delta, "字典任务进度、备份位置和错误信息会显示在这里。", "",
+            "字典任务进度、备份位置和错误信息会显示在这里。", "",
         )
         try:
             self.settings = self.settings_manager.save(self.settings)
@@ -78,7 +77,7 @@ class CrackToolPage(QFrame):
         from modules.main_pages.packet_capture.crack.diagnostic_display import format_settings_diagnostic
         self.crack_settings_info_panel.append_info(format_settings_diagnostic(text), level)
 
-    def _create_info_panel(self, font_delta, placeholder, default_text):
+    def _create_info_panel(self, placeholder, default_text):
         """创建抓包页统一样式的信息窗口，不连接服务信号。"""
 
         return InfoPanel(
@@ -87,8 +86,6 @@ class CrackToolPage(QFrame):
             default_text=default_text,
             light_theme=self.light_theme,
             scale_manager=self.scale_manager,
-            initial_font_delta=font_delta,
-            save_font_delta_callback=self._save_info_font_delta,
             floating_zoom_controls=True,
             color_success_messages=True,
         )
@@ -134,19 +131,6 @@ class CrackToolPage(QFrame):
     def _handle_crack_action(self, action):
         """在主线程处理跑包页动作；确认与配置保存都在 worker 启动前完成。"""
 
-        if action == "reset_exhausted":
-            if self.crack_service.is_busy:
-                return
-            identities = tuple(t.target_id for t in self.crack_service.snapshot.targets
-                               if t.status == "exhausted")
-            if identities and ConfirmDialog("清除已跑完信号状态",
-                    f"将 {len(identities)} 个已跑完信号恢复为待跑？\n密码、已跑字典预设和字典完成记录保留。",
-                    self).exec() == ConfirmDialog.Accepted:
-                self.crack_service.reset_targets(identities)
-            return
-        if action in {"remove_cracked", "remove_exhausted"}:
-            self._clear_finished_crack_targets("cracked" if action == "remove_cracked" else "exhausted")
-            return
         if action == "import_folder":
             directory = QFileDialog.getExistingDirectory(self.window(), "导入文件夹", self._crack_import_start_dir("import_folder_dir"))
             if directory:
@@ -303,17 +287,17 @@ class CrackToolPage(QFrame):
         from modules.main_pages.packet_capture.crack.result_dialog import CrackResultDialog
 
         password = self.crack_service.take_found_password(key)
-        dialog = CrackResultDialog(display, password, result_file)
+        dialog = CrackResultDialog(display, password, result_file, self.window())
         self.crack_service.completion_action.show_result(dialog)
 
     def _show_crack_result_notice(self, title, text):
         """完成摘要非模态显示，不阻塞服务终局和电源倒计时。"""
-        self.crack_service.completion_action.show_result(MessageDialog(str(title), str(text)))
+        self.crack_service.completion_action.show_result(MessageDialog(str(title), str(text), self.window()))
 
     def _show_presets_completed_notice(self):
         """勾选预设全部已跑过时弹窗告知，避免误以为任务已启动。"""
         self.crack_service.completion_action.show_result(
-            MessageDialog("跳过跑包", "已勾选的预设均已跑完，跳过跑包。\n需要重跑请先清除已跑字典预设记录。"))
+            MessageDialog("跳过跑包", "已勾选的预设均已跑完，跳过跑包。\n需要重跑请先清除已跑字典预设记录。", self.window()))
 
     def _open_crack_result_directory(self, directory):
         """响应已保存结果的目录请求，打开失败只在信息窗报告。"""
@@ -336,17 +320,6 @@ class CrackToolPage(QFrame):
             return
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
             self.crack_info_panel.append_info(f"打开保存目录失败：{directory}", "error")
-
-    def _save_info_font_delta(self, delta):
-        """沿用主页面共享的信息文字缩放配置。"""
-
-        manager = ConfigManager()
-        config = manager.load()
-        config.set("ui", "info_font_delta", str(delta))
-        try:
-            manager.save(config)
-        except OSError as exc:
-            self.crack_info_panel.append_info(f"保存信息文字缩放失败：{exc}", "error")
 
     def set_light_theme(self, enabled, force=False):
         """应用主窗口主题；force 供主题文件整体切换时强制刷新。"""

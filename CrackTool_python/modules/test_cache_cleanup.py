@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication
 from modules.platform_services.owned_cache import checked_path, inventory, delete_inventory
-from modules.crack_services.cache_cleanup import cleanup_removed_targets, cleanup_dictionary_cache
+from modules.crack_services.cache_cleanup import cleanup_removed_targets, cleanup_dictionary_cache, cleanup_finished_sessions
 from modules.crack_services.models import CrackTarget, TargetGroup
 
 
@@ -69,6 +69,40 @@ class CacheCleanupTests(unittest.TestCase):
         sibling = self.work / ("session-" + identity + "a")
         sibling.mkdir()
         return CrackTarget(hash_file=str(path), source=str(source), result_file=str(result))
+
+    def test_finished_cleanup_removes_older_attempts_only_and_keeps_import(self):
+        target = replace(self.target(), status="exhausted", attempt=1)
+        cleanup_finished_sessions(self.work, (target,), self.cancel, self.warn, (target,))
+        folders = list(self.work.glob("session-*"))
+        self.assertEqual(len(folders), 2)
+        self.assertTrue(any(p.name.endswith("-21") for p in folders))
+        self.assertTrue(Path(target.hash_file).exists())
+        self.assertTrue(Path(target.source).exists())
+        self.assertTrue(Path(target.result_file).exists())
+        self.warn.assert_not_called()
+
+    def test_finished_cleanup_preserves_shared_unfinished_target(self):
+        target = replace(self.target(), status="exhausted", attempt=21)
+        unfinished = replace(target, target_id="unfinished", status="interrupted")
+        cleanup_finished_sessions(self.work, (target,), self.cancel, self.warn, (target, unfinished))
+        self.assertEqual(len(list(self.work.glob("session-*"))), 4)
+
+    def test_finished_cleanup_preserves_result_inside_old_session(self):
+        target = replace(self.target(), status="exhausted", attempt=21)
+        old = next(p for p in self.work.glob("session-*") if p.name.endswith("-1"))
+        result = old / "user-result.txt"
+        result.write_bytes(b"user result")
+        target = replace(target, result_file=str(result))
+        cleanup_finished_sessions(self.work, (target,), self.cancel, self.warn, (target,))
+        self.assertEqual(result.read_bytes(), b"user result")
+        self.warn.assert_called()
+
+    def test_finished_cleanup_cancel_keeps_all_attempts(self):
+        target = replace(self.target(), status="exhausted", attempt=21)
+        self.cancel.set()
+        with self.assertRaises(InterruptedError):
+            cleanup_finished_sessions(self.work, (target,), self.cancel, self.warn, (target,))
+        self.assertEqual(len(list(self.work.glob("session-*"))), 4)
 
     def test_removed_target_all_attempts_not_source_result_or_similar_prefix(self):
         target = self.target()

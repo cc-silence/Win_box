@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, Signal, Qt
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHeaderView, QLabel,
                                QProgressBar, QTreeWidget, QTreeWidgetItem)
 
+from modules.display_privacy import PrivacyLabel as QLabel, PrivacyLineEdit as QLineEdit, controller_for
 from modules.common_widgets.frameless_dialog import FramelessDialog
 from modules.common_widgets.common_dialogs import apply_common_dialog_theme, _create_dialog_button, MessageDialog
 from modules.config_services.capture_settings_manager import CaptureSettingsManager

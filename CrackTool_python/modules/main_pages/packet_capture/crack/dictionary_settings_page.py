@@ -39,6 +39,7 @@ class DictionarySettingsPage(QWidget):
         self._presets = []
         self._editing_id = None
         self._size_descending_next = False
+        self._editable_state = None
         self.setObjectName("crackDictionarySettingsPage")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -77,6 +78,8 @@ class DictionarySettingsPage(QWidget):
         self.preset_tabs.bar.currentChanged.connect(self._switch_preset)
         self.dict_list = DictionaryTableWidget(card, self._append_dictionaries, can_edit=self._can_edit)
         self.dict_list.setObjectName("crackDictionaryList")
+        self.dict_list.model().rowsInserted.connect(self._invalidate_editable_state)
+        self.dict_list.model().modelReset.connect(self._invalidate_editable_state)
         from .dictionary_health_view import DictionaryHealthDelegate
         self.dict_list.setItemDelegate(DictionaryHealthDelegate(self.dict_list))
         self.dict_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -190,6 +193,10 @@ class DictionarySettingsPage(QWidget):
         if self._can_edit() and not self.checkbox_paint.active:
             self.settingsChanged.emit()
 
+    def _invalidate_editable_state(self, *_args):
+        """列表重建或新增条目后，下次状态回放需要重新应用编辑权限。"""
+        self._editable_state = None
+
     def _apply_busy_state(self, snapshot):
         if snapshot.task_state == "stopping" and self._preflight_dialog is not None:
             self._preflight_dialog.reject()
@@ -198,6 +205,10 @@ class DictionarySettingsPage(QWidget):
             self._cancel_import()
             self.checkbox_paint.cancel()
         editable = self._can_edit()
+        self.cancel_button.setVisible(self._cancel is not None)
+        self.cancel_button.setEnabled(self._cancel is not None and not self._cancel.is_set())
+        if self._editable_state == editable:
+            return
         for widget in (self.dict_add_button, self.dict_folder_button,
                        self.dict_remove_button, self.size_sort_button, self.mask_edit, self.preset_tabs,
                        self.try_ssid_password, self.preset_sequential):
@@ -213,8 +224,7 @@ class DictionarySettingsPage(QWidget):
                 flags |= Qt.ItemIsUserCheckable | Qt.ItemIsDragEnabled
             item.setFlags(flags)
         del blocker
-        self.cancel_button.setVisible(self._cancel is not None)
-        self.cancel_button.setEnabled(self._cancel is not None and not self._cancel.is_set())
+        self._editable_state = editable
 
     def _cancel_import(self):
         if self._cancel is not None:

@@ -10,6 +10,7 @@
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QTextEdit
 
+from modules.display_privacy import PrivacyLabel as QLabel, PrivacyTextEdit as QTextEdit
 from modules.config_manager import ConfigManager
 from modules.dialog_theme import build_current_base_stylesheet
 from .frameless_dialog import FramelessDialog

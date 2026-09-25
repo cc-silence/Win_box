@@ -44,6 +44,7 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
     targetsChanged = Signal()
     resultDirectoryRequested = Signal(str)
     importPrepared = Signal(object)
+    importIdentitiesReady = Signal(object)
     importDirectoriesChanged = Signal(object)
     presetsCompleted = Signal()
 
@@ -78,6 +79,8 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
         self._deferred_imports = []
         self._resuming_imports = False
         self._cleanup_protected = ()
+        from .queue_elapsed import QueueElapsed
+        self._queue_elapsed_clock = QueueElapsed()
         self._target_started_at = 0.0
         self._compute_started_at = None
         self._compute_seconds = 0.0
@@ -266,6 +269,10 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
     def update_preferences(self, settings):
         """主线程同步最新普通偏好；运行参数仍冻结，待执行电源动作可取消。"""
         self._preferences = dict(settings or {})
+        if self._worker is not None:
+            rest = CaptureSettingsManager.normalize_rest_settings(self._preferences)
+            self._worker.rest_schedule.update_settings(
+                rest["rest_enabled"], rest["rest_interval_minutes"], rest["rest_duration_minutes"])
         if self.completion_action.source == "crack":
             self.completion_action.preferences_changed(self._preferences.get("after_action", "none"))
         job = self._background_job
@@ -460,6 +467,8 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
         elif not cancelled and job.result is not None:
             if job.kind == "import":
                 targets, notes = job.result
+                self.importIdentitiesReady.emit((tuple(targets),
+                    tuple(job.result.skipped_names) if isinstance(job.result, ImportResult) else ()))
                 seen = set(self.history.identities)
                 prior = {t.target_id: (t, identity) for t, identity in job.result.existing} if isinstance(job.result, ImportResult) else {}
                 for target in self.snapshot.targets:
@@ -629,6 +638,7 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
             self.messageGenerated.emit("没有启用字典、掩码或可用的信号名称候选，请添加字典或检查名称。", "warning")
             return False
         self._write_failures = 0
+        self._queue_elapsed_clock.start()
         self.snapshot = replace(
             self.snapshot,
             task_state=CrackTaskState.STARTING.value,
@@ -859,6 +869,11 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
     # ---------------- worker 回调（主线程） ----------------
 
     def _on_progress(self, payload):
+        if payload.get("event") == "rest_status":
+            self.snapshot = replace(self.snapshot, rest_status=str(payload.get("text", "")),
+                                    rest_can_hold=bool(payload.get("can_hold")))
+            self.snapshotChanged.emit(self.snapshot)
+            return
         if payload.get("event") == "preset_completed":
             wanted = payload["target_id"]
             self.snapshot = replace(self.snapshot, targets=tuple(
@@ -880,9 +895,10 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
         if payload.get("cache_directory"):
             self.messageGenerated.emit(f"字典实际缓存目录：{payload['cache_directory']}", "info")
             return
-        if snapshot.task_state in {"running", "paused"} and "paused" in payload:
+        if snapshot.task_state in {"starting", "running", "paused"} and "paused" in payload:
             paused = bool(payload["paused"])
             now = float(payload.get("active_at", time.monotonic()))
+            self._queue_elapsed_clock.set_paused(paused, now)
             if paused and self._paused_at is None:
                 self._compute_seconds = self.target_elapsed(now)
                 self._compute_started_at = None
@@ -976,6 +992,15 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
             self._persist_targets()
         # 实时进度只回放内存，目标终局统一落盘；恢复检查点由计算后端拥有。
         self.snapshotChanged.emit(self.snapshot)
+
+    def queue_elapsed(self, now=None):
+        """本次点击开始后的累计运行用时；不随信号、字典、预设或重试重置。"""
+        return self._queue_elapsed_clock.elapsed(now)
+
+    @property
+    def queue_elapsed_running(self):
+        """供可见进度面板决定是否需要刷新时钟，不触发后台轮询。"""
+        return self._queue_elapsed_clock.running
 
     def target_elapsed(self, now=None):
         """当前目标累计计算时长，准备、解压与已确认暂停均不计入。"""
@@ -1111,6 +1136,7 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
                                    self.snapshot.groups, encoded=encoded)
 
     def _on_queue_done(self, payload):
+        self._queue_elapsed_clock.finish()
         generation = self._task_generation
         cancelled = bool(payload.get("cancelled", False)) or self.snapshot.task_state == "stopping" or self._shutting_down
         failed = int(payload.get("failed", 0))
@@ -1147,10 +1173,13 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
                               and not failed and not storage_failed and not failed_jobs and not payload.get("error") and not skipped)
         self._worker = None
         if worker is not None:
+            schedule = getattr(worker, "rest_schedule", None)
+            if schedule is not None:
+                schedule.close()
             worker.deleteLater()
         final = CrackTaskState.FAILED if failed or storage_failed or failed_jobs else CrackTaskState.IDLE
         self.snapshot = replace(
-            self.snapshot, task_state=final.value,
+            self.snapshot, task_state=final.value, rest_status="", rest_can_hold=False,
             progress=replace(self.snapshot.progress, indeterminate=False, guess=""), started_at=0.0, current_index=-1,
             last_error=str(self._state_error or payload.get("error") or self.snapshot.last_error),
         )
@@ -1197,9 +1226,10 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
             finished = tuple(t for t in self.snapshot.targets if t.status in {"cracked", "exhausted"})
             if finished and not self._state_error:
                 root = self.work_dir()
+                retained = self.snapshot.targets
                 self.cache_maintenance.enqueue(lambda cancel: __import__(
                     "modules.crack_services.cache_cleanup", fromlist=["cleanup_finished_sessions"]
-                    ).cleanup_finished_sessions(root, finished, cancel, self.cache_maintenance.warning.emit))
+                    ).cleanup_finished_sessions(root, finished, cancel, self.cache_maintenance.warning.emit, retained))
         except (OSError, RuntimeError, ValueError) as exc:
             self.messageGenerated.emit(f"已完成会话保留，后台清理未能启动：{exc}。", "warning")
 
@@ -1265,6 +1295,11 @@ class _CrackQueueWorker(QObject):
         self._failed = 0
         self._failed_jobs = []
         self._password_result_taken = False
+        rest_options = CaptureSettingsManager.normalize_rest_settings(options)
+        from .rest_schedule import RestSchedule
+        self.rest_schedule = RestSchedule(self, rest_options["rest_interval_minutes"],
+                                         rest_options["rest_duration_minutes"],
+                                         enabled=rest_options["rest_enabled"])
 
     def start(self):
         """在守护线程中串行执行队列；QObject 本体留在主线程收信号。"""
@@ -1272,14 +1307,17 @@ class _CrackQueueWorker(QObject):
         self._thread = Thread(target=self._run_queue, daemon=True, name="WinBoxCrackQueue")
         self._thread.start()
 
+    def create_runner(self, runner_type, plan):
+        """所有字典、预设、信号和重试共用本队列的休息控制器。"""
+        return self.rest_schedule.wrap(runner_type, plan, self.message.emit)
+
     def runner_request_pause(self, paused):
-        runner = self._runner
-        if runner is not None:
-            return runner.request_pause(paused)
-        return False
+        return self.rest_schedule.manual_pause(paused)
 
     def runner_request_stop(self):
         self._cancel.set()
+        if self.rest_schedule is not None:
+            self.rest_schedule.close()
         self._preflight_decision.set()
         runner = self._runner
         if runner is not None:

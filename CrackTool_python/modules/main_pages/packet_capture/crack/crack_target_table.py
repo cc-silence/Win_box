@@ -1,6 +1,7 @@
 """跑包目标列表：导入的握手文件、状态与最终密码。"""
 
 from dataclasses import replace
+from modules.display_privacy import controller_for
 
 from PySide6.QtCore import Qt, Signal, QSignalBlocker, QItemSelectionModel, QRect, QPoint, QEvent, QSize
 from PySide6.QtGui import QColor, QPalette, QPainter, QPen
@@ -105,7 +106,8 @@ class ActiveTargetDelegate(SpacedItemDelegate):
         # 无分组时状态列是顶层行，child_status 为假；只要是已跑出行的状态列就锁定绘制。
         # 注意不能去掉 HasCheckIndicator：文字排版依赖勾选缩进，去掉后“已跑出”会左移到
         # 圆圈底下；保留原生绘制，再用同槽灰色圆圈不透明盖掉，文字位置完全不动。
-        locked = index.column() == 1 and index.data(_ROW_TONE_ROLE) == "cracked"
+        locked = (not view.read_only and index.column() == 1
+                  and index.data(_ROW_TONE_ROLE) == "cracked")
         painter.save()
         painter.setClipRect(option.rect if child_status else styled.rect, Qt.IntersectClip)
         if child_status:
@@ -189,6 +191,7 @@ class CrackTargetTable(QTreeWidget):
     def __init__(self, parent=None, *, commit_checks=None, read_only=False):
         super().__init__(parent)
         self.read_only = bool(read_only)
+        self._privacy = controller_for(self)
         self.setColumnCount(len(self.HEADERS))
         self.setObjectName("crackTargetTable")
         UiScaleManager.for_widget(self).bind_metrics(self, icon_size=18)
@@ -270,6 +273,10 @@ class CrackTargetTable(QTreeWidget):
         self._mac_width = 0
         header.sectionResized.connect(self._keep_column_widths)
         self._update_column_widths()
+        self.setColumnHidden(5, not self.read_only)
+        if self._privacy is not None:
+            self._privacy.changed.connect(self._refresh_display_privacy)
+            self._refresh_display_privacy()
 
     def row_tone_palette(self, tone):
         """返回状态行专用调色板，避免普通表格 QSS 覆盖整行状态色。"""
@@ -410,6 +417,12 @@ class CrackTargetTable(QTreeWidget):
 
     def group_arrow_rect(self, index):
         """展开绘制与点击共用实际主题复选框之后的矩形。"""
+        if self.read_only:
+            rect = self.visualRect(index)
+            scale = UiScaleManager.for_widget(self)
+            side = scale.px(11)
+            return QRect(rect.left() + (scale.px(18) - side) // 2,
+                         rect.center().y() - side // 2, side, side)
         check = self.checkbox_paint.indicator_rect(index)
         option = QStyleOptionViewItem()
         self.initViewItemOption(option)
@@ -423,7 +436,10 @@ class CrackTargetTable(QTreeWidget):
     def group_content_rect(self, index):
         """固定预留箭头槽，再由样式计算图标位置，使两侧空隙一致。"""
         rect = self.visualRect(index)
-        rect.setLeft(self.checkbox_paint.indicator_rect(index).right() + 18)
+        if self.read_only:
+            rect.setLeft(rect.left() + UiScaleManager.for_widget(self).px(18))
+        else:
+            rect.setLeft(self.checkbox_paint.indicator_rect(index).right() + 18)
         return rect
 
     def keyPressEvent(self, event):
@@ -596,22 +612,38 @@ class CrackTargetTable(QTreeWidget):
         """收集两列隐私偏好供配置保存。"""
         return {"mask_ssid_column": self._masked[2], "mask_bssid_column": self._masked[3]}
 
+    def display_mask_state(self):
+        forced = bool(self._privacy and self._privacy.enabled)
+        return {"mask_ssid_column": forced or self._masked[2],
+                "mask_bssid_column": forced or self._masked[3]}
+
+    def _display_text(self, value):
+        return self._privacy.text(value) if self._privacy is not None else str(value)
+
+    def _refresh_display_privacy(self):
+        self._rendered_content = None
+        self.set_targets(self._targets, self._passwords, self._busy, self._groups, self._root_order)
+        self.set_masked(self._masked[3], self._masked[2])
+
     def set_masked(self, mask_bssid=False, mask_ssid=False, notify=False):
         """回放隐私开关，只改显示，不改变目标与选择。"""
         self._masked = {2: bool(mask_ssid), 3: bool(mask_bssid)}
+        forced = bool(self._privacy and self._privacy.enabled)
         for column, masked in self._masked.items():
-            self._privacy_header.set_masked(column, masked)
+            self._privacy_header.set_masked(column, forced or masked)
         with QSignalBlocker(self):
             for target in self._targets:
                 for column, value in ((2, target.ssid or "（未知信号）"), (3, target.bssid or "—")):
                     item = self._items[target.target_id]
-                    item.setText(column, mask_text(value, self._masked[column]))
+                    item.setText(column, mask_text(value, forced or self._masked[column]))
                     item.setToolTip(column, item.text(column))
         if notify:
             self.maskingChanged.emit()
         self.privacyDisplayChanged.emit()
 
     def _on_eye_clicked(self, column):
+        if self._privacy is not None and self._privacy.enabled:
+            return
         if column in self._masked:
             self._masked[column] = not self._masked[column]
             self.set_masked(self._masked[3], self._masked[2], notify=True)
@@ -717,7 +749,7 @@ class CrackTargetTable(QTreeWidget):
             members = members_by_group.get(group.group_id, ())
             checked = sum(t.selected for t in members)
             item.setFirstColumnSpanned(True)
-            item.setText(0, f"{group.name} ({len(members)})")
+            item.setText(0, self._display_text(f"{group.name} ({len(members)})"))
             item.setToolTip(0, item.text(0))
             font = item.font(0)
             font.setBold(True)
@@ -726,7 +758,10 @@ class CrackTargetTable(QTreeWidget):
                 from modules.dialog_theme import detect_light_theme
                 self._folder_icon = get_theme_icon(":/icons/images/icons/cil-folder-open.png", detect_light_theme(self))
             item.setIcon(0, self._folder_icon)
-            item.setCheckState(0, Qt.Checked if members and checked == len(members) else Qt.PartiallyChecked if checked else Qt.Unchecked)
+            if self.read_only:
+                item.setData(0, Qt.CheckStateRole, None)
+            else:
+                item.setCheckState(0, Qt.Checked if members and checked == len(members) else Qt.PartiallyChecked if checked else Qt.Unchecked)
             item.setExpanded(group.expanded)
         for row, target in enumerate(self._targets):
             self._fill_row(row, target, secrets.get(target.target_id, secrets.get(target.hash_file, "")))
@@ -749,13 +784,14 @@ class CrackTargetTable(QTreeWidget):
         )
         for column, text in enumerate(values):
             if column in self._masked:
-                text = mask_text(text, self._masked[column])
+                text = mask_text(text, self._masked[column] or bool(self._privacy and self._privacy.enabled))
             item = self._items[target.target_id]
+            text = self._display_text(text) if column != _PASSWORD_COLUMN else text
             item.setText(column, text)
             if column in self._masked:
                 item.setToolTip(column, text)
             else:
-                item.setToolTip(column, target.note or text)
+                item.setToolTip(column, self._display_text(target.note or text))
             if column == 0:
                 item.setTextAlignment(column, Qt.AlignCenter)
             item.setData(column, Qt.UserRole, target.target_id)
@@ -765,7 +801,10 @@ class CrackTargetTable(QTreeWidget):
                 item.setData(column, _REAL_PASSWORD_ROLE, password)
             if column == 1:
                 item.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled | (Qt.NoItemFlags if self._busy or self.read_only or target.status == "cracked" else Qt.ItemIsUserCheckable | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled))
-                item.setCheckState(column, Qt.Unchecked if target.status == "cracked" else Qt.Checked if target.selected else Qt.Unchecked)
+                if self.read_only:
+                    item.setData(column, Qt.CheckStateRole, None)
+                else:
+                    item.setCheckState(column, Qt.Unchecked if target.status == "cracked" else Qt.Checked if target.selected else Qt.Unchecked)
 
     def _checked_changed(self, item, column):
         """勾选按目标身份传给服务，避免快照刷新后误指向旧行号。"""
@@ -892,7 +931,7 @@ class CrackTargetTable(QTreeWidget):
         move_menu = menu.addMenu("移动到分组")
         move_menu.setEnabled(not self._busy)
         destinations = [("", "未分组"), *((g.group_id, g.name) for g in self._groups)]
-        moves = {move_menu.addAction(name): group_id for group_id, name in destinations}
+        moves = {move_menu.addAction(self._display_text(name)): group_id for group_id, name in destinations}
         menu.addSeparator()
         retry_action = menu.addAction(f"清除选中信号的状态（{len(indexes)}）")
         history_action = menu.addAction(f"清除已跑字典预设记录（{len(indexes)}）")

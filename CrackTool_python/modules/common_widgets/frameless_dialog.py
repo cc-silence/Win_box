@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from modules.widgets import CustomGrip
 from modules.ui_scale_manager import UiScaleManager
 from .icon_button import WindowCloseButton
 
@@ -26,10 +25,13 @@ class CornerGrip(QFrame):
         self.drag_pos = None
         self.start_geometry = None
         self.setStyleSheet("background: transparent;")
-        if corner in ("top_left", "bottom_right"):
-            self.setCursor(Qt.SizeFDiagCursor)
-        else:
-            self.setCursor(Qt.SizeBDiagCursor)
+        cursors = {
+            "top_left": Qt.SizeFDiagCursor, "bottom_right": Qt.SizeFDiagCursor,
+            "top_right": Qt.SizeBDiagCursor, "bottom_left": Qt.SizeBDiagCursor,
+            "left": Qt.SizeHorCursor, "right": Qt.SizeHorCursor,
+            "top": Qt.SizeVerCursor, "bottom": Qt.SizeVerCursor,
+        }
+        self.setCursor(cursors[corner])
 
     def mousePressEvent(self, event):
         # 记录鼠标按下时的位置和窗口大小，后续拖动时用它计算新的窗口几何尺寸。
@@ -50,12 +52,12 @@ class CornerGrip(QFrame):
 
         if "left" in self.corner:
             width = max(minimum_width, geometry.width() - delta.x())
-            geometry.setLeft(geometry.right() - width)
+            geometry.setLeft(geometry.right() - width + 1)
         if "right" in self.corner:
             geometry.setWidth(max(minimum_width, geometry.width() + delta.x()))
         if "top" in self.corner:
             height = max(minimum_height, geometry.height() - delta.y())
-            geometry.setTop(geometry.bottom() - height)
+            geometry.setTop(geometry.bottom() - height + 1)
         if "bottom" in self.corner:
             geometry.setHeight(max(minimum_height, geometry.height() + delta.y()))
 
@@ -145,6 +147,7 @@ class FramelessDialog(QDialog):
                       max(available.top(), min(center.y() - self.height() // 2, available.bottom() - self.height() + 1)))
             self._dialog_position_prepared = True
         super().showEvent(event)
+        self.update_resize_grips()
 
     def _visible_owner(self):
         """沿父链定位实际可见窗口，兼容内容已重新挂载的隐藏设置宿主。"""
@@ -244,15 +247,12 @@ class FramelessDialog(QDialog):
         self.size_grip.setStyleSheet("width: 20px; height: 20px; margin: 0px; padding: 0px; background: transparent; border: none;")
 
     def _setup_grips(self):
-        # 四边缩放复用项目已有的 CustomGrip，四角缩放由 CornerGrip 补齐。
-        self.left_grip = CustomGrip(self, Qt.LeftEdge, True)
-        self.right_grip = CustomGrip(self, Qt.RightEdge, True)
-        self.top_grip = CustomGrip(self, Qt.TopEdge, True)
-        self.bottom_grip = CustomGrip(self, Qt.BottomEdge, True)
-        self.left_grip.setFixedWidth(self.grip_size)
-        self.right_grip.setFixedWidth(self.grip_size)
-        self.top_grip.setFixedHeight(self.grip_size)
-        self.bottom_grip.setFixedHeight(self.grip_size)
+        # Use the same transparent hit widget for edges and corners.
+        # The former nested edge widgets stayed 10px wide inside scaled margins.
+        self.left_grip = CornerGrip(self, "left")
+        self.right_grip = CornerGrip(self, "right")
+        self.top_grip = CornerGrip(self, "top")
+        self.bottom_grip = CornerGrip(self, "bottom")
 
         self.top_left_grip = CornerGrip(self, "top_left")
         self.top_right_grip = CornerGrip(self, "top_right")
@@ -312,22 +312,27 @@ class FramelessDialog(QDialog):
                     return
         super().keyPressEvent(event)
 
-    def resizeEvent(self, event):
-        # 窗口尺寸变化时，把透明缩放区重新贴到窗口边缘，并把右下角可视缩放入口固定到角落。
+    def update_resize_grips(self):
+        """Synchronize hit regions with scaled margins, without waiting for a resize."""
         if not hasattr(self, "left_grip"):
-            super().resizeEvent(event)
             return
-        grip_size = self.grip_size
-        self.left_grip.setGeometry(0, grip_size, grip_size, self.height() - grip_size * 2)
-        self.right_grip.setGeometry(self.width() - grip_size, grip_size, grip_size, self.height() - grip_size * 2)
-        self.top_grip.setGeometry(0, 0, self.width(), grip_size)
-        self.bottom_grip.setGeometry(0, self.height() - grip_size, self.width(), grip_size)
+        self.root_layout.activate()
+        scale = UiScaleManager.for_widget(self)
+        grip_size = self.grip_size = scale.px(16)
+        self.left_grip.setGeometry(0, grip_size, grip_size, max(0, self.height() - grip_size * 2))
+        self.right_grip.setGeometry(self.width() - grip_size, grip_size, grip_size, max(0, self.height() - grip_size * 2))
+        self.top_grip.setGeometry(grip_size, 0, max(0, self.width() - grip_size * 2), grip_size)
+        self.bottom_grip.setGeometry(grip_size, self.height() - grip_size, max(0, self.width() - grip_size * 2), grip_size)
         self.top_left_grip.setGeometry(0, 0, grip_size, grip_size)
         self.top_right_grip.setGeometry(self.width() - grip_size, 0, grip_size, grip_size)
         self.bottom_left_grip.setGeometry(0, self.height() - grip_size, grip_size, grip_size)
         self.bottom_right_grip.setGeometry(self.width() - grip_size, self.height() - grip_size, grip_size, grip_size)
         for grip in self._all_grips():
             grip.raise_()
-        self.size_grip.setGeometry(self.window_frame.width() - 20, self.window_frame.height() - 20, 20, 20)
+        size = scale.px(20)
+        self.size_grip.setGeometry(self.window_frame.width() - size, self.window_frame.height() - size, size, size)
         self.size_grip.raise_()
+
+    def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.update_resize_grips()

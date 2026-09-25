@@ -4,6 +4,7 @@ from dataclasses import replace
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from modules.display_privacy import PrivacyLabel as QLabel
 from modules.common_widgets.common_dialogs import ConfirmDialog, MessageDialog
 from modules.dialog_theme import create_themed_menu, detect_light_theme
 from modules.main_pages.page_action_buttons import create_page_text_button

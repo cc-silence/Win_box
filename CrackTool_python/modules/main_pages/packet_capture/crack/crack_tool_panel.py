@@ -61,16 +61,10 @@ class CrackToolPanel(QWidget):
         self.preset_combo.selectionChanged.connect(self._presets_changed)
         preset_layout.addWidget(self.preset_combo)
         root.addWidget(preset_group)
-        cleanup_group, cleanup_layout = self._group("信号清理")
-        self.reset_button = self._button(cleanup_group, "清除已跑完信号状态", "reset_exhausted")
-        self.reset_button.setToolTip("让已跑完的信号回到待跑状态，方便换字典继续。已试完的字典记录仍保留，不会自动从头重跑，也不会删除已有密码。")
-        self.remove_cracked_button = self._button(cleanup_group, "移除所有已跑出信号", "remove_cracked")
-        self.remove_cracked_button.setToolTip("确认后从名单移除已跑出密码的信号；原始包和结果文件保留。")
-        self.remove_exhausted_button = self._button(cleanup_group, "移除所有已跑完信号", "remove_exhausted")
-        self.remove_exhausted_button.setToolTip("确认后从名单移除已跑完但未找到密码的信号；原始包和结果文件保留。")
-        for button in (self.reset_button, self.remove_cracked_button, self.remove_exhausted_button):
-            cleanup_layout.addWidget(button)
-        root.addWidget(cleanup_group)
+        from .rest_settings_panel import RestSettingsPanel
+        self.rest_panel = RestSettingsPanel(self)
+        self.rest_panel.settingsChanged.connect(self.settingsChanged)
+        root.addWidget(self.rest_panel)
 
         after_group, after_layout = self._group("跑包完成后")
         self.after_combo = CommonComboBox(after_group)
@@ -99,6 +93,7 @@ class CrackToolPanel(QWidget):
         """回显跑完动作。"""
 
         data = settings if isinstance(settings, dict) else {}
+        self.rest_panel.load_settings(data)
         from modules.config_services.capture_settings_manager import CaptureSettingsManager
         presets = CaptureSettingsManager.normalize_dictionary_presets(data)
         self._selected_presets = set(presets["selected_dictionary_presets"])
@@ -112,7 +107,8 @@ class CrackToolPanel(QWidget):
         """返回跑完动作选择。"""
 
         index = max(0, self.after_combo.currentIndex())
-        return {"after_action": _AFTER_ACTIONS[min(index, len(_AFTER_ACTIONS) - 1)],
+        return {**self.rest_panel.collect_settings(),
+                "after_action": _AFTER_ACTIONS[min(index, len(_AFTER_ACTIONS) - 1)],
                 "selected_dictionary_presets": [identity for identity in self._preset_ids if identity in self._selected_presets]}
 
     def sync_presets(self, presets):
@@ -165,9 +161,6 @@ class CrackToolPanel(QWidget):
         busy = task_state in {"starting", "running", "paused", "stopping"}
         self._set_enabled(self.import_button, not busy)
         self._set_enabled(self.import_folder_button, not busy)
-        self._set_enabled(self.reset_button, not busy and has_targets)
-        self._set_enabled(self.remove_cracked_button, not busy and has_targets)
-        self._set_enabled(self.remove_exhausted_button, not busy and has_targets)
         self._set_enabled(self.start_button, not busy and has_targets)
         self.start_button.setText("跑包中……" if busy else "开始跑包")
         self.pause_button.setText("继续" if paused else "暂停")

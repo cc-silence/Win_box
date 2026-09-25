@@ -1,7 +1,8 @@
 """OpenWrt 抓包任务进度组件。"""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
+from modules.display_privacy import PrivacyLabel as QLabel, PrivacyProgressBar as QProgressBar
 
 
 class CaptureTaskProgress(QWidget):

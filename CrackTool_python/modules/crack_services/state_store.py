@@ -8,6 +8,7 @@ from uuid import uuid4
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
 from .models import CrackProgress
 from .atomic_json import AtomicJsonSnapshots
+from .state_archive import StateArchive, encode, digest
 
 
 def legacy_final_password(result_file):
@@ -73,6 +74,9 @@ class CrackStateStore:
         self._snapshots = AtomicJsonSnapshots(self.path, self._normalize, retain_previous=True)
         self._mirror = (AtomicJsonSnapshots(self._mirror_path, self._normalize, retain_previous=True)
                         if self._mirror_path is not None and self._mirror_path != self.path else None)
+        self._archives = [StateArchive(self.path, self._normalize)]
+        if self._mirror is not None:
+            self._archives.append(StateArchive(self._mirror_path, self._normalize))
         self._warning = ""
         self._damaged_paths = set()
         self.recovery_path = self._snapshots.recovery_path
@@ -88,6 +92,10 @@ class CrackStateStore:
 
     def load_state(self):
         """主、备用、上一版及镜像统一校验；选最新有效版本，绝不把损坏当空列表。"""
+        with self._snapshots._guard.lock:
+            return self._load_state()
+
+    def _load_state(self):
         candidates, errors = [], []
         for snapshots in (self._snapshots, self._mirror):
             if snapshots is None:
@@ -99,12 +107,26 @@ class CrackStateStore:
             except (OSError, ValueError) as exc:
                 errors.append(str(exc))
             self._damaged_paths.update(snapshots.invalid_paths)
+        legacy_candidates = tuple(candidates)
+        for archive in self._archives:
+            try:
+                data = archive.load()
+                if data is not None:
+                    candidates.append((archive.loaded_revision, archive, data))
+            except (OSError, ValueError) as exc:
+                errors.append(str(exc))
         if candidates:
-            revision, source, data = max(candidates, key=lambda item: item[0])
+            revision, source, data = max(candidates,
+                key=lambda item: (item[0], not bool(item[1].warning), isinstance(item[1], StateArchive)))
             self._snapshots.revision = max(self._snapshots.revision, revision)
             self._warning = source.warning
+            if isinstance(source, StateArchive) and not any(
+                    number == revision and saved == data for number, _, saved in legacy_candidates):
+                self._warning = "已从独立校验备份恢复信号名单和可用进度。" + self._warning
             if source is self._mirror:
                 self._warning = f"已从软件目录镜像恢复目标状态：{source.path}。" + self._warning
+            if self._damaged_paths and not self._warning:
+                self._warning = "部分状态副本损坏，已使用有效备份；损坏原件保留。"
             if errors:
                 self._warning += "其他状态副本损坏，已使用有效快照：" + "；".join(errors)
             return data
@@ -127,6 +149,13 @@ class CrackStateStore:
 
     def _normalize(self, data):
         """沿用旧版迁移与引用校验，不修改磁盘内容。"""
+        if isinstance(data, dict) and "_integrity_sha256" in data:
+            checksum = data["_integrity_sha256"]
+            unsigned = {key: value for key, value in data.items()
+                        if key not in {"_integrity_sha256", "revision"}}
+            if not isinstance(checksum, str) or digest(encode(unsigned)) != checksum:
+                raise ValueError(f"状态内容完整性校验失败：{self.path}。")
+            data = unsigned
         if not isinstance(data, dict) or data.get("version") not in (1, 2) or not isinstance(data.get("targets"), list):
             raise ValueError(f"目标状态文件无效：{self.path}，请检查或恢复备份。")
         if data["version"] == 1:
@@ -218,15 +247,31 @@ class CrackStateStore:
         data["root_order"] = list(root_order) if root_order is not None else (
             [t["target_id"] for t in targets if not t["group_id"]] + [g["group_id"] for g in groups])
         self.validate(data)
+        with self._snapshots._guard.lock:
+            return self._save_state(data)
+
+    def _save_state(self, data):
         self._preserve_damaged()
-        warning = self._snapshots.save(data)
+        sealed = dict(data, _integrity_sha256=digest(encode(data)))
+        warning = self._snapshots.save(sealed)
         if self._mirror is not None:
             try:
                 # 镜像写入本次已提交数据，不重读可能陈旧的主文件。
-                mirror_warning = self._mirror.save(data)
+                self._mirror.revision = max(self._mirror.revision, self._snapshots.revision)
+                mirror_warning = self._mirror.save(sealed)
                 if mirror_warning:
                     warning += mirror_warning
             except (OSError, ValueError) as exc:
                 warning += f"目标主状态已保存，但软件目录镜像同步失败：{exc}。请检查目录权限和磁盘。"
+        revision = max(self._snapshots.revision,
+                       self._mirror.revision if self._mirror is not None else 0)
+        self._snapshots.revision = revision
+        for archive in self._archives:
+            try:
+                archive.save(data, revision)
+                if archive.warning:
+                    warning += "独立备份已保存，部分旧损坏文件保留待检查：" + archive.warning
+            except (OSError, ValueError) as exc:
+                warning += f"独立恢复备份未完整更新：{archive.root}；{exc}。请处理存储问题后再继续跑包。"
         self._warning = warning
         return warning

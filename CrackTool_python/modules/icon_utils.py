@@ -1,6 +1,8 @@
 # 图标颜色反转工具
 # 亮色主题下将白色图标转为深灰色，暗色主题保持原样。
 from pathlib import Path
+from modules import resources_rc  # noqa: F401 - register before any QImage/QIcon cache lookup
+from modules.config_manager import IMAGES_DIR
 
 from PySide6.QtCore import Qt, QSize, QPointF, QByteArray, QRectF, QFile, QIODevice
 from PySide6.QtGui import QImage, QIcon, QIconEngine, QPixmap, QPainter, QColor, QBrush, QPainterPath, QPen
@@ -32,6 +34,7 @@ _SMALL_ICON_PATHS = {
     "cil-folder.png": '<path d="M3 6h7l2 3h9v11H3Z"/>',
     "cil-folder-open.png": '<path d="M3 19V5h7l2 3h8v3M3 19l3-8h16l-3 8Z"/>',
     "cil-low-vision.png": '<path d="M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6ZM3 21 21 3"/><circle cx="12" cy="12" r="3"/>',
+    "cil-lock-unlocked.png": '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0M12 14v3"/>',
     "cil-lock-locked.png": '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>',
     "cil-file.png": '<path d="M5 3h9l5 5v13H5ZM14 3v6h5"/>',
     "cil-data-transfer-down.png": '<path d="M12 3v14m-5-5 5 5 5-5M4 21h16"/>',
@@ -79,7 +82,7 @@ def _small_vector_icon(resource_path, color):
     """仅为确认过的小尺寸内置资源返回矢量图，足够大的 PNG 不作替换。"""
     name = Path(resource_path).name
     paths = _SMALL_ICON_PATHS.get(name)
-    builtin_file = Path(__file__).resolve().parent.parent / "images" / "icons" / name
+    builtin_file = IMAGES_DIR / "icons" / name
     if paths is None or not (resource_path.startswith(":/icons/images/icons/") or Path(resource_path) == builtin_file):
         return None
     image = QImage(resource_path)

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QMenu
 
+from modules import resources_rc  # noqa: F401 - QSS resource URLs need registration for both themes
 from modules.app_settings import is_light_theme
 from modules.config_manager import BASE_DIR, THEMES_DIR
 
@@ -65,7 +66,6 @@ def replace_light_theme_qss_icons(stylesheet_text):
     后下拉箭头仍引用浅色资源，重启后才被重新初始化修正。
     """
     try:
-        from modules import resources_rc  # noqa: F401
         from modules.icon_utils import generate_dark_icon_file
 
         replacements = {}

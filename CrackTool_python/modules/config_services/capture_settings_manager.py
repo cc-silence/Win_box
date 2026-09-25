@@ -21,6 +21,9 @@ class CaptureSettingsManager:
             "mask_bssid_column": False,
             "workload": 3,
             "cpu_threads": 0,
+            "rest_enabled": False,
+            "rest_interval_minutes": 30,
+            "rest_duration_minutes": 5,
             "dictionaries": [],
             "try_ssid_password": True,
             "preset_sequential": True,
@@ -116,6 +119,7 @@ class CaptureSettingsManager:
             crack[key] = self._bool(crack.get(key), False)
         crack["workload"] = self._clamp_int(crack.get("workload"), 1, 4, 3)
         crack["cpu_threads"] = self._clamp_int(crack.get("cpu_threads"), 0, 64, 0)
+        crack.update(self.normalize_rest_settings(crack))
         crack["dictionaries"] = self._crack_dictionaries(crack.get("dictionaries"))
         crack["try_ssid_password"] = self._bool(crack.get("try_ssid_password"), True)
         crack["preset_sequential"] = self._bool(crack.get("preset_sequential"), True)
@@ -149,6 +153,16 @@ class CaptureSettingsManager:
         crack["notify_on_cracked"] = self._bool(crack.get("notify_on_cracked"), True)
         crack.pop("targets", None)
         return result
+
+    @classmethod
+    def normalize_rest_settings(cls, data):
+        """休息偏好在界面回显、配置保存和队列启动时共用同一边界。"""
+        data = data if isinstance(data, dict) else {}
+        return {
+            "rest_enabled": cls._bool(data.get("rest_enabled"), False),
+            "rest_interval_minutes": cls._clamp_int(data.get("rest_interval_minutes"), 1, 1440, 30),
+            "rest_duration_minutes": cls._clamp_int(data.get("rest_duration_minutes"), 1, 1440, 5),
+        }
 
     @staticmethod
     def _read_json_file(path):

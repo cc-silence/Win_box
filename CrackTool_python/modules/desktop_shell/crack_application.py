@@ -16,7 +16,7 @@ from modules.config_manager import BASE_DIR, ConfigManager
 from modules.dialog_theme import build_base_stylesheet
 from modules.ui_scale_manager import UiScaleManager
 from modules.desktop_shell.initial_ui_scale import initial_ui_scale
-from modules.desktop_shell.initial_window_geometry import apply_initial_window_geometry
+from modules.desktop_shell.initial_window_geometry import apply_initial_window_geometry, apply_scaled_window_geometry
 from modules.desktop_shell.single_instance import SingleInstanceController
 from modules.desktop_shell.tray_controller import TrayController
 from modules.desktop_shell.window_theme import window_stylesheet
@@ -42,6 +42,8 @@ class CrackWindow(FramelessDialog):
         self._shutdown_requested = False
         self.tray = None
         super().__init__(APP_DISPLAY_NAME, inherit_parent_stylesheet=False)
+        from modules.display_privacy import DisplayPrivacy
+        self.display_privacy = DisplayPrivacy(service, self)
         self.title_label.setText(WINDOW_TITLE)
         self.setObjectName("crackToolWindow")
         self.setWindowIcon(application_icon())
@@ -59,6 +61,10 @@ class CrackWindow(FramelessDialog):
         self.scale_manager.bind_layout(self.title_bar_layout, margins=(14, 0, 8, 0), spacing=8)
         self.title_bar_layout.insertWidget(0, self.title_icon, 0, Qt.AlignVCenter)
         self.scale_manager.bind_metrics(self.close_btn, fixed_size=(32, 32), icon_size=20)
+        self.privacy_button = self._title_button("cil-lock-unlocked.png", "隐私模式：关闭，点击隐藏信号名称和 MAC", self._toggle_privacy)
+        self.privacy_button.setCheckable(True)
+        self.privacy_button.setAccessibleName("隐私模式")
+        self.display_privacy.toggled.connect(self._refresh_privacy_button)
         self.theme_button = self._title_button("cil-sun.png", "切换深浅主题", self.toggle_theme)
         self.minimize_button = self._title_button("icon_minimize.png", "最小化", self.showMinimized)
         self.maximize_button = self._title_button("icon_maximize.png", "最大化／还原", self.toggle_maximized)
@@ -71,6 +77,20 @@ class CrackWindow(FramelessDialog):
         self.service.activityChanged.connect(self._finish_exit_if_idle)
         self.apply_appearance()
         apply_initial_window_geometry(self)
+
+    def _toggle_privacy(self):
+        self.display_privacy.set_enabled(not self.display_privacy.enabled)
+
+    def _refresh_privacy_button(self, enabled):
+        from PySide6.QtCore import QSignalBlocker
+        from modules.icon_utils import get_theme_icon
+        name = "cil-lock-locked.png" if enabled else "cil-lock-unlocked.png"
+        path = str(BASE_DIR / "images/icons" / name)
+        with QSignalBlocker(self.privacy_button):
+            self.privacy_button.setChecked(enabled)
+        self.privacy_button.setProperty("iconPath", path)
+        self.privacy_button.setIcon(get_theme_icon(path, self.light_theme))
+        self.privacy_button.setToolTip("隐私模式：已开启，点击恢复显示" if enabled else "隐私模式：关闭，点击隐藏信号名称和 MAC")
 
     def _title_button(self, icon, tooltip, callback):
         button = create_themed_icon_button(self.title_button_box, str(BASE_DIR / "images/icons" / icon), tooltip)
@@ -91,6 +111,7 @@ class CrackWindow(FramelessDialog):
         self.setStyleSheet(window_stylesheet(self.config_manager, self.light_theme, scale))
         scale.register_layout_tree(self)
         scale.apply_bound_metrics(self)
+        self.update_resize_grips()
         refresh_tool_button_icons(self, self.light_theme)
 
     def apply_appearance(self):
@@ -112,9 +133,12 @@ class CrackWindow(FramelessDialog):
         except OSError as exc:
             MessageDialog("保存失败", f"无法保存界面设置：{exc}。请检查配置目录权限和磁盘空间。", self).exec()
             return False
+        previous_geometry = self.geometry()
+        previous_scale = self.scale_manager.global_scale
         self.config = config
         self.scale_manager = UiScaleManager(scale, font)
         self.apply_appearance()
+        apply_scaled_window_geometry(self, previous_geometry, previous_scale)
         return True
 
     def toggle_theme(self):
@@ -145,8 +169,10 @@ class CrackWindow(FramelessDialog):
         self.close()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Escape:
-            event.ignore()
+        # 主窗口只借用弹窗外壳，不继承回车自动提交或 Esc 关闭语义。
+        # 子控件先处理自己的编辑/激活按键，仅拦截传播到主窗口的剩余事件。
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
+            event.accept()
         else:
             super().keyPressEvent(event)
 
@@ -237,13 +263,22 @@ def run():
         if not instance.acquire():
             return 0
         app.aboutToQuit.connect(instance.close)
-    window = CrackWindow(service, smoke=smoke)
+    startup_config = ConfigManager()
+    if not smoke:
+        from modules.desktop_shell.first_run_shortcut import prepare_shortcut_prompt
+        try:
+            prepare_shortcut_prompt(startup_config)
+        except OSError as exc:
+            import logging
+            logging.getLogger(__name__).warning("Cannot save first-run shortcut preference: %s", exc)
+    window = CrackWindow(service, config_manager=startup_config, smoke=smoke)
     owner["window"] = window
     if smoke:
         window.show()
         for index in range(window.page.crack_tab.tabs.count()):
             window.page.crack_tab.tabs.setCurrentIndex(index)
             app.processEvents()
+        _smoke_chrome(window, app)
         if "--smoke-test-worker" in sys.argv:
             _smoke_worker(Path(temporary.name))
         window.page.dispose()
@@ -256,7 +291,31 @@ def run():
         return 0
     window.tray = TrayController(app.windowIcon(), window.restore_window, window.request_exit, app)
     window.show()
+    from modules.desktop_shell.first_run_shortcut import offer_desktop_shortcut
+    offer_desktop_shortcut(window)
     return app.exec()
+
+
+def _smoke_chrome(window, app):
+    """Exercise real frozen resource paths and chrome metrics using smoke-only config."""
+    for light in (True, False):
+        window.light_theme = light
+        for level in UiScaleManager.GLOBAL_LEVELS:
+            if not window.set_appearance(level, "default", "ask"):
+                raise RuntimeError("Smoke appearance update failed")
+            window.showNormal()
+            app.processEvents()
+            for button in (window.theme_button, window.minimize_button,
+                           window.maximize_button, window.close_btn):
+                size = button.iconSize()
+                if size.width() != window.scale_manager.px(20) or button.icon().pixmap(size).size() != size:
+                    raise RuntimeError("Frozen title icon did not scale")
+            if window.top_left_grip.width() != window.scale_manager.px(16):
+                raise RuntimeError("Frozen resize hit region did not scale")
+            for grip in window._all_grips():
+                if grip.geometry().intersected(window.window_frame.geometry()).isEmpty():
+                    raise RuntimeError("Frozen resize hit region misses the visible frame")
+    print("CRACKTOOL_CHROME_SMOKE_OK: four scales, two themes", flush=True)
 
 
 def _smoke_worker(root):

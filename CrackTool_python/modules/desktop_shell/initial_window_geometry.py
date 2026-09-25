@@ -36,3 +36,40 @@ def apply_initial_window_geometry(window):
     # 避免旧的显式最小尺寸将窗口强行撑出小屏幕/高 DPI 工作区。
     window.setMinimumSize(window.minimumSize().boundedTo(available.size()))
     window.setGeometry(geometry)
+
+
+def scaled_window_geometry(previous, old_scale, new_scale, available, minimum):
+    """Scale normal-window dimensions once and keep the result on its monitor."""
+    if old_scale <= 0 or new_scale <= 0 or not available.isValid():
+        raise ValueError("Window scaling requires positive scales and a valid work area")
+    ratio = new_scale / old_scale
+    preferred = QSize(round(previous.width() * ratio), round(previous.height() * ratio))
+    desired = preferred.expandedTo(minimum)
+    maximize = desired.width() > available.width() or desired.height() > available.height()
+    size = desired.boundedTo(available.size())
+    left = previous.x() + (previous.width() - size.width()) // 2
+    top = previous.y() + (previous.height() - size.height()) // 2
+    left = max(available.left(), min(left, available.right() - size.width() + 1))
+    top = max(available.top(), min(top, available.bottom() - size.height() + 1))
+    return QRect(left, top, size.width(), size.height()), maximize
+
+
+def apply_scaled_window_geometry(window, previous, old_scale):
+    """Preserve explicit maximization; only an actual scale change resizes a window."""
+    new_scale = window.scale_manager.global_scale
+    if new_scale == old_scale or window.isMaximized() or window.isFullScreen():
+        return
+    screen = window.screen()
+    if screen is None:
+        return
+    window.ensurePolished()
+    window.layout().activate()
+    available = screen.availableGeometry()
+    minimum = window.minimumSize().expandedTo(window.minimumSizeHint())
+    geometry, maximize = scaled_window_geometry(previous, old_scale, new_scale, available, minimum)
+    window.setMinimumSize(window.minimumSize().boundedTo(available.size()))
+    if maximize:
+        window.showMaximized()
+    else:
+        window.setGeometry(geometry)
+    window.update_resize_grips()

@@ -108,7 +108,8 @@ class HistoryServiceTests(unittest.TestCase):
 
     def test_all_damaged_copies_block_import_and_preserve_files(self):
         self.save()
-        paths = tuple(self.root.rglob("crack_history*.json"))
+        paths = tuple(self.root.rglob("crack_history*.json")) + tuple(
+            path for archive in self.history.store._archives for path in archive.root.rglob("*.json"))
         for path in paths:
             path.write_bytes(b"broken")
         history = CrackHistoryService()

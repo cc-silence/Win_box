@@ -6,54 +6,59 @@ import subprocess
 import sys
 from pathlib import Path
 
-from modules.platform_services.runtime import subprocess_creationflags
 
 
-def create_winbox_shortcut():
-    """在用户桌面创建 WinBox 快捷方式。
-
-    返回值：dict，包含以下字段：
-        - "exists": 快捷方式已存在（未重复创建）
-        - "success": 快捷方式创建成功
-        - "path": 快捷方式完整路径
-        - "error": 失败时的错误信息
-    副作用：可能在桌面写入 .lnk 文件；会在无可见控制台窗口的后台调用 powershell.exe。
-    """
-    desktop = Path.home() / "Desktop"
-    link_path = desktop / "WinBox.lnk"
-
-    if link_path.exists():
-        return {"exists": True, "success": False, "path": link_path, "error": ""}
-
-    # 定位 WinBox 入口：优先 exe（打包版），否则 main.py（源码版）
-    main_py = Path(__file__).resolve().parent.parent.parent / "main.py"
-    exe_path = Path(sys.executable) if getattr(sys, "frozen", False) else None
-    target = str(exe_path) if exe_path and exe_path.is_file() else str(main_py)
-    # 打包版必须从 WinBox.exe 所在目录启动，保证主题和图标的相对路径稳定。
-    working_dir = str(exe_path.parent if exe_path else main_py.parent)
-
-    ps_script = (
-        f"$ws = New-Object -ComObject WScript.Shell; "
-        f"$s = $ws.CreateShortcut('{link_path}'); "
-        f"$s.TargetPath = '{target}'; "
-        f"$s.WorkingDirectory = '{working_dir}'; "
-        f"$s.Save()"
+def desktop_shortcut_command(app_name, *, desktop=None, executable=None, frozen=None, source=None):
+    """Build a hidden, bounded-by-caller shortcut command; never overwrite an existing link."""
+    import base64
+    from uuid import uuid4
+    from PySide6.QtCore import QStandardPaths
+    if sys.platform != "win32":
+        raise OSError("Desktop shortcuts are supported on Windows only.")
+    location = str(desktop) if desktop is not None else QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
+    if not location:
+        raise OSError("Windows did not return a desktop directory.")
+    desktop_path = Path(location)
+    if not desktop_path.is_dir():
+        raise OSError(f"Desktop directory is unavailable: {desktop_path}")
+    if not app_name or any(ch in app_name for ch in '\\/:*?"<>|'):
+        raise ValueError("Invalid shortcut name.")
+    link_path = desktop_path / (app_name + ".lnk")
+    target = Path(executable or sys.executable).resolve()
+    is_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    arguments = ""
+    staging = link_path.with_name(link_path.name + "." + uuid4().hex + ".lnk")
+    working = target.parent
+    if not is_frozen:
+        entry = Path(source) if source is not None else Path(__file__).resolve().parents[2] / "main.py"
+        if not entry.is_file():
+            raise FileNotFoundError(entry)
+        pythonw = target.with_name("pythonw.exe")
+        if pythonw.is_file():
+            target = pythonw
+        arguments = subprocess.list2cmdline([str(entry.resolve())])
+        working = entry.resolve().parent
+    if not target.is_file():
+        raise FileNotFoundError(target)
+    def quote(value):
+        return "'" + str(value).replace("'", "''") + "'"
+    # Save a sibling temporary link, then publish with non-overwriting File.Move.
+    script = (
+        "$ErrorActionPreference='Stop'; "
+        f"$dest={quote(link_path)}; "
+        "if(Test-Path -LiteralPath $dest){exit 0}; "
+        f"$temp={quote(staging)}; "
+        "try { $ws=New-Object -ComObject WScript.Shell; "
+        "$s=$ws.CreateShortcut($temp); "
+        f"$s.TargetPath={quote(target)}; $s.Arguments={quote(arguments)}; "
+        f"$s.WorkingDirectory={quote(working)}; $s.IconLocation={quote(str(target)+',0')}; "
+        "$s.Save(); [System.IO.File]::Move($temp,$dest) } "
+        "finally { if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Force} }"
     )
-    try:
-        subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-            capture_output=True,
-            timeout=10,
-            # 首次启动确认和设置页都通过本函数创建快捷方式。使用统一平台启动参数，
-            # 避免 GUI 程序调用 PowerShell 时闪出黑色控制台窗口。
-            creationflags=subprocess_creationflags(),
-        )
-    except Exception as error:
-        return {"exists": False, "success": False, "path": link_path, "error": str(error)}
-
-    if link_path.is_file():
-        return {"exists": False, "success": True, "path": link_path, "error": ""}
-    return {"exists": False, "success": False, "path": link_path, "error": "创建快捷方式失败，请手动检查权限或路径。"}
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+               "-EncodedCommand", encoded]
+    return link_path, command, staging
 
 
 def open_folder_in_explorer(directory):

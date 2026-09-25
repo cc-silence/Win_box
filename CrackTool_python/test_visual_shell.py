@@ -194,7 +194,7 @@ class VisualShellTests(IndependenceTests):
                     self.assertEqual(box.document().firstBlock().begin().fragment().charFormat().foreground().color(), foreground)
                     self.assertGreater(box.document().documentLayout().blockBoundingRect(box.document().firstBlock()).height(), height)
                     panel.append_info("New text fixture", "info")
-                    self.assertEqual(ConfigManager().load().getint("ui", "info_font_delta"), 1)
+                    self.assertEqual(ConfigManager().load().getint("ui", "info_font_delta"), 0)
                     window.page.style_mgr.apply_scale()
                     self.assertGreater(box.document().defaultFont().pointSizeF(), before)
                     panel.zoom_out_btn.click()
@@ -220,6 +220,30 @@ class VisualShellTests(IndependenceTests):
             settings.load_settings(saved)
             self.assertEqual(settings.notify_on_cracked.isChecked(), notify)
             self.assertEqual(settings.auto_open_dir.isChecked(), directory)
+
+    def test_info_font_ignores_old_saved_delta_on_new_window(self):
+        from modules.config_manager import ConfigManager
+        from modules.desktop_shell.crack_application import CrackWindow
+        from modules.crack_services.crack_service import CrackService
+        config = ConfigManager().load()
+        config.set("ui", "info_font_delta", "8")
+        ConfigManager().save(config)
+        service = CrackService(self.app)
+        window = CrackWindow(service, smoke=True)
+        try:
+            panel = window.page.crack_info_panel
+            self.assertEqual(panel._info_font_delta, 0)
+            self.assertEqual(panel.info_box.document().defaultFont().pointSizeF(), window.scale_manager.font_pt())
+            panel.zoom_in_btn.click()
+            self.assertEqual(panel._info_font_delta, 1)
+            self.assertEqual(ConfigManager().load().getint("ui", "info_font_delta"), 8)
+        finally:
+            window.page.dispose()
+            service.shutdown()
+            window._exiting = True
+            window.close()
+            window.deleteLater()
+            service.deleteLater()
 
     def test_output_defaults_and_custom_paths(self):
         from modules.config_manager import USER_DOWNLOADS_TOKEN
