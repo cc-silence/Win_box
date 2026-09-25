@@ -226,11 +226,11 @@ class ConfigManager:
 
     # 默认配置只作为兜底值使用。
     # 如果 settings.ini 不存在，程序会先用这些默认值启动；
-    # 用户点击设置窗口的“确定”以后，才会把当前配置写入 settings.ini。
+    # 首次界面缩放推荐会保存一次；之后用户点击设置窗口“确定”时保存编辑结果。
     DEFAULTS = {
         "ui": {
             "theme": DEFAULT_THEME_LABEL,
-            "scale": "96",
+            "scale": "100",
             "font": "default",
             "font_size": "10",
             "info_font_delta": "0",
@@ -283,6 +283,18 @@ class ConfigManager:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("w", encoding="utf-8") as file:
             config.write(file)
+
+    def has_saved_ui_scale(self):
+        """已落盘的用户缩放值就是首启记录；兼容旧版及用户明确保存的 100%。"""
+        stored = ConfigParser()
+        if self._pair is not None:
+            text = self._pair.read_primary_ini_text()
+            if text:
+                stored.read_string(text)
+        elif self.path.is_file():
+            stored.read(self.path, encoding="utf-8")
+        value = stored.get("ui", "scale", fallback="").strip()
+        return value.isdecimal() and int(value) > 0
 
     def list_themes(self):
         # 主题列表不写死在代码里，直接扫描 themes 目录。

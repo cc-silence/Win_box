@@ -36,11 +36,11 @@ def build_base_stylesheet(config_manager, light_theme=False, theme_name=None, sc
 
     if is_light_theme(theme_name, light_theme):
         base_stylesheet = replace_light_theme_qss_icons(base_stylesheet)
-    base_stylesheet = f"{base_stylesheet}\n\n{combo_popup_stylesheet(is_light_theme(theme_name, light_theme))}"
+    base_stylesheet = f"{base_stylesheet}\n\n{combo_popup_stylesheet(is_light_theme(theme_name, light_theme))}\n{spin_box_stylesheet(is_light_theme(theme_name, light_theme))}"
 
     if scale_manager is None:
         return base_stylesheet
-    base_stylesheet = scale_manager.apply_font_family_to_qss(base_stylesheet)
+    base_stylesheet = scale_manager.scale_stylesheet(base_stylesheet)
     return f"{base_stylesheet}\n\n{scale_manager.scaled_settings_stylesheet()}"
 
 
@@ -98,6 +98,13 @@ def fallback_settings_stylesheet(theme_name=None, light_theme=False):
     except Exception:
         return ""
     return _read_stylesheet_text(fallback_path)
+
+
+def spin_box_stylesheet(light_theme):
+    """读取数字框唯一的明暗主题，设置页、任务页及弹窗共用。"""
+    filename = "spin_box_light.qss" if light_theme else "spin_box_dark.qss"
+    stylesheet = _read_stylesheet_text(THEMES_DIR / filename)
+    return replace_light_theme_qss_icons(stylesheet) if light_theme else stylesheet
 
 
 def checkbox_theme_stylesheet(light_theme):
@@ -169,7 +176,7 @@ def extract_selector_property(stylesheet_text, selector, property_name, fallback
         property_names.append("background")
 
     for name in property_names:
-        value_match = re.search(rf"{re.escape(name)}\s*:\s*([^;]+);", body)
+        value_match = re.search(rf"(?<![\w-]){re.escape(name)}\s*:\s*([^;]+);", body)
         if value_match:
             return value_match.group(1).strip()
     return fallback

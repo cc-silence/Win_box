@@ -6,6 +6,7 @@ POSIX 引用双重隔离；不拼接 SSID、密码或用户提供的命令。
 """
 
 import json
+from .takeover_config import TAKEOVER_LUA
 
 from modules.capture_services.openwrt.command_builder import quote_argument
 from modules.capture_services.openwrt.signal_package_feed import is_safe_filename
@@ -162,7 +163,10 @@ local function change()
     if not shell("/sbin/wifi reload " .. s.device) then fail("unconfirmed") end
     return true
 end
+'''
+_LUA_RESULT = r'''
 local ok, result = pcall(function()
+    if request.action:match("^takeover_") then return takeover_config() end
     if request.action == "change" then change(); return {committed=true} end
     return inventory()
 end)
@@ -181,7 +185,9 @@ def signal_command(action, lua_bin="lua", **values):
     if lua_bin not in _LUA_BINS:
         raise ValueError("不支持的 lua 解释器。")
     payload = json.dumps(dict(action=action, **values), ensure_ascii=True)
-    script = lua_bin + " - " + quote_argument(payload) + " <<'WINBOX_SIGNAL_LUA'\n" + _LUA + "\nWINBOX_SIGNAL_LUA"
+    takeover = action in {"takeover_prepare", "takeover_disable", "takeover_restore"}
+    body = _LUA + (TAKEOVER_LUA if takeover else "") + _LUA_RESULT
+    script = lua_bin + " - " + quote_argument(payload) + " <<'WINBOX_SIGNAL_LUA'\n" + body + "\nWINBOX_SIGNAL_LUA"
     return (
         "command -v " + lua_bin + " >/dev/null 2>&1 || { printf '%s' '{\"ok\":false,\"code\":\"dependencies\"}'; exit 0; }; "
         "mkdir /tmp/winbox-signal-management.lock 2>/dev/null || "

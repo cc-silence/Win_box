@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from modules.capture_services.openwrt.command_builder import quote_argument
+from modules.capture_services.capture_logging import LOGGER
 
 # 传输重试：WiFi 链路抖动常见，瞬时失败重试 3 次（间隔 1 秒），仍失败才抛错。
 _TRANSFER_ATTEMPTS = 3
@@ -100,6 +101,9 @@ class CaptureWorkspaceManager:
         temp_path = local_path.with_suffix(local_path.suffix + ".part")
         last_error = None
         for attempt in range(max(1, _TRANSFER_ATTEMPTS)):
+            sftp = None
+            stage = "prepare_download"
+            started = time.monotonic()
             try:
                 deadline = time.monotonic() + 120
 
@@ -110,15 +114,29 @@ class CaptureWorkspaceManager:
                         raise TimeoutError("单次文件传输超过 120 秒，请检查连接或缩短抓包时间。")
 
                 check_transfer()
+                stage = "open_sftp"
                 sftp = self.ssh_client.open_sftp(timeout=10, cancel_event=cancel_event)
                 sftp.get_channel().settimeout(10)
+                stage = "download"
                 sftp.get(str(remote_path), str(temp_path), callback=check_transfer, prefetch=False)
                 check_transfer()
+                stage = "publish_download"
                 temp_path.replace(local_path)
                 return local_path
             except Exception as exc:
                 last_error = exc
+                if not hasattr(exc, "ssh_stage"):
+                    exc.ssh_stage = stage
+                    exc.ssh_kind = "sftp"
+                    exc.ssh_action = "download_atomic"
+                    exc.ssh_elapsed = time.monotonic() - started
+                LOGGER.warning("SSH transfer failure stage=%s type=%s connected=%s",
+                               stage, type(exc).__name__, self.ssh_client.connected)
+                if isinstance(exc, (TimeoutError, EOFError, ConnectionError)) and sftp is not None:
+                    self.ssh_client.drop_sftp()
                 if cancel_event is not None and cancel_event.is_set():
+                    break
+                if isinstance(exc, (TimeoutError, EOFError, ConnectionError, FileNotFoundError)) or not self.ssh_client.connected:
                     break
                 if attempt + 1 >= _TRANSFER_ATTEMPTS:
                     break
@@ -131,7 +149,9 @@ class CaptureWorkspaceManager:
             temp_path.unlink(missing_ok=True)
         except OSError:
             pass
-        raise RuntimeError(f"下载远端文件失败（已重试）：{last_error}") from last_error
+        if isinstance(last_error, FileNotFoundError):
+            raise last_error
+        raise RuntimeError(f"下载远端文件失败：{last_error}") from last_error
 
     def upload_atomic(self, local_path, remote_path, cancel_event=None):
         """保护共享 SFTP 的完整上传、改名和失败清理事务。"""

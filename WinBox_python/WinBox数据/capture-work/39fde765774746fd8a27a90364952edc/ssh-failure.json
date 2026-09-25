@@ -1,0 +1,12 @@
+{
+  "connected": true,
+  "failures": [
+    {
+      "stage": "download",
+      "kind": "sftp",
+      "action": "download_atomic",
+      "elapsed_seconds": 0.0,
+      "exception_type": "OSError"
+    }
+  ]
+}

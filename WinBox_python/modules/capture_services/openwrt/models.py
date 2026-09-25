@@ -8,9 +8,11 @@ from typing import Tuple
 class CaptureCleanupError(RuntimeError):
     """主体错误与清理错误并存，供扫描/捕获及编排器传递结构化清理信息。"""
 
-    def __init__(self, message, cleanup_errors):
+    def __init__(self, message, cleanup_errors, primary_error=None):
         super().__init__(message)
-        self.cleanup_errors = tuple(cleanup_errors)
+        self.cleanup_errors = tuple(dict.fromkeys(cleanup_errors))
+        self.primary_message = str(primary_error) if primary_error is not None else str(message)
+        self.primary_error = primary_error if isinstance(primary_error, BaseException) else None
 
 
 class CaptureTaskType(str, Enum):
@@ -214,6 +216,9 @@ class OpenWrtSessionSnapshot:
     auto_scope: Tuple[str, ...] = field(default_factory=tuple)
     auto_skipped: tuple = ()
     cleanup_errors: tuple = ()
+    # 正在抓包的目标 BSSID（大写归一化后比较），供 AP 表整行绿背景；
+    # 任务结束、取消或失败时服务负责清空，页面只做展示不写回。
+    capturing_bssids: Tuple[str, ...] = field(default_factory=tuple)
 
     @classmethod
     def initial(cls):

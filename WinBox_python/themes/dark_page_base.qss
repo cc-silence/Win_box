@@ -99,6 +99,7 @@ QTableWidget#softwareUpdateTable::item:focus {
     border: none;
 }
 
+QHeaderView { font: __HEADER_PT__pt "__FONT_FAMILY__"; }
 QHeaderView::section {
     background-color: #22272e;
     color: #dfe5ee;

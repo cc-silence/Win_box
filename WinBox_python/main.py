@@ -73,6 +73,8 @@ from modules.ui_functions import UIFunctions
 from modules.app_settings import is_light_theme
 from modules.ui_scale_manager import UiScaleManager
 from modules.settings_pages.settings_page_host import SettingsPageHost
+from modules.desktop_shell.initial_window_geometry import apply_initial_window_geometry
+from modules.desktop_shell.initial_ui_scale import initial_ui_scale
 from modules.desktop_shell.application_bootstrap import (
     SMOKE_TEST_ARG,
     app_icon_path,
@@ -85,7 +87,7 @@ from modules.icon_utils import get_theme_icon
 from modules.common_widgets import FloatingFeedback, install_tooltip_policy
 from modules.common_widgets.toggle_switch import ToggleSwitch
 from modules.portable_runtime import check_portable_directory_writable
-os.environ["QT_FONT_DPI"] = "96" # 修复高 DPI 和缩放超过 100% 时的问题
+# Qt 6 原生跟随各显示器的 Windows DPI，不再强制覆盖为 96 DPI。
 
 # 设置为全局控件
 # ///////////////////////////////////////////////////////////////
@@ -112,8 +114,6 @@ class MainWindow(QMainWindow):
         # 统一 Tooltip 样式：在 QApplication 上安装事件过滤器，
         # 拦截所有 QEvent.ToolTip 并注入零内边距富文本，消除边距抖动。
         install_tooltip_policy(QApplication.instance())
-        # 软件下载页面信息量比原模板首页大，默认窗口按常见 16:9 工作区尺寸打开。
-        self.resize(1280, 720)
         self.setMinimumSize(960, 600)
         self.config_manager = runtime.config_manager if runtime else ConfigManager()
         if runtime is not None:
@@ -193,8 +193,8 @@ class MainWindow(QMainWindow):
         # 生成文件里 btn_software_download 的旧图标是循环箭头，但用户界面约定它必须是下载图标。
         # 每项依次保存：图标来源、标准显示尺寸。侧栏统一通过 setIcon() 绘制。
         self._sidebar_icon_specs = {
-            "btn_software_download": (":/icons/images/icons/cil-cloud-download.png", 18),
-            "btn_software_update": (":/icons/images/icons/cil-reload.png", 18),
+            "btn_software_download": (":/icons/images/icons/cil-cloud-download.png", 16),
+            "btn_software_update": (":/icons/images/icons/cil-reload.png", 16),
             "btn_packet_capture": (str(BASE_DIR / "images" / "icons" / "cil-wifi-signal-4.png"), 18),
             "btn_new": (":/icons/images/icons/cil-settings.png", 18),
             "quickCommandBtn": (str(BASE_DIR / "images" / "icons" / "lucide-zap.svg"), 18),
@@ -216,7 +216,7 @@ class MainWindow(QMainWindow):
         self.setupMainMenuText()
         self._setup_sidebar_text_labels()
         self._apply_host_mode_navigation()
-        self._set_sidebar_compact(widgets.leftMenuBg.width() <= 60)
+        self._set_sidebar_compact(True)
         self.setupThemeToggleButton()
 
         # 按钮点击
@@ -254,6 +254,7 @@ class MainWindow(QMainWindow):
         self.applyUiScale(self.scale_manager.global_scale, self.scale_manager.font_family, self.scale_manager.font_size)
         self.applyPageTheme()
         self._apply_logo()
+        apply_initial_window_geometry(self)
         # 所有主题和页面样式准备完成后再显示，避免启动首帧露出亮色外壳和暗色页面的混合状态。
         self.show()
         self._start_window_control_hotkeys()
@@ -353,10 +354,9 @@ class MainWindow(QMainWindow):
         return config.get("ui", "theme", fallback=self.config_manager.DEFAULT_THEME_LABEL)
 
     def currentUiScale(self):
-        # 全局缩放保存在 settings.ini 的 [ui] scale。
-        # 如果旧配置没有这个字段，UiScaleManager 会回退到 100%。
-        config = self.config_manager.load()
-        return UiScaleManager.clamp_global_scale(config.get("ui", "scale", fallback="96"))
+        return initial_ui_scale(
+            self.config_manager, self.screen(), persist=SMOKE_TEST_ARG not in sys.argv
+        )
 
     def currentFontFamily(self):
         # 字体选择保存在 settings.ini 的 [ui] font。
@@ -364,9 +364,8 @@ class MainWindow(QMainWindow):
         return config.get("ui", "font", fallback="default")
 
     def currentFontSize(self):
-        # 字体尺寸保存在 settings.ini 的 [ui] font_size，和界面缩放分开控制。
-        config = self.config_manager.load()
-        return UiScaleManager.clamp_font_size(config.get("ui", "font_size", fallback="10"))
+        # 全局字体与控件统一缩放；旧 font_size 不再单独叠加。
+        return UiScaleManager.BASE_FONT_PT
 
     def _init_proxy_toggle(self):
         """在标题栏保留原代理开关样式，改为控制主机模式。"""
@@ -885,7 +884,9 @@ class MainWindow(QMainWindow):
             btn = getattr(widgets, obj_name, None)
             if btn is not None:
                 btn.setFixedSize(scale.px(28), scale.px(28))
-                btn.setIconSize(QSize(scale.px(20), scale.px(20)))
+                # 标题栏图标共用逻辑尺寸，不能继续沿用旧关闭位图的 11px。
+                icon_side = scale.px(20)
+                btn.setIconSize(QSize(icon_side, icon_side))
         if hasattr(self, "proxyLabel"):
             self._apply_proxy_toggle_style()
 
@@ -1292,6 +1293,8 @@ class MainWindow(QMainWindow):
 
     def _on_sidebar_animation_finished(self, expanded):
         """在宽度动画结束后切换文本布局，避免展开过程中文字被压缩。"""
+        scale = self.scale_manager
+        self.ui.leftMenuBg.setFixedWidth(scale.px(scale.NAV_EXPANDED_WIDTH if expanded else scale.CHROME_EDGE))
         self._set_sidebar_compact(not expanded)
         if self.quick_settings_page is not None and self.quick_settings_page.isVisible():
             self.quick_settings_page.set_sidebar_resizing(False)
@@ -1313,7 +1316,8 @@ class MainWindow(QMainWindow):
             icon_label.setObjectName("sidebarMenuIcon")
             icon_label.setAttribute(Qt.WA_TransparentForMouseEvents)
             icon_label.setAlignment(Qt.AlignCenter)
-            icon_label.setGeometry((60 - icon_size) // 2, 0, icon_size, button.height())
+            side = self.scale_manager.px(icon_size)
+            icon_label.setGeometry((self.scale_manager.px(self.scale_manager.CHROME_EDGE) - side) // 2, 0, side, self.scale_manager.nav_row_height())
             icon_label.show()
             self._sidebar_icon_labels[button] = icon_label
 
@@ -1336,6 +1340,7 @@ class MainWindow(QMainWindow):
         参数：compact 为 True 时仅显示居中图标；False 时显示左侧图标和菜单文字。
         副作用：修改侧栏按钮动态属性和文本，并重新 polish 按钮以应用主题 QSS。
         """
+        self._sidebar_compact = bool(compact)
         for object_name in self._sidebar_icon_specs:
             button = getattr(widgets, object_name, None)
             if button is None:
@@ -1357,7 +1362,8 @@ class MainWindow(QMainWindow):
                 label.hide()
             else:
                 # 图标区域结束于 48px，标签占用右侧剩余空间且不覆盖按钮图标。
-                label.setGeometry(48, 0, max(1, button.width() - 54), button.height())
+                scale = self.scale_manager
+                label.setGeometry(scale.px(48), 0, max(1, scale.px(scale.NAV_EXPANDED_WIDTH - 48 - 6)), scale.nav_row_height())
                 label.show()
 
     def _update_sidebar_selection(self, active_button):
@@ -1433,7 +1439,6 @@ class MainWindow(QMainWindow):
         logo_file = "WB_Cyan_40.png" if is_light_theme(self.current_theme_name) else "WB_Blue_40.png"
         logo_path = BASE_DIR / "images" / "images" / "WB_Logo" / logo_file
         logo_path = logo_path.as_posix()
-        self.ui.topLogo.setFixedSize(40, 40)
         self.ui.topLogo.setStyleSheet(
             f'border-image: url("{logo_path}") 0 0 0 0 stretch stretch;'
             "background-color: transparent;"
@@ -1522,8 +1527,9 @@ class MainWindow(QMainWindow):
             btn.setIcon(QIcon())
             icon_label = getattr(self, "_sidebar_icon_labels", {}).get(btn)
             if icon_label is not None:
-                icon_label.setPixmap(themed_icon.pixmap(QSize(icon_size, icon_size)))
-                icon_label.setGeometry((60 - icon_size) // 2, 0, icon_size, btn.height())
+                side = self.scale_manager.px(icon_size)
+                icon_label.setPixmap(themed_icon.pixmap(QSize(side, side)))
+                icon_label.setGeometry((self.scale_manager.px(self.scale_manager.CHROME_EDGE) - side) // 2, 0, side, self.scale_manager.nav_row_height())
                 icon_label.show()
 
         # 刷新后只恢复当前堆栈页对应的主菜单选中态，避免重复追加选中 QSS。

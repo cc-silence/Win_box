@@ -89,6 +89,8 @@ class OpenWrtWifiScanner:
             session_id,
             str(workspace.remote_dir),
             cancel_event,
+            # 看门狗：SSH 中死没人来停时，超时后进程自杀，不无限写盘撑爆 /tmp。
+            max_runtime=max(300, duration + 120),
         )
         try:
             started = time.monotonic()

@@ -1,0 +1,8 @@
+
+BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key
+DC:FE:18:27:D1:A7, 2024-09-11 03:21:17, 2024-09-11 03:21:52,  6, 405, WPA2 WPA, CCMP, PSK, -48,      339,      113,   0.  0.  0.  0,  12, TP-LINK_D1A7, 
+
+Station MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ESSIDs
+F2:86:81:E4:36:8B, 2024-09-11 03:21:18, 2024-09-11 03:21:40,  -1,       99, DC:FE:18:27:D1:A7,
+62:EF:7C:62:FF:A6, 2024-09-11 03:21:26, 2024-09-11 03:21:44, -94,        4, DC:FE:18:27:D1:A7,
+

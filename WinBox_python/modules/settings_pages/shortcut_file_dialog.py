@@ -30,8 +30,7 @@ class ShortcutFileDialog(FramelessDialog):
         super().__init__(title, parent)
         self.target_type = target_type
         self.item = item
-        self.setMinimumSize(600, 430)
-        self.resize(650, 480)
+        self.set_scaled_size((600, 430), (650, 480))
         self._build_ui()
         if item:
             self._load_item(item)

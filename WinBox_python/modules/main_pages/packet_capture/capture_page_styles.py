@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from modules.config_manager import BASE_DIR, THEMES_DIR
-from modules.dialog_theme import combo_popup_stylesheet, extract_selector_property, replace_light_theme_qss_icons
+from modules.dialog_theme import combo_popup_stylesheet, spin_box_stylesheet, extract_selector_property, replace_light_theme_qss_icons
 from modules.icon_utils import generate_dark_icon_file
 from modules.main_pages.base_page_styles import (
     dark_base_page_stylesheet,
@@ -95,10 +95,16 @@ class CapturePageStyleManager:
         header_background = extract_selector_property(base, "QHeaderView::section", "background-color", "palette(button)")
         stylesheet = stylesheet.replace("__TABLE_HEADER_BG__", header_background)
         # 公共控件片段追加到末尾，复选框与下拉列表均与主窗口、设置窗口同源。
-        return f"{stylesheet}\n\n{combo_popup_stylesheet(light)}"
+        controls = combo_popup_stylesheet(light) + "\n" + spin_box_stylesheet(light)
+        if self.page.scale_manager is not None:
+            controls = self.page.scale_manager.scale_stylesheet(controls)
+        return f"{stylesheet}\n\n{controls}"
 
     def _apply_styles(self):
         page = self.page
+        if page.scale_manager is not None:
+            page.scale_manager.register_layout_tree(page)
+            page.scale_manager.apply_bound_metrics(page)
         if page.light_theme:
             dark_arrow_path = generate_dark_icon_file(
                 ":/icons/images/icons/cil-arrow-bottom.png",
@@ -116,6 +122,15 @@ class CapturePageStyleManager:
         # 初始化、主窗口主题和缩放入口可能给出同一份 QSS，避免重复 polish 整棵控件树。
         if page.styleSheet() != stylesheet:
             page.setStyleSheet(stylesheet)
+        from .vertical_tab_bar import VerticalTextTabBar
+        from .openwrt.access_point_table import AccessPointTable
+        from .crack.crack_target_table import CrackTargetTable
+        for tabs in page.findChildren(VerticalTextTabBar):
+            tabs.refresh_scale()
+        for table in page.findChildren(AccessPointTable):
+            table.refresh_scale()
+        for table in page.findChildren(CrackTargetTable):
+            table.refresh_scale()
         from modules.common_widgets.combo_box import CommonComboBox
         for combo in page.findChildren(CommonComboBox):
             combo.set_light_theme(page.light_theme)

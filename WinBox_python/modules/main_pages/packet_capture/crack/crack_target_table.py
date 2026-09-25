@@ -19,7 +19,9 @@ from modules.common_widgets.floating_feedback import FloatingFeedback
 from modules.common_widgets.checkbox_paint import CheckboxPaintController
 from modules.capture_services.privacy_mask import mask_text
 from modules.icon_utils import get_theme_icon
-from ..openwrt.privacy_header_view import EYE_COLOR_DARK, EYE_COLOR_LIGHT, EYE_MARGIN, EYE_SIZE, PrivacyHeaderView
+from modules.ui_scale_manager import UiScaleManager
+from modules.common_widgets.spaced_item_delegate import SpacedItemDelegate
+from ..openwrt.privacy_header_view import EYE_COLOR_DARK, EYE_COLOR_LIGHT, PrivacyHeaderView
 
 
 _STATUS_TEXT = {
@@ -39,7 +41,7 @@ _GROUP_ROLE = Qt.UserRole + 3
 _ROW_TONE_ROLE = Qt.UserRole + 5
 
 
-class ActiveTargetDelegate(QStyledItemDelegate):
+class ActiveTargetDelegate(SpacedItemDelegate):
     """活动行使用 QSS 调色板，选中和悬停均保留可读绿色。"""
 
     def initStyleOption(self, option, index):
@@ -188,6 +190,7 @@ class CrackTargetTable(QTreeWidget):
         super().__init__(parent)
         self.setColumnCount(len(self.HEADERS))
         self.setObjectName("crackTargetTable")
+        UiScaleManager.for_widget(self).bind_metrics(self, icon_size=18)
         self.setHeaderLabels(self.HEADERS)
         self.setAlternatingRowColors(True)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -260,6 +263,8 @@ class CrackTargetTable(QTreeWidget):
         self.model().rowsAboutToBeRemoved.connect(self._cancel_selection_band)
         self.verticalScrollBar().valueChanged.connect(self._update_selection_band)
         self.horizontalScrollBar().valueChanged.connect(self._update_selection_band)
+        self._base_column_widths = [self.columnWidth(i) for i in range(self.columnCount())]
+        self._column_scale = 100
         self._status_minimum_width = 112
         self._mac_width = 0
         header.sectionResized.connect(self._keep_column_widths)
@@ -277,8 +282,8 @@ class CrackTargetTable(QTreeWidget):
         option.features = QStyleOptionViewItem.HasDisplay | QStyleOptionViewItem.HasCheckIndicator
         indicator = self.style().subElementRect(QStyle.SE_ItemViewItemCheckIndicator, option, self)
         text_width = max(self.fontMetrics().horizontalAdvance(text) for text in _STATUS_TEXT.values())
-        self._status_minimum_width = max(112, text_width + indicator.width() + 16 + 16)
-        self._keep_column_widths(1, self.columnWidth(1), self.columnWidth(1))
+        scale = UiScaleManager.for_widget(self)
+        self._status_minimum_width = max(scale.px(112), text_width + indicator.width() + scale.px(32))
         self.initViewItemOption(option)
         option.features = QStyleOptionViewItem.HasDisplay
         metrics = self.fontMetrics()
@@ -288,13 +293,29 @@ class CrackTargetTable(QTreeWidget):
                          metrics.horizontalAdvance(option.text))
         content_width = self.style().sizeFromContents(
             QStyle.CT_ItemViewItem, option, QSize(text_width, metrics.height()), self).width()
-        # 原生标题居中绘制，眼睛槽需两侧等量留白以免与文字重叠。
-        header_width = self.header().sectionSizeHint(3) + 2 * (EYE_SIZE + EYE_MARGIN)
+        # 公共表头已在尺寸提示中包含随缩放变化的眼睛槽，不能重复预留。
+        header_width = self.header().sectionSizeHint(3)
         self._mac_width = max(content_width, header_width)
-        self.header().resizeSection(3, self._mac_width)
+        with QSignalBlocker(self.header()):
+            for column, width in enumerate(self._base_column_widths):
+                minimum = self.header().sectionSizeHint(column)
+                desired = max(round(width * scale.global_scale / 100), minimum)
+                if column == 1:
+                    desired = max(desired, self._status_minimum_width)
+                elif column == 3:
+                    desired = self._mac_width
+                self.setColumnWidth(column, desired)
+        self._column_scale = scale.global_scale
+        self.setIndentation(scale.px(12))
+
+    def refresh_scale(self):
+        """从逻辑列宽重算，不累计放大；保留用户手动调整的宽度。"""
+        self._update_column_widths()
 
     def _keep_column_widths(self, column, _old, width):
         """保留状态最小宽度，MAC 不接受外部列宽覆盖，其余列保持原样。"""
+        if column != 3:
+            self._base_column_widths[column] = width * 100 / self._column_scale
         if column == 1 and width < self._status_minimum_width:
             with QSignalBlocker(self.header()):
                 self.setColumnWidth(1, self._status_minimum_width)

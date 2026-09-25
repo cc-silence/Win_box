@@ -1,12 +1,13 @@
 """OpenWrt 常规抓包页右侧操作栏。"""
 
+from modules.common_widgets.spin_box import CommonSpinBox as QSpinBox
 from PySide6.QtCore import Qt, Signal
+from modules.ui_scale_manager import UiScaleManager
 from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -96,7 +97,6 @@ class CaptureToolPanel(QWidget):
         wps_row.setSpacing(6)
         self.wps_button = self._button(other_group, "开始秒 Pin", "wps")
         self.advanced_wps_button = create_page_text_button(other_group, "高级 Pin", "打开普通 Pin、秒 Pin和离线 Pin 参数窗口。")
-        self.advanced_wps_button.setFixedHeight(26)
         self.advanced_wps_button.clicked.connect(self.advancedWpsRequested)
         wps_row.addWidget(self.wps_button, 1)
         wps_row.addWidget(self.advanced_wps_button, 1)
@@ -115,7 +115,7 @@ class CaptureToolPanel(QWidget):
         # 跑出可用包时用户第一时间来这里取结果。
         self.open_dir_button = self._button(self, "打开包存储目录", "open_output_dir")
         # 该按钮比普通动作按钮高三分之一，在窄栏里更显眼，方便跑出结果后一眼找到。
-        self.open_dir_button.setFixedHeight(35)
+        UiScaleManager.for_widget(self).bind_metrics(self.open_dir_button, min_height=35)
         root.addWidget(self.open_dir_button)
         root.addStretch(1)
 
@@ -142,9 +142,6 @@ class CaptureToolPanel(QWidget):
             "open_output_dir": "打开已保存抓包结果的文件夹，按钮变绿表示已有可用结果。",
         }
         button = create_page_text_button(self, text, tips.get(action, text))
-        # 公共按钮 QSS 的 min-height 还会叠加边框和内边距；这里固定外部实际高度，
-        # 只压缩窄命令栏，不影响下载、更新等其他主页面按钮。
-        button.setFixedHeight(26)
         button.setProperty("captureAction", action)
         button.clicked.connect(
             lambda _checked=False, control=button: self.actionRequested.emit(

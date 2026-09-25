@@ -1,11 +1,12 @@
 """字典去重视图：复用跑包卡片和列表，只向常驻服务提交偏好及动作。"""
 
+from modules.common_widgets.spin_box import CommonSpinBox as QSpinBox
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, Slot
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QListWidgetItem, QProgressBar, QScrollArea,
-                               QSizePolicy, QSpacerItem, QSpinBox, QSplitter, QVBoxLayout, QWidget)
+                               QSizePolicy, QSpacerItem, QSplitter, QVBoxLayout, QWidget)
 
 from modules.common_widgets.bounce_scroll_area import BounceScrollArea
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
@@ -166,7 +167,8 @@ class WordlistToolsPage(QWidget):
             filter_layout.addWidget(label)
             spin.setObjectName("captureSpinBox")
             spin.setRange(0, 1048576)
-            spin.setMaximumWidth(90)
+            spin.set_compact_digits(2)
+            spin.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             spin.setToolTip("填写要保留的最短和最长位数，默认 8 和 64；超出范围的密码不写入结果。勾选“位数限制”后才生效。")
             filter_layout.addWidget(spin)
         self.filter_chinese = QCheckBox("去掉包含汉字的密码", card)
@@ -567,8 +569,8 @@ class WordlistToolsPage(QWidget):
                 self.inline_layout.addWidget(self.output_dir, 1)
                 self.inline_layout.addWidget(self.output_button)
                 self.inline_container.show()
-                self.performance.setMaximumWidth(120)
-                self.memory_mb.setMaximumWidth(120)
+                self.performance.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+                self.memory_mb.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         else:
             if self.performance.parent() is self.inline_container:
                 self.inline_layout.removeWidget(self.performance)
@@ -586,8 +588,8 @@ class WordlistToolsPage(QWidget):
                 set_row_visible(self.perf_row, True)
                 set_row_visible(self.mem_row, True)
                 set_row_visible(self.output_row, True)
-                self.performance.setMaximumWidth(16777215)
-                self.memory_mb.setMaximumWidth(16777215)
+                self.performance.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                self.memory_mb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             else:
                 set_row_visible(self.perf_row, True)
                 set_row_visible(self.mem_row, True)

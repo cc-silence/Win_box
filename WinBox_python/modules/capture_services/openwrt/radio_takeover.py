@@ -1,14 +1,15 @@
 """OpenWrt 无线接管事务：快照、临时关闭、恢复校验。
 
 只在目标频段没有空闲 radio、且用户已在主线程确认的前提下使用。实现原则：
-只用 `wifi down/up` 切换接口状态，不删除、不修改任何 UCI 配置；破坏性步骤之前
-必须先拿到无线快照；恢复失败必须给出可手动执行的恢复命令。
+新接管临时禁用原本启用的信号，结束后恢复 disabled 原值；旧记录仍按运行态恢复。
+破坏性步骤之前保存设备备份与本地恢复记录；恢复失败保留凭据，不声称已经恢复。
 """
 
 import json
 import time
 from dataclasses import dataclass, field
 from typing import Tuple
+from uuid import uuid4
 
 from modules.capture_services.openwrt.command_builder import quote_argument
 from modules.capture_services.openwrt.device_probe import read_iwdev_complete
@@ -22,6 +23,7 @@ class RadioTakeoverRecord:
     radio: str
     phy: str
     interfaces: Tuple[str, ...] = field(default_factory=tuple)
+    config_token: str = ""
 
 
 class OpenWrtRadioTakeover:
@@ -33,6 +35,49 @@ class OpenWrtRadioTakeover:
 
     def __init__(self, command_runner):
         self.command_runner = command_runner
+        self.pending_record = None
+        self._config_lua = None
+
+    def _config_command(self, action, record, cancel_event):
+        """执行设备内配置事务；输出仅含白名单状态，不传回配置或凭据。"""
+        from .signal_commands import signal_command, signal_probe_command, _LUA_BINS
+        if self._config_lua is None:
+            probe = self.command_runner.run("takeover_config_probe", signal_probe_command(), 20, cancel_event)
+            if probe.exit_code != 0 or probe.cancelled or probe.timed_out:
+                raise RuntimeError("信号接管依赖检查失败，未继续修改配置。")
+            data = json.loads(probe.stdout).get("result", {})
+            if not all(data.get(key) == 1 for key in ("lua", "uci", "ubus", "jsonc", "sha256sum")) or data.get("lua_bin") not in _LUA_BINS:
+                raise RuntimeError("信号接管缺少依赖，请在信号管理页检查安装后重试。")
+            self._config_lua = data["lua_bin"]
+        result = self.command_runner.run(action, signal_command(
+            action, self._config_lua, token=record.config_token, radio=record.radio), 60, cancel_event)
+        if result.exit_code != 0 or result.cancelled or result.timed_out:
+            raise RuntimeError("信号配置事务未完成，已保留恢复记录，请重新连接后核实。")
+        data = json.loads(result.stdout)
+        if data.get("ok") is not True:
+            from .signal_manager import _ERRORS
+            raise RuntimeError(_ERRORS.get(data.get("code"), "信号配置事务响应异常，恢复记录已保留。"))
+        expected = "prepared" if action == "takeover_prepare" else "committed"
+        if data.get("result", {}).get(expected) is not True:
+            raise RuntimeError("信号配置事务未返回完成凭据，已停止并保留现场。")
+
+    def prepare_config_takeover(self, phy, radio, session_id, cancel_event=None):
+        """先备份原始配置与运行接口；此步骤不禁用信号。"""
+        if self.pending_record is not None:
+            raise RuntimeError("上次信号接管尚未恢复，不能开始新的接管。")
+        record = RadioTakeoverRecord(str(session_id), radio, phy,
+            self._phy_interfaces(phy, "read_takeover_before", cancel_event), uuid4().hex)
+        self._config_command("takeover_prepare", record, cancel_event)
+        return record
+
+    def takeover_prepared(self, record, cancel_event=None):
+        """调用方先持久化 journal，再禁用原本启用的信号并核实接口消失。"""
+        self.pending_record = record
+        self._config_command("takeover_disable", record, cancel_event)
+        after = self._wait_phy_interfaces(record.phy, (), 15, "verify_takeover_down", cancel_event)
+        if after:
+            raise RuntimeError("信号禁用后仍有接口运行，已拒绝开始抓包并保留恢复记录。")
+        return record
 
     def snapshot_wireless(self, cancel_event=None):
         """只读抓取无线配置与接口快照，返回原始文本。
@@ -57,44 +102,52 @@ class OpenWrtRadioTakeover:
             raise RuntimeError("无线快照中没有无线配置，拒绝接管无线网卡。")
         return text
 
-    def resolve_radio(self, phy, snapshot_text, cancel_event=None):
+    def resolve_radio(self, phy, snapshot_text, cancel_event=None, expected_band=""):
         """把 phy（如 phy0）唯一映射到 UCI radio（如 radio0）。
 
         参数：phy 是 `iw dev` 中的编号；snapshot_text 是 snapshot_wireless 的结果。
-        返回值：radio 名。映射方式是比较内核设备路径与 UCI `path` 的末段；无法唯一
-        对应时抛出 RuntimeError，调用方不得继续。
+        返回值：radio 名。以同一快照中 `iw dev` 接口与 `wifi status` 的归属交集映射，
+        再与 UCI 频段交叉核对；无法唯一对应时拒绝，不能用设备路径猜测。
         """
 
         phy_name = str(phy or "").strip()
         if not phy_name.startswith("phy") or not phy_name[3:].isdigit():
             raise ValueError(f"无线 phy 名称不合法：{phy_name or '<空>'}")
-        result = self.command_runner.run(
-            "resolve_radio_device",
-            f"readlink -f /sys/class/ieee80211/{quote_argument(phy_name)}/device 2>/dev/null",
-            timeout=10,
-            cancel_event=cancel_event,
-        )
-        device_base = (result.stdout or "").strip().rstrip("/").split("/")[-1]
-        if result.exit_code != 0 or not device_base:
-            raise RuntimeError(f"无法识别 {phy_name} 的硬件路径，不能安全接管无线网卡。")
-        candidates = []
-        for line in (snapshot_text or "").splitlines():
-            line = line.strip()
-            if not line.startswith("wireless.radio"):
-                continue
-            if ".path=" not in line:
-                continue
-            left, _, right = line.partition("=")
-            radio = left.split(".")[1] if "." in left else ""
-            path_base = right.strip().strip("'\"").rstrip("/").split("/")[-1]
-            if radio.startswith("radio") and path_base == device_base:
-                candidates.append(radio)
+        phy_ifnames = {name for name, _mac in _parse_iwdev_interfaces(snapshot_text).get(phy_name, ())}
+        radio_ifnames = _parse_status_radio_ifnames(snapshot_text)
+        candidates = [radio for radio, ifnames in radio_ifnames.items()
+                      if phy_ifnames.intersection(ifnames)]
         unique = sorted(set(candidates))
         if len(unique) != 1:
             raise RuntimeError(
-                f"{phy_name} 无法唯一对应到无线 radio，不能安全接管无线网卡。"
+                f"{phy_name} 无法按运行接口唯一对应到无线 radio，不能安全接管无线网卡。"
             )
-        return unique[0]
+        radio = unique[0]
+        wanted = str(expected_band or "").strip().lower()
+        wanted = {"2.4g": "2g", "5g": "5g"}.get(wanted, wanted)
+        actual = _parse_uci_radio_bands(snapshot_text).get(radio, "")
+        if wanted and actual != wanted:
+            raise RuntimeError(
+                f"{phy_name} 对应 {radio}，但配置频段为 {actual or '未知'}，"
+                f"与任务频段 {wanted} 不一致，已拒绝接管。"
+            )
+        return radio
+
+    def resolve_phy(self, radio, snapshot_text):
+        """从接管前快照反查 radio 的 phy 与原运行接口；无法唯一对应时拒绝。"""
+        radio_name = str(radio or "").strip()
+        iwdev = _parse_iwdev_interfaces(snapshot_text)
+        radio_ifnames = _parse_status_radio_ifnames(snapshot_text).get(radio_name, set())
+        candidates = []
+        for phy, rows in iwdev.items():
+            matched = tuple(name for name, _mac in rows if name in radio_ifnames)
+            if matched:
+                candidates.append((phy, matched))
+        if len(candidates) != 1:
+            raise RuntimeError(
+                f"{radio_name or '<空>'} 无法按运行接口唯一反查无线 phy，恢复记录保持原样。"
+            )
+        return candidates[0]
 
     def takeover_phy(self, phy, radio, session_id, cancel_event=None):
         """临时关闭指定 radio 的全部无线接口，返回恢复凭据。
@@ -150,11 +203,26 @@ class OpenWrtRadioTakeover:
     def restore(self, record, cancel_event=None):
         """重新启用接管过的 radio 并校验业务接口回来。
 
-        参数：record 是 takeover_phy 返回的凭据。副作用：执行 `wifi up <radio>`；
-        无线接口重建需要数秒，因此轮询约 30 秒核对之前记下的接口名是否重现，缺失
-        则抛出带手动恢复命令的异常，调用方必须把原文展示给用户，不得吞掉。
+        参数：record 是 takeover_phy 返回的凭据。副作用：先按原路径恢复（配置
+        事务或 `wifi up <radio>`）；无线接口重建需要数秒，轮询约 30 秒核对之前
+        记下的接口名是否重现。部分设备上 reload 只改配置不重建接口（hostapd
+        收到新配置却不 Add interface），此时完整 down/up 一轮走另一条 netifd
+        路径再核一次；仍缺才抛出带恢复指引的异常，调用方必须把原文展示给用户，
+        不得吞掉。
         """
 
+        if getattr(record, "config_token", ""):
+            self._config_command("takeover_restore", record, cancel_event)
+            missing, recycled = self._verify_restored_interfaces(record, cancel_event)
+            if not missing:
+                if self.pending_record == record:
+                    self.pending_record = None
+                return True
+            raise RuntimeError(
+                "信号启用配置已恢复，但运行接口未完全回来"
+                + ("；期间又试了一次关闭再启用仍没回来" if recycled else "")
+                + "；恢复记录已保留，请到信号管理页点“重新启用”，"
+                  "仍不行请重启路由器后再刷新核对。")
         result = self.command_runner.run(
             "wifi_up_radio",
             f"wifi up {quote_argument(record.radio)}",
@@ -168,17 +236,53 @@ class OpenWrtRadioTakeover:
                 f"请保持设备在线并在路由器上手动执行 `wifi up {record.radio}`，"
                 "恢复后检查无线客户端是否重新上线。"
             )
+        missing, recycled = self._verify_restored_interfaces(record, cancel_event)
+        if not missing:
+            return True
+        raise RuntimeError(
+            f"{record.radio} 已重新启用，但以下接口未回来：{', '.join(missing)}"
+            + ("；期间又试了一次关闭再启用仍没回来" if recycled else "")
+            + "；请到信号管理页点“重新启用”，仍不行请重启路由器；"
+              "确认客户端重新上线后再继续抓包。"
+        )
+
+    def _verify_restored_interfaces(self, record, cancel_event):
+        """核对业务接口回来；缺席则完整 down/up 一轮再核一次。
+
+        返回 (缺失接口名列表, 是否走过 down/up)。down/up 命令本身失败不抛，
+        只影响返回标记，最终缺失结论不变；取消直接抛异常。
+        """
+
         current = self._wait_phy_interfaces(
             record.phy, record.interfaces, 30, "verify_takeover_restored", cancel_event
         )
         missing = [name for name in record.interfaces if name not in current]
-        if missing:
-            raise RuntimeError(
-                f"{record.radio} 已重新启用，但以下接口未回来：{', '.join(missing)}。"
-                f"请在路由器上检查无线状态，必要时手动执行 `wifi up {record.radio}`；"
-                "确认客户端重新上线后再继续抓包。"
-            )
-        return True
+        if not missing:
+            return [], False
+        recycled = self._recycle_radio(record, cancel_event)
+        current = self._wait_phy_interfaces(
+            record.phy, record.interfaces, 30, "verify_takeover_recycled", cancel_event
+        )
+        return [name for name in record.interfaces if name not in current], recycled
+
+    def _recycle_radio(self, record, cancel_event):
+        """完整关闭再启用 radio，走与 reload 不同的 netifd 路径；返回是否都成功。"""
+
+        ok = True
+        for action in ("down", "up"):
+            try:
+                result = self.command_runner.run(
+                    f"wifi_{action}_retry",
+                    f"wifi {action} {quote_argument(record.radio)}",
+                    timeout=60,
+                    cancel_event=cancel_event,
+                )
+            except Exception:
+                return False
+            if result.cancelled:
+                raise RuntimeError("无线接管等待已取消。")
+            ok = ok and not result.timed_out and result.exit_code == 0
+        return ok
 
     def audit_restore(self, record, cancel_event=None):
         """恢复完成后只读自检：把该 radio 的 UCI 状态和当前运行接口对账。
@@ -255,8 +359,10 @@ class OpenWrtRadioTakeover:
 
         参数：want 是期望的接口名元组（关闭时传空元组，恢复时传接管前记录）；
         timeout_seconds 是总等待秒数。返回值：最后一轮读到的接口元组。关闭验证期望
-        为空，dump 多次确认缺失也视为已清空；恢复验证缺失则抛异常。取消时抛
-        出取消异常，不返回半截结论。
+        为空，dump 多次确认缺失也视为已清空；恢复等待时 phy 短暂缺席只视为“还没
+        回来”（恢复命令刚下发、接口重建中，`iw dev` 本来就不列出零接口 phy），
+        按空集合继续等到超时，只有超时仍缺席才由调用方按“未完全回来”报错。
+        取消与读取失败（非缺席）仍直接抛出，不返回半截结论。
         """
 
         deadline = time.monotonic() + max(1, int(timeout_seconds))
@@ -264,9 +370,16 @@ class OpenWrtRadioTakeover:
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("无线接管等待已取消。")
-            last = self._phy_interfaces(
-                phy, command_name, cancel_event, missing_as_empty=not want
-            )
+            try:
+                last = self._phy_interfaces(
+                    phy, command_name, cancel_event, missing_as_empty=not want
+                )
+            except RuntimeError as exc:
+                if f"在路由器上找不到 {phy}" not in str(exc):
+                    raise
+                # 到此的只有恢复/回滚等待分支（关闭等待缺席已视为清空不抛）：
+                # phy 缺席只是接口还没重建好，按空集合继续等，超时由调用方定论。
+                last = ()
             # 按集合比较：接口出现顺序不影响结论，避免顺序抖动导致等满超时。
             if set(last) == set(want):
                 return last
@@ -382,3 +495,43 @@ def _parse_status_ifnames(text):
             if section and ifname:
                 mapping[section] = ifname
     return mapping
+
+
+def _parse_status_radio_ifnames(text):
+    """解析 `wifi status`，返回 {radio: {ifname}}；无完整归属时返回空集合。"""
+    payload = text.split("__WINBOX_SNAP_WIFISTATUS__")[-1]
+    result = {}
+    try:
+        data = json.loads(payload)
+    except (ValueError, AttributeError):
+        return result
+    for radio, status in data.items() if isinstance(data, dict) else ():
+        if not isinstance(radio, str) or not isinstance(status, dict):
+            continue
+        names = {str(item.get("ifname")) for item in (status.get("interfaces") or ())
+                 if isinstance(item, dict) and item.get("ifname")}
+        result[radio] = names
+    return result
+
+
+def _parse_uci_radio_bands(text):
+    """解析 wifi-device 的 band/hwmode，返回 {radio: 2g/5g/6g/空}。"""
+    radios = {}
+    for raw in (text or "").split("__WINBOX_SNAP_IWDEV__", 1)[0].splitlines():
+        line = raw.strip()
+        if not line.startswith("wireless.radio") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        rest = key[len("wireless."):]
+        radio, dot, prop = rest.partition(".")
+        if not radio.startswith("radio"):
+            continue
+        if not dot and value.strip() == "wifi-device":
+            radios.setdefault(radio, "")
+            continue
+        val = value.strip().strip("'\"").lower()
+        if prop == "band" and val in {"2g", "5g", "6g"}:
+            radios[radio] = val
+        elif prop == "hwmode" and not radios.get(radio):
+            radios[radio] = "5g" if val == "11a" else "2g" if val == "11g" else ""
+    return radios

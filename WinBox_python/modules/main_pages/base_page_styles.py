@@ -62,6 +62,9 @@ def inject_font_points(stylesheet, title_pt, header_pt, body_pt, scale_manager):
     """
     mini = mini_button_size(scale_manager)
     family = font_family(scale_manager)
+    # 固定尺寸先从原始模板转换；字号和小按钮占位符已是缩放后的值，随后再注入。
+    if scale_manager is not None:
+        stylesheet = scale_manager.scale_stylesheet(stylesheet)
     return (
         stylesheet.replace("__TITLE_PT__", str(title_pt))
         .replace("__HEADER_PT__", str(header_pt))

@@ -105,7 +105,8 @@ class IdlePolicyTests(unittest.TestCase):
         messages = Mock()
         self.assertEqual(self.backend._find_scan_radio("2.4G", Event(), 6, False, messages), "phy1")
         self.assertIn("同信道 6", messages.call_args.args[0])
-        self.assertIsNone(self.backend._maybe_takeover(None, "s", "phy1", {}, Event(), target_channel=6))
+        with self.assertRaises(RuntimeError):
+            self.backend._maybe_takeover(None, "s", "phy1", {}, Event(), target_channel=6)
         self.assertEqual(self.backend._maybe_takeover(
             None, "s", "phy1", {"allow_radio_takeover": True}, Event(),
             target_channel=11, message_callback=messages,
@@ -346,13 +347,16 @@ class SettingsAndPageTests(unittest.TestCase):
                         openwrt_tab=SimpleNamespace(connection_settings=lambda: {"idle_radio_only": True}),
                         _require_feature_dependencies=Mock(return_value=False),
                         _blocked_by_same_band=Mock(return_value=False),
-                        _pmkid_takeover_need=Mock(side_effect=AssertionError("stale snapshot")),
-                        _needs_radio_takeover=Mock(side_effect=AssertionError("stale snapshot")),
                         info_panel=Mock(),
                     )
+                    from types import MethodType as _MethodType
+
+                    page._launch_handshake_with_probe_result = _MethodType(
+                        PacketCapturePage._launch_handshake_with_probe_result, page)
                     with patch(PAGE + ".ConfirmDialog") as dialog, patch(PAGE + ".confirm_radio_takeover") as takeover:
                         dialog.Accepted = 1
                         dialog.return_value.exec.return_value = int(accepted)
+                        dialog.return_value.remember_checked = False
                         getattr(PacketCapturePage, "_start_openwrt_" + kind)(page)
                     takeover.assert_not_called()
                     start = (page.capture_service.capture_openwrt_pmkid_async if kind == "pmkid"

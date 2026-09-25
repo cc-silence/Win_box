@@ -70,11 +70,12 @@ class UIFunctions:
         if enable:
             # 获取宽度
             width = self.ui.leftMenuBg.width()
-            maxExtend = Settings.MENU_WIDTH
-            standard = 60
+            scale = self.scale_manager
+            maxExtend = scale.px(scale.NAV_EXPANDED_WIDTH)
+            standard = scale.px(scale.CHROME_EDGE)
 
             # 设置最大宽度
-            if width == 60:
+            if width == standard:
                 widthExtended = maxExtend
             else:
                 widthExtended = standard
@@ -90,7 +91,7 @@ class UIFunctions:
                 "btn_software_download", "btn_software_update", "btn_new",
                 "quickCommandBtn", "settingBtn",
             ]
-            if width != 60:  # 当前展开 → 即将折叠
+            if width != standard:  # 当前展开 → 即将折叠
                 for name in sidebar_btn_names:
                     btn = getattr(self.ui, name, None)
                     if btn is not None:
@@ -102,6 +103,7 @@ class UIFunctions:
                     compact_handler(True)
 
             # 动画
+            self.ui.leftMenuBg.setMaximumWidth(maxExtend)
             self.animation = QPropertyAnimation(self.ui.leftMenuBg, b"minimumWidth")
             self.animation.setDuration(Settings.TIME_ANIMATION)
             self.animation.setStartValue(width)

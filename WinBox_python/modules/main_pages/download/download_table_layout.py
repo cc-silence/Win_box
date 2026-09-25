@@ -22,6 +22,7 @@ class DownloadTableLayoutManager:
 
     def __init__(self, page):
         self._page = page
+        self._logical_widths = None
 
     def apply_scale(self):
         """按当前缩放比例刷新表格、按钮和右侧信息区尺寸。"""
@@ -29,6 +30,8 @@ class DownloadTableLayoutManager:
         scale = page.scale_manager
         if scale is None:
             return
+        scale.publish(page)
+        scale.apply_bound_metrics(page)
         # 分类行使用线框展开符 + 文件夹的组合图标，需要比软件行图标略宽。
         # 软件行自己的 QLabel 仍保持 26px，避免改变下载项行的布局。
         page.table.setIconSize(QSize(scale.px(56), scale.px(32)))
@@ -62,29 +65,26 @@ class DownloadTableLayoutManager:
             button.setIconSize(QSize(scale.px(18), scale.px(18)))
             button.setMinimumSize(QSize(scale.px(34), scale.px(32)))
         page.style_mgr._apply_styles()
+        page._row_builder.refresh_software_name_icons()
 
     def apply_default_column_widths(self):
         """按默认值和用户保存值设置表格列宽。"""
         page = self._page
         scale = page.scale_manager
         px = scale.px if scale is not None else lambda value: value
-        saved_widths = self.load_column_widths()
-        defaults = {
-            0: px(220),
-            1: px(75),
-            2: px(75),
-            3: px(220),
-            4: px(70),
-            5: px(70),
-            6: px(250),
-        }
+        if self._logical_widths is None:
+            self._logical_widths = {0: 220, 1: 75, 2: 75, 3: 220, 4: 70, 5: 70, 6: 250}
+            self._logical_widths.update(self.load_column_widths())
+        widths = {column: px(width) for column, width in self._logical_widths.items()}
         page._applying_column_widths = True
         try:
+            header = page.table.horizontalHeader()
+            header.setMinimumSectionSize(px(60))
+            header.set_preferred_widths(widths, {0: px(60), 3: px(60), 6: px(250)})
             # 先设置固定列，避免架构/下载方式控件的尺寸测量反过来挤压可调列。
             column_order = (1, 2, 4, 5, 0, 3, 6)
             for column in column_order:
-                default_width = defaults[column]
-                page.table.setColumnWidth(column, saved_widths.get(column, default_width))
+                page.table.setColumnWidth(column, widths[column])
             self.fill_remaining_table_width()
         finally:
             page._applying_column_widths = False
@@ -107,8 +107,8 @@ class DownloadTableLayoutManager:
         if not config.has_section(section):
             return {}
         # 旧版本曾把自动补齐后的宽度写入配置，不能当成用户自定义宽度恢复。
-        # 第 3 版为状态列预留更多空间；旧版保存的窄状态列不能覆盖新布局。
-        if config.get(section, "widths_version", fallback="") != "3":
+        # 第 4 版保存 100% 逻辑宽度；旧像素宽度可能是自动压缩结果，恢复默认值。
+        if config.get(section, "widths_version", fallback="") != "4":
             return {}
         widths = {}
         for column in page._resizable_columns:
@@ -131,6 +131,11 @@ class DownloadTableLayoutManager:
             or logical_index not in page._resizable_columns
         ):
             return
+        if self._logical_widths is not None:
+            scale = page.scale_manager.global_scale if page.scale_manager else 100
+            self._logical_widths[logical_index] = max(40, round(new_size * 100 / scale))
+            px = page.scale_manager.px if page.scale_manager else lambda value: value
+            header.set_preferred_widths({column: px(width) for column, width in self._logical_widths.items()})
         # 软件或文件名列被手动调整后，状态列仍需贴住表格最右侧。
         QTimer.singleShot(0, self.fill_remaining_table_width)
         page._column_width_save_timer.start(400)
@@ -142,7 +147,8 @@ class DownloadTableLayoutManager:
         section = "software_download_table"
         if not config.has_section(section):
             config.add_section(section)
-        config.set(section, "widths_version", "3")
+        config.set(section, "widths_version", "4")
         for column in page._resizable_columns:
-            config.set(section, f"column_{column}", str(page.table.columnWidth(column)))
+            if self._logical_widths is not None:
+                config.set(section, f"column_{column}", str(self._logical_widths[column]))
         page.config_manager.save(config)

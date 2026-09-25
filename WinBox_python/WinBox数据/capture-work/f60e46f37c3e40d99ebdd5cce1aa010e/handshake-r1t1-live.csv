@@ -1,0 +1,9 @@
+
+BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key
+42:03:7B:CC:46:C4, 2024-09-11 02:41:35, 2024-09-11 02:44:16,  1, 360, WPA2, CCMP, PSK, -61,     1423,     1856,   0.  0.  0.  0,  15, 我家卫生间, 
+
+Station MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ESSIDs
+36:3E:72:EA:56:B7, 2024-09-11 02:41:35, 2024-09-11 02:44:16, -70,     3496, 42:03:7B:CC:46:C4,
+60:7E:A4:4C:24:70, 2024-09-11 02:41:35, 2024-09-11 02:44:16, -69,     2327, 42:03:7B:CC:46:C4,
+04:E2:29:57:C9:6A, 2024-09-11 02:41:57, 2024-09-11 02:44:03, -71,     1945, 42:03:7B:CC:46:C4,
+

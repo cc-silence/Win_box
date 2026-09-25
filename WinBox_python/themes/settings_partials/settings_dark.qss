@@ -39,9 +39,9 @@ QToolTip {
 	border: none;
 }
 
-#settingsTitleButtons .QPushButton {
+#settingsTitleButtons QPushButton#settingsCloseBtn {
 	background-color: transparent;
-	background-image: url(:/icons/images/icons/icon_close.png);
+	background-image: none;
 	background-position: center;
 	background-repeat: no-repeat;
 	border: none;
@@ -54,18 +54,18 @@ QToolTip {
 	max-height: 28px;
 }
 
-#settingsTitleButtons .QPushButton:hover {
+#settingsTitleButtons QPushButton#settingsCloseBtn:hover {
 	background-color: #24282e;
-	background-image: url(:/icons/images/icons/icon_close.png);
+	background-image: none;
 	background-position: center;
 	background-repeat: no-repeat;
 	border: none;
 	border-radius: 4px;
 }
 
-#settingsTitleButtons .QPushButton:pressed {
+#settingsTitleButtons QPushButton#settingsCloseBtn:pressed {
 	background-color: rgb(23, 26, 30);
-	background-image: url(:/icons/images/icons/icon_close.png);
+	background-image: none;
 	background-position: center;
 	background-repeat: no-repeat;
 	border: none;
@@ -409,9 +409,8 @@ QFrame#settingsSeparator {
 
 QLineEdit,
 QComboBox,
-QSpinBox,
-QDoubleSpinBox,
-QTextEdit {
+QTextEdit,
+QTreeWidget#settingsListPanel {
 	min-height: 28px;
 	padding-left: 8px;
 	border-radius: 5px;
@@ -422,6 +421,9 @@ QTextEdit {
 
 QTextEdit {
 	padding: 8px;
+}
+QTreeWidget#settingsListPanel {
+	padding: 0;
 }
 
 QTextEdit#settingsMessageText {
@@ -500,8 +502,6 @@ QMenu::item:selected {
 	color: rgb(255, 255, 255);
 }
 
-QLineEdit#pathInput,
-QLineEdit#settingsPathInput,
 QTextEdit#settingsCodeInput {
 	font-family: "Consolas", "Courier New";
 	letter-spacing: 0px;
@@ -514,65 +514,12 @@ QLineEdit#settingsProxyInput:disabled,
 QLineEdit#settingsPathInput:disabled,
 QLineEdit#settingsNameInput:disabled,
 QTextEdit#settingsCodeInput:disabled,
-QSpinBox:disabled,
-QDoubleSpinBox:disabled,
 QTextEdit:disabled {
 	background-color: #111315;
 	border: 1px solid #2a2f36;
 	color: #8f9aaa;
 }
 
-QSpinBox,
-QDoubleSpinBox {
-	padding-right: 22px;
-}
-
-QSpinBox#settingsScaleSpinBox {
-	background-color: #181b1f;
-}
-
-QSpinBox::up-button,
-QDoubleSpinBox::up-button {
-	subcontrol-origin: border;
-	subcontrol-position: top right;
-	width: 20px;
-	border-left: 2px solid rgb(64, 71, 88);
-	border-bottom: 1px solid rgb(64, 71, 88);
-	background-color: rgb(52, 59, 72);
-	border-top-right-radius: 3px;
-}
-
-QSpinBox::down-button,
-QDoubleSpinBox::down-button {
-	subcontrol-origin: border;
-	subcontrol-position: bottom right;
-	width: 20px;
-	border-left: 2px solid rgb(64, 71, 88);
-	border-top: 1px solid rgb(64, 71, 88);
-	background-color: rgb(52, 59, 72);
-	border-bottom-right-radius: 3px;
-}
-
-QSpinBox::up-button:hover,
-QSpinBox::down-button:hover,
-QDoubleSpinBox::up-button:hover,
-QDoubleSpinBox::down-button:hover {
-	background-color: rgb(57, 65, 80);
-}
-
-QSpinBox::up-arrow,
-QDoubleSpinBox::up-arrow {
-	image: url(:/icons/images/icons/cil-caret-top.png);
-	width: 10px;
-	height: 10px;
-}
-
-QSpinBox::down-arrow,
-QDoubleSpinBox::down-arrow {
-	image: url(:/icons/images/icons/cil-caret-bottom.png);
-	width: 10px;
-	height: 10px;
-}
 
 QComboBox {
 	padding: 5px;

@@ -32,10 +32,7 @@ def build_shortcut_command_page(window):
     file_button = create_settings_navigation_tab(
         "常用文件列表", switcher, "切换到快捷弹窗中的常用文件、文件夹和分组管理页。",
     )
-    # 二级页面入口按内容区固定宽度排列，右侧留白明确表示导航而非操作按钮。
-    button_width = window.scale_manager.px(144)
-    command_button.setFixedWidth(button_width)
-    file_button.setFixedWidth(button_width)
+    # 标签宽度由公共控件按文字、状态点和主题内边距测量，右侧保留弹性空白。
     group = QButtonGroup(page)
     group.setExclusive(True)
     group.addButton(command_button, 0)

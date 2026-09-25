@@ -166,6 +166,8 @@ class OpenWrtPmkidCapture:
             session_id,
             str(workspace.remote_dir),
             cancel_event,
+            # 看门狗：SSH 中死没人来停时，超时后进程自杀，不无限写盘撑爆 /tmp。
+            max_runtime=max(600, duration + 300),
         )
         # 无新数据超时只说明本任务文件未增长，不能推断空域或内容已完成；
         # 0 表示关闭该功能。计时从首次见到非零文件开始，从未有数据则跑满全程。
@@ -370,6 +372,8 @@ class OpenWrtPmkidCapture:
             f"{session_id}-probe",
             str(workspace.remote_dir),
             cancel_event,
+            # 探针窗口仅 6 秒，看门狗纯防 SSH 中死后残留。
+            max_runtime=120,
         )
         alive = False
         try:

@@ -1,0 +1,89 @@
+===== iw-dev =====
+<空>
+
+===== ip-link =====
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000\    link/ether a8:15:4d:64:b3:86 brd ff:ff:ff:ff:ff:ff
+3: eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000\    link/ether a8:15:4d:64:b3:85 brd ff:ff:ff:ff:ff:ff
+7: br-lan: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default qlen 1000\    link/ether a8:15:4d:64:b3:85 brd ff:ff:ff:ff:ff:ff
+8: eth1.1@eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue master br-lan state UP mode DEFAULT group default qlen 1000\    link/ether a8:15:4d:64:b3:85 brd ff:ff:ff:ff:ff:ff
+9: eth0.2@eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default qlen 1000\    link/ether a8:15:4d:64:b3:86 brd ff:ff:ff:ff:ff:ff
+10: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DORMANT group default qlen 1000\    link/ether 44:ae:ab:00:aa:16 brd ff:ff:ff:ff:ff:ff
+
+===== wireless-procs =====
+1534 root      4296 S    /usr/sbin/hostapd -s -g /var/run/hostapd/global
+ 1535 root      4308 S    /usr/sbin/wpa_supplicant -n -s -g /var/run/wpa_supplicant/global
+
+===== dmesg =====
+[101059.532957] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101077.964934] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101110.733065] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101112.780926] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101113.805165] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101138.381233] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101160.908999] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101163.980705] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101165.004979] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101199.823598] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101210.061052] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101226.446778] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101267.405055] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101289.932697] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101295.052961] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101309.388842] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101353.420918] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101365.708803] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101387.212940] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101389.260700] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101466.061311] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101484.492698] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[101617.612924] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[101623.757124] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[102110.157078] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is down
+[103483.340613] Atheros AR8216/AR8236/AR8316 mdio.0:00: Port 4 is up
+[105274.033232] device wbmon5e16e6e5 entered promiscuous mode
+[105514.532450] device wlan1 left promiscuous mode
+[105514.532569] br-lan: port 2(wlan1) entered disabled state
+[105521.221851] device wbmonfe3ea115 entered promiscuous mode
+
+===== logread =====
+Sun Nov 23 14:09:53 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy This certificate has not been activated yet
+Sun Nov 23 14:09:53 2025 daemon.err dnscrypt-proxy[3085]: dnscrypt-proxy No useable certificates found
+Sun Nov 23 14:14:53 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Refetching server certificates
+Sun Nov 23 14:14:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Server certificate with serial #2026010501 received
+Sun Nov 23 14:14:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy This certificate has not been activated yet
+Sun Nov 23 14:14:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Server certificate with serial #2026010502 received
+Sun Nov 23 14:14:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy This certificate has not been activated yet
+Sun Nov 23 14:14:54 2025 daemon.err dnscrypt-proxy[3085]: dnscrypt-proxy No useable certificates found
+Sun Nov 23 14:19:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Refetching server certificates
+Sun Nov 23 14:19:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Server certificate with serial #2026010501 received
+Sun Nov 23 14:19:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy This certificate has not been activated yet
+Sun Nov 23 14:19:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Server certificate with serial #2026010502 received
+Sun Nov 23 14:19:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy This certificate has not been activated yet
+Sun Nov 23 14:19:54 2025 daemon.err dnscrypt-proxy[3085]: dnscrypt-proxy No useable certificates found
+Sun Nov 23 14:24:54 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Refetching server certificates
+Sun Nov 23 14:24:55 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Server certificate with serial #2026010501 received
+Sun Nov 23 14:24:55 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy This certificate has not been activated yet
+Sun Nov 23 14:24:55 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Server certificate with serial #2026010502 received
+Sun Nov 23 14:24:55 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy This certificate has not been activated yet
+Sun Nov 23 14:24:55 2025 daemon.err dnscrypt-proxy[3085]: dnscrypt-proxy No useable certificates found
+Sun Nov 23 14:25:22 2025 authpriv.info dropbear[7608]: Child connection from 192.168.11.123:53320
+Sun Nov 23 14:25:23 2025 authpriv.info dropbear[7608]: Exit before auth from <192.168.11.123:53320>: Error reading: Connection reset by peer
+Sun Nov 23 14:25:24 2025 authpriv.info dropbear[7609]: Child connection from 192.168.11.123:53325
+Sun Nov 23 14:25:25 2025 authpriv.notice dropbear[7609]: Password auth succeeded for 'root' from 192.168.11.123:53325
+Sun Nov 23 14:25:59 2025 kern.info kernel: [105274.033232] device wbmon5e16e6e5 entered promiscuous mode
+Sun Nov 23 14:29:55 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Refetching server certificates
+Sun Nov 23 14:29:55 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Server certificate with serial #2026010501 received
+Sun Nov 23 14:29:55 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy This certificate has not been activated yet
+Sun Nov 23 14:29:55 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy Server certificate with serial #2026010502 received
+Sun Nov 23 14:29:55 2025 daemon.info dnscrypt-proxy[3085]: dnscrypt-proxy This certificate has not been activated yet
+Sun Nov 23 14:29:55 2025 daemon.err dnscrypt-proxy[3085]: dnscrypt-proxy No useable certificates found
+Sun Nov 23 14:29:59 2025 daemon.notice hostapd: Remove interface 'wlan1'
+Sun Nov 23 14:29:59 2025 daemon.notice hostapd: wlan1: interface state ENABLED->DISABLED
+Sun Nov 23 14:29:59 2025 daemon.notice hostapd: wlan1: AP-DISABLED
+Sun Nov 23 14:29:59 2025 daemon.notice hostapd: wlan1: CTRL-EVENT-TERMINATING
+Sun Nov 23 14:29:59 2025 daemon.notice hostapd: nl80211: deinit ifname=wlan1 disabled_11b_rates=0
+Sun Nov 23 14:29:59 2025 kern.info kernel: [105514.532450] device wlan1 left promiscuous mode
+Sun Nov 23 14:29:59 2025 kern.info kernel: [105514.532569] br-lan: port 2(wlan1) entered disabled state
+Sun Nov 23 14:29:59 2025 daemon.notice netifd: Network device 'wlan1' link is down
+Sun Nov 23 14:30:06 2025 kern.info kernel: [105521.221851] device wbmonfe3ea115 entered promiscuous mode

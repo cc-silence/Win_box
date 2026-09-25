@@ -141,7 +141,8 @@
       "notes": "使用 SDelete 对虚拟机内各磁盘的空闲空间进行清零，帮助压缩虚拟磁盘文件。会长时间占用磁盘，完成后脚本会自动关机。",
       "arguments": "",
       "working_dir": "{APP_DIR}\\user_scripts\\setting",
-      "admin_required": true,
+      "admin_required": false,
+      "pass_caller_desktop": false,
       "sort_order": 10
     },
     {
@@ -154,7 +155,8 @@
       "notes": "检测 VirtualBox 或 VMware 的虚拟磁盘管理工具，输入 .vdi 或 .vmdk 文件路径后压缩虚拟磁盘空闲空间。",
       "arguments": "",
       "working_dir": "{APP_DIR}\\user_scripts\\setting",
-      "admin_required": true,
+      "admin_required": false,
+      "pass_caller_desktop": false,
       "sort_order": 11
     },
     {

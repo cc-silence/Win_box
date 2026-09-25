@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from modules.common_widgets.spaced_item_delegate import SpacedItemDelegate
+from modules.ui_scale_manager import UiScaleManager
 from modules.main_pages.page_action_buttons import create_page_icon_button, create_page_text_button
 from modules.main_pages.packet_capture.ui_helpers import (
     create_capture_card,
@@ -152,6 +154,8 @@ class DictionaryListWidget(_LocalDictionaryDrop, QListWidget):
 
     def __init__(self, parent, add_paths, *, can_edit=None):
         super().__init__(parent)
+        self.setItemDelegate(SpacedItemDelegate(self))
+        UiScaleManager.for_widget(self).bind_metrics(self, icon_size=18)
         self._add_paths = add_paths
         self._edit_allowed = can_edit
 
@@ -211,6 +215,8 @@ class DictionaryTableWidget(_LocalDictionaryDrop, QTreeWidget):
 
     def __init__(self, parent, add_paths, *, can_edit=None):
         super().__init__(parent)
+        self.setItemDelegate(SpacedItemDelegate(self))
+        UiScaleManager.for_widget(self).bind_metrics(self, icon_size=18)
         self._add_paths = add_paths
         self._edit_allowed = can_edit
         # 拖出列表的放下按复制处理，源行只在列表内部成功重排时才移动；

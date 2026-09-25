@@ -64,8 +64,7 @@ class CommandItemDialog(FramelessDialog):
 
     def _setup_ui(self):
         """使用常用设置同款滚动表单和启动选项区构建编辑界面。"""
-        self.setMinimumSize(700, 560)
-        self.resize(780, 660)
+        self.set_scaled_size((700, 560), (780, 660))
         scroll_area, form_frame, form_layout = create_settings_scroll_page(
             self,
             spacing=10,

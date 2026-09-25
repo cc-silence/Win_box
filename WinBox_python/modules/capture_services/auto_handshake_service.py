@@ -241,10 +241,16 @@ class AutoHandshakeService(QObject):
         title = _STAGES.get(stage, "自动抓包")
         if not isinstance(update, AutoScanProgress) and update.target_total:
             title += f" {update.target_index + 1}/{update.target_total}"
+        current_bssid = str(getattr(update, "target_bssid", "") or "").strip().upper()
+        if current_bssid:
+            capturing = (current_bssid,)
+        else:
+            capturing = owner.openwrt_snapshot.capturing_bssids
         owner.openwrt_backend.snapshot = replace(
             owner.openwrt_snapshot, auto_stage=stage,
             progress=CaptureProgress(title, update.elapsed, update.total,
                                      f"本次授权 {len(self._request.authorized)} 个；有限单轮。", not bool(update.total)),
+            capturing_bssids=capturing,
         )
         owner.openwrtSnapshotChanged.emit(owner.openwrt_snapshot)
 
@@ -295,6 +301,7 @@ class AutoHandshakeService(QObject):
         owner.openwrt_backend.snapshot = replace(
             snapshot, auto_stage="finished", auto_outcome=outcome, auto_summary=summary,
             auto_skipped=tuple((s.bssid, s.reason) for s in plan.skipped), cleanup_errors=errors,
+            capturing_bssids=(),
         )
         # 结果已写入快照；finish 的状态信号一次回放终态，避免回放途中又被取消。
         session_id = self._session_id

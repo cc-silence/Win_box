@@ -19,6 +19,7 @@ from modules.icon_utils import get_theme_icon
 from modules.platform_services.file_icon_provider import FileIconProvider
 from modules.common_widgets.common_dialogs import MessageDialog
 from modules.shortcut_files.shortcut_file_executor import ShortcutFileExecutor
+from modules.ui_scale_manager import UiScaleManager
 
 
 class QuickLauncherDialog(FramelessDialog):
@@ -39,6 +40,10 @@ class QuickLauncherDialog(FramelessDialog):
         """
         super().__init__("快捷启动", None, translucent_background=True)
         self.runtime = runtime
+        config = runtime.config_manager.load()
+        self.scale_manager = UiScaleManager(config.getint("ui", "scale", fallback=100),
+                                           config.get("ui", "font", fallback="default"))
+        self.scale_manager.publish(self)
         self.command_manager = CommandItemsManager()
         self.file_manager = ShortcutFilesManager()
         self.file_icon_provider = FileIconProvider()
@@ -54,7 +59,7 @@ class QuickLauncherDialog(FramelessDialog):
         # 导致组窗口关闭后无法返回原快捷窗口。这里改为 Qt.Tool，并由 focusOutEvent
         # 自己处理点击外部隐藏逻辑。
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool)
-        self.setMinimumSize(760, 480)
+        self.setMinimumSize(self.scale_manager.px(760), self.scale_manager.px(480))
         self.resize(920, 640)
         self._build_ui()
         self._apply_brand_icon("默认主题")
@@ -153,6 +158,15 @@ class QuickLauncherDialog(FramelessDialog):
         self.search_edit.textChanged.connect(self._refresh_view)
         self.content_layout.addWidget(switcher)
         self.content_layout.addWidget(self.grid_scroll, 1)
+        scale = self.scale_manager
+        scale.bind_metrics(self.title_bar, fixed_height=52)
+        scale.bind_metrics(self.main_button, fixed_size=(44, 44), icon_size=34)
+        scale.bind_metrics(self.search_surface, fixed_height=36)
+        scale.bind_metrics(self.search_icon, fixed_size=(22, 22), icon_size=16)
+        scale.bind_layout(self.title_bar_layout, margins=(16, 0, 10, 0))
+        scale.bind_layout(search_layout, margins=(8, 0, 8, 0), spacing=6)
+        scale.bind_layout(self.content_layout, margins=(16, 0, 16, 14), spacing=6)
+        scale.bind_layout(switcher_layout, margins=(0, 0, 0, 0), spacing=6)
 
     def _refresh_placeholder(self):
         """读取当前快捷键并刷新搜索框提示文字，让用户知道如何打开此窗口和自定义配置。"""
@@ -177,13 +191,20 @@ class QuickLauncherDialog(FramelessDialog):
             stylesheet = path.read_text(encoding="utf-8")
             # 快捷命令是独立顶层窗口，不继承主窗口 QSS；单独按当前全局字体替换模板字体。
             main_window = getattr(self.runtime, "main_window", None)
-            scale_manager = getattr(main_window, "scale_manager", None)
-            if scale_manager is not None:
-                stylesheet = scale_manager.apply_font_family_to_qss(stylesheet)
+            scale_manager = getattr(main_window, "scale_manager", None) or self.scale_manager
+            self.scale_manager = scale_manager
+            scale_manager.publish(self)
+            scale_manager.apply_bound_metrics(self)
+            self.setMinimumSize(scale_manager.px(760), scale_manager.px(480))
+            stylesheet = scale_manager.scale_stylesheet(stylesheet)
             self.setStyleSheet(stylesheet)
+            self.grid.refresh_scale()
             if self._group_dialog is not None:
                 # 文件分组窗口使用快捷命令专用 surface 选择器，不能改用公共弹窗 QSS。
+                scale_manager.publish(self._group_dialog)
+                scale_manager.apply_bound_metrics(self._group_dialog)
                 self._group_dialog.setStyleSheet(stylesheet)
+                self._group_dialog.grid.refresh_scale()
         except OSError:
             self.setStyleSheet("")
         # QSS ::placeholder 在 PySide6 中不生效，且 setStyleSheet 会通过样式传播重置子控件 palette。
@@ -530,7 +551,8 @@ class ShortcutFileGroupDialog(FramelessDialog):
         """创建圆角分组窗口和方形图标选择网格。"""
         super().__init__(title, parent, translucent_background=True)
         self.setObjectName("shortcutFileGroupDialog")
-        self.setMinimumSize(460, 320)
+        scale = UiScaleManager.for_widget(self)
+        self.setMinimumSize(scale.px(460), scale.px(320))
         self.resize(560, 420)
         self.root_layout.setContentsMargins(0, 0, 0, 0)
         self.window_frame.setObjectName("quickLauncherGroupSurface")
@@ -571,6 +593,7 @@ class ShortcutFileGroupDialog(FramelessDialog):
         self.grid.set_nodes(nodes)
         self.grid.item_clicked.connect(self._choose_item)
         self.content_layout.addWidget(self.grid_scroll, 1)
+        scale.bind_layout(self.content_layout, margins=(14, 6, 14, 14), spacing=0)
 
     def show_with_connected_transition(self, source_tile):
         """显示组面板，先瞬间压缩蓄力，鼠标松开后弹出面板。

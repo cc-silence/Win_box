@@ -39,9 +39,9 @@ QToolTip {
 	border: none;
 }
 
-#settingsTitleButtons .QPushButton {
+#settingsTitleButtons QPushButton#settingsCloseBtn {
 	background-color: transparent;
-	background-image: url(:/icons/images/icons/icon_close.png);
+	background-image: none;
 	background-position: center;
 	background-repeat: no-repeat;
 	border: none;
@@ -54,18 +54,18 @@ QToolTip {
 	max-height: 28px;
 }
 
-#settingsTitleButtons .QPushButton:hover {
+#settingsTitleButtons QPushButton#settingsCloseBtn:hover {
 	background-color: #F0F2F5;
-	background-image: url(:/icons/images/icons/icon_close.png);
+	background-image: none;
 	background-position: center;
 	background-repeat: no-repeat;
 	border: none;
 	border-radius: 4px;
 }
 
-#settingsTitleButtons .QPushButton:pressed {
+#settingsTitleButtons QPushButton#settingsCloseBtn:pressed {
 	background-color: #E5E7EB;
-	background-image: url(:/icons/images/icons/icon_close.png);
+	background-image: none;
 	background-position: center;
 	background-repeat: no-repeat;
 	border: none;
@@ -439,9 +439,8 @@ QFrame#settingsSeparator {
 
 QLineEdit,
 QComboBox,
-QSpinBox,
-QDoubleSpinBox,
-QTextEdit {
+QTextEdit,
+QTreeWidget#settingsListPanel {
 	min-height: 28px;
 	padding-left: 8px;
 	border-radius: 5px;
@@ -453,9 +452,8 @@ QTextEdit {
 /* 设置弹窗内的输入控件统一使用页面底色，避免被主窗口 light.qss 的白色输入框规则覆盖。 */
 #settingsWindowFrame QLineEdit,
 #settingsWindowFrame QComboBox,
-#settingsWindowFrame QSpinBox,
-#settingsWindowFrame QDoubleSpinBox,
-#settingsWindowFrame QTextEdit {
+#settingsWindowFrame QTextEdit,
+#settingsWindowFrame QTreeWidget#settingsListPanel {
 	background-color: rgb(245, 246, 250);
 	border: 1px solid rgb(198, 205, 222);
 	color: rgb(35, 39, 46);
@@ -463,6 +461,9 @@ QTextEdit {
 
 QTextEdit {
 	padding: 8px;
+}
+QTreeWidget#settingsListPanel {
+	padding: 0;
 }
 
 QTextEdit#settingsMessageText {
@@ -541,8 +542,6 @@ QMenu::item:selected {
 	color: rgb(255, 255, 255);
 }
 
-QLineEdit#pathInput,
-QLineEdit#settingsPathInput,
 QTextEdit#settingsCodeInput {
 	font-family: "Consolas", "Courier New";
 	letter-spacing: 0px;
@@ -555,66 +554,12 @@ QLineEdit#settingsProxyInput:disabled,
 QLineEdit#settingsPathInput:disabled,
 QLineEdit#settingsNameInput:disabled,
 QTextEdit#settingsCodeInput:disabled,
-QSpinBox:disabled,
-QDoubleSpinBox:disabled,
 QTextEdit:disabled {
 	background-color: rgb(221, 225, 234);
 	border: 2px solid rgb(238, 241, 247);
 	color: rgb(95, 105, 125);
 }
 
-QSpinBox,
-QDoubleSpinBox {
-	padding-right: 22px;
-}
-
-QSpinBox#settingsScaleSpinBox {
-	background-color: rgb(245, 246, 250);
-}
-
-QSpinBox::up-button,
-QDoubleSpinBox::up-button {
-	subcontrol-origin: border;
-	subcontrol-position: top right;
-	width: 20px;
-	border-left: 1px solid #b8d9ff;
-	border-bottom: 1px solid #b8d9ff;
-	background-color: #eef6ff;
-	border-top-right-radius: 3px;
-}
-
-QSpinBox::down-button,
-QDoubleSpinBox::down-button {
-	subcontrol-origin: border;
-	subcontrol-position: bottom right;
-	width: 20px;
-	border-left: 1px solid #b8d9ff;
-	border-top: 1px solid #b8d9ff;
-	background-color: #eef6ff;
-	border-bottom-right-radius: 3px;
-}
-
-QSpinBox::up-button:hover,
-QSpinBox::down-button:hover,
-QDoubleSpinBox::up-button:hover,
-QDoubleSpinBox::down-button:hover {
-	background-color: #dff0ff;
-	border-left: 1px solid #4aa3ff;
-}
-
-QSpinBox::up-arrow,
-QDoubleSpinBox::up-arrow {
-	image: url(:/icons/images/icons/cil-caret-top.png);
-	width: 10px;
-	height: 10px;
-}
-
-QSpinBox::down-arrow,
-QDoubleSpinBox::down-arrow {
-	image: url(:/icons/images/icons/cil-caret-bottom.png);
-	width: 10px;
-	height: 10px;
-}
 
 QComboBox {
 	padding: 5px;

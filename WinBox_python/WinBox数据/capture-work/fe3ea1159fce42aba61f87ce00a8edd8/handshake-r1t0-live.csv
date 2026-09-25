@@ -1,0 +1,8 @@
+
+BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key
+72:85:C4:88:8A:FB, 2025-11-23 14:30:06, 2025-11-23 14:31:49,  7,  54, WPA2, CCMP, PSK, -62,      638,       86,   0.  0.  0.  0,  13, @Ruijie-s8AF9, 
+
+Station MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ESSIDs
+72:A5:7C:01:43:5F, 2025-11-23 14:30:06, 2025-11-23 14:31:36, -48,     2761, 72:85:C4:88:8A:FB,
+60:7E:A4:59:88:A1, 2025-11-23 14:30:29, 2025-11-23 14:31:42,   0,     1926, 72:85:C4:88:8A:FB,
+

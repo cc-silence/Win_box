@@ -68,13 +68,16 @@ def confirm_radio_takeover(parent, band, target_desc, ap_channel):
         "需要临时接管无线网卡",
         f"目标为 {band}（{target_desc}），而路由器自身无线占用了同频段信道 "
         f"{ap_channel}，且该频段没有空闲网卡。\n\n"
-        "继续后 WinBox 会：先给无线配置做快照，再临时关闭该频段自身无线（含中继上游），"
-        "抓到目标信道，任务结束、取消或失败时自动恢复。\n\n"
+        "继续后 WinBox 会：先备份原启用状态，再临时禁用该频段原本启用的信号（含中继上游），"
+        "核实停用后开始采集，任务结束、取消或失败时尝试恢复原状态。\n\n"
         "注意：接管期间该频段 WiFi 会中断。请用网线或另一频段保持与路由器连接，"
         "不要在接管期间手动改无线配置。\n\n"
-        "WinBox 不删除、不修改任何无线配置；恢复失败会给出手动恢复命令。",
+        "WinBox 不删除信号或修改密码，只临时更改启用状态；原本禁用的信号保持禁用。"
+        "恢复失败会保留记录并提示待核实，不代表已经恢复。",
         parent,
         yes_text="确认接管并开始",
         no_text="取消",
+        remember_option_text="下次不再提示",
     )
-    return dialog.exec() == QDialog.Accepted
+    accepted = dialog.exec() == QDialog.Accepted
+    return accepted, dialog.remember_checked

@@ -121,6 +121,8 @@ class CaptureSettingsManager:
             "band": "2.4G",
             "scan_seconds": 24,
             "skip_scan_confirmation": False,
+            "skip_radio_takeover_confirmation": False,
+            "skip_handshake_confirmation": False,
             "access_point_column_widths": [],
             "refresh_seconds": 10,
             "idle_timeout_seconds": 180,
@@ -505,6 +507,14 @@ class CaptureSettingsManager:
         openwrt["scan_seconds"] = self._clamp_int(openwrt.get("scan_seconds"), 5, 120, 24)
         openwrt["skip_scan_confirmation"] = self._bool(
             openwrt.get("skip_scan_confirmation"),
+            False,
+        )
+        openwrt["skip_radio_takeover_confirmation"] = self._bool(
+            openwrt.get("skip_radio_takeover_confirmation"),
+            False,
+        )
+        openwrt["skip_handshake_confirmation"] = self._bool(
+            openwrt.get("skip_handshake_confirmation"),
             False,
         )
         widths = openwrt.get("access_point_column_widths")

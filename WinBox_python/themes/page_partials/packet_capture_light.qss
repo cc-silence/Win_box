@@ -8,42 +8,8 @@ QLabel#captureNotice { color: #725100; background: #fff5d6; border: 1px solid #e
 QLabel#captureStatusValue { color: #344258; background: transparent; border: none; }
 QLabel#captureStatusValue[captureStatus="ready"] { color: #177746; }
 QLabel#captureStatusValue[captureStatus="blocked"] { color: #b52d2d; }
-QLineEdit#captureLineEdit, QSpinBox#captureSpinBox, QDoubleSpinBox#captureSpinBox, QComboBox#captureComboBox { background: #e9eff6; color: #172033; border: 1px solid #c6cdde; border-radius: 5px; min-height: 28px; padding: 2px 8px; }
-QLineEdit#captureLineEdit:focus, QSpinBox#captureSpinBox:focus, QDoubleSpinBox#captureSpinBox:focus, QComboBox#captureComboBox:focus { border-color: #1687e0; }
-QSpinBox#captureSpinBox, QDoubleSpinBox#captureSpinBox { padding-right: 22px; }
-QSpinBox#captureSpinBox::up-button, QDoubleSpinBox#captureSpinBox::up-button {
-    subcontrol-origin: border;
-    subcontrol-position: top right;
-    width: 20px;
-    border-left: 1px solid #b8d9ff;
-    border-bottom: 1px solid #b8d9ff;
-    background-color: #eef6ff;
-    border-top-right-radius: 3px;
-}
-QSpinBox#captureSpinBox::down-button, QDoubleSpinBox#captureSpinBox::down-button {
-    subcontrol-origin: border;
-    subcontrol-position: bottom right;
-    width: 20px;
-    border-left: 1px solid #b8d9ff;
-    border-top: 1px solid #b8d9ff;
-    background-color: #eef6ff;
-    border-bottom-right-radius: 3px;
-}
-QSpinBox#captureSpinBox::up-button:hover, QSpinBox#captureSpinBox::down-button:hover,
-QDoubleSpinBox#captureSpinBox::up-button:hover, QDoubleSpinBox#captureSpinBox::down-button:hover {
-    background-color: #dff0ff;
-    border-left-color: #4aa3ff;
-}
-QSpinBox#captureSpinBox::up-arrow, QDoubleSpinBox#captureSpinBox::up-arrow {
-    image: url(:/icons/images/icons/cil-caret-top.png);
-    width: 10px;
-    height: 10px;
-}
-QSpinBox#captureSpinBox::down-arrow, QDoubleSpinBox#captureSpinBox::down-arrow {
-    image: url(:/icons/images/icons/cil-caret-bottom.png);
-    width: 10px;
-    height: 10px;
-}
+QLineEdit#captureLineEdit, QComboBox#captureComboBox { background: #e9eff6; color: #172033; border: 1px solid #c6cdde; border-radius: 5px; min-height: 28px; padding: 2px 8px; }
+QLineEdit#captureLineEdit:focus, QComboBox#captureComboBox:focus { border-color: #1687e0; }
 QCheckBox#captureCheckBox, QCheckBox#captureRiskCheckBox { color: #344258; spacing: 8px; }
 QCheckBox#captureRiskCheckBox { color: #8a5d00; }
 QScrollArea#captureScrollArea, QWidget#openwrtCaptureContent, QWidget#crackSettingsContent { background: transparent; border: none; }
@@ -104,21 +70,13 @@ QToolButton#downloadToolButton[dictionaryPresetAdd="true"] { padding: 0; margin:
 QTabBar#dictionaryPresetTabs::tab:selected, QTabWidget#crackCaptureTabs QTabBar#dictionaryPresetTabs::tab:selected { background: __TABLE_HEADER_BG__; }
 QSplitter#captureContentSplitter::handle:hover { background: #1687e0; }
 QWidget#openwrtCaptureUpperPanel, QWidget#crackCaptureUpperPanel { background: transparent; border: none; }
-QWidget#captureToolPanel QLineEdit#captureLineEdit, QWidget#captureToolPanel QSpinBox#captureSpinBox, QWidget#captureToolPanel QComboBox#captureComboBox { min-height: 25px; padding-left: 4px; padding-right: 4px; }
+QWidget#captureToolPanel QLineEdit#captureLineEdit, QWidget#captureToolPanel QComboBox#captureComboBox { min-height: 25px; padding-left: 4px; padding-right: 4px; }
 QWidget#captureToolPanel QPushButton#downloadActionButton {
-    min-height: 20px;
-    max-height: 20px;
-    padding: 1px 3px;
-}
-/* 跑包页空间富裕，按钮更高；选择器更具体，只覆盖跑包页，不影响路由器页。 */
-QWidget#crackWorkPage QWidget#captureToolPanel QPushButton#downloadActionButton {
     min-height: 28px;
-    max-height: 28px;
     padding: 3px 6px;
 }
 QWidget#crackWorkPage QWidget#captureToolPanel QPushButton#downloadActionButton[tallAction="true"] {
     min-height: 36px;
-    max-height: 36px;
 }
 QWidget#crackWorkPage QPushButton#downloadActionButton[captureAction="pause"],
 QWidget#crackWorkPage QPushButton#downloadActionButton[captureAction="resume"] { color: #755300; background: #fff8e3; border-color: #d2b56b; }

@@ -1,6 +1,6 @@
+from modules.common_widgets.spin_box import CommonDoubleSpinBox as QDoubleSpinBox
 from PySide6.QtWidgets import (
     QCheckBox,
-    QDoubleSpinBox,
     QLineEdit,
 )
 

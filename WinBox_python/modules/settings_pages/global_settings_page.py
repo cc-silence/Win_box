@@ -10,9 +10,9 @@ from PySide6.QtWidgets import (
 )
 
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
+from modules.ui_scale_manager import UiScaleManager
 from .settings_widgets import (
     create_hint_label,
-    create_scale_control_row,
     create_separator,
     create_settings_button,
     create_settings_scroll_page,
@@ -23,7 +23,7 @@ from .settings_widgets import (
 def build_global_page(window):
     """创建设置窗口里的"全局设置"页面。
 
-    主要作用：编辑界面缩放、字体、字体尺寸、快捷命令热键、常驻行为、开机启动、
+    主要作用：编辑整体界面缩放、字体、快捷命令热键、常驻行为、开机启动、
     内存优化、关闭按钮行为；提供配置导入导出、更新说明和桌面快捷方式入口。
     输入参数：window 是 SettingsWindow，提供缩放管理器、配置对象和后续保存时需要读取的控件引用。
     返回值：BounceScrollArea 页面控件。
@@ -41,29 +41,27 @@ def build_global_page(window):
     # ── 界面外观 ──────────────────────────────────────────────
     layout.addWidget(create_settings_section_title("界面外观", container))
 
-    scale_controls = create_scale_control_row(
-        container,
-        window.scale_manager,
-        "界面缩放",
-        80,
-        150,
-        10,
-        10,
-        10,
-        "%",
-        "调整整个 WinBox 的界面缩放，只影响本软件，不修改 Windows 系统缩放。推荐保持 100%。",
-        "和左侧滑杆相同，用数字方式设置界面缩放百分比。",
+    scale_row = QHBoxLayout()
+    scale_row.setContentsMargins(0, 0, 0, 0)
+    window.scale_manager.bind_layout(scale_row, margins=(0, 0, 0, 0), spacing=10)
+    scale_label = QLabel("界面缩放", container)
+    window.scale_manager.bind_metrics(scale_label, min_width=86)
+    window.ui_scale_combo = QComboBox(container)
+    for level, label in zip(UiScaleManager.GLOBAL_LEVELS, ("标准", "较大", "大", "特大")):
+        window.ui_scale_combo.addItem(f"{label}（{level}%）", level)
+    window.ui_scale_combo.setToolTip(
+        "在 Windows 显示缩放的基础上，同时调整 WinBox 的文字与控件大小。\n"
+        "首次打开按屏幕自动推荐，之后沿用保存的档位；信息窗口文字仍可单独缩放。"
     )
-    window.ui_scale_slider = scale_controls["slider"]
-    window.ui_scale_value_label = scale_controls["spin_box"]
-    window.ui_scale_suffix_label = scale_controls["suffix_label"]
-    layout.addLayout(scale_controls["layout"])
+    scale_row.addWidget(scale_label)
+    scale_row.addWidget(window.ui_scale_combo, 1)
+    layout.addLayout(scale_row)
 
     font_row = QHBoxLayout()
     font_row.setContentsMargins(0, 0, 0, 0)
-    font_row.setSpacing(window.scale_manager.px(10))
+    window.scale_manager.bind_layout(font_row, margins=(0, 0, 0, 0), spacing=10)
     font_label = QLabel("界面字体", container)
-    font_label.setMinimumWidth(window.scale_manager.px(86))
+    window.scale_manager.bind_metrics(font_label, min_width=86)
     font_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     window.ui_font_combo = QComboBox(container)
     window.ui_font_combo.addItem("默认字体 (微软雅黑)", "default")
@@ -80,37 +78,18 @@ def build_global_page(window):
     font_row.addWidget(window.ui_font_combo, 1)
     layout.addLayout(font_row)
 
-    font_size_controls = create_scale_control_row(
-        container,
-        window.scale_manager,
-        "字体尺寸",
-        8,
-        18,
-        1,
-        1,
-        1,
-        "pt",
-        "调整 WinBox 界面文字大小。这个设置会影响主窗口按钮文字和鼠标悬停提示。",
-        "用数字方式设置界面字体尺寸，单位是 pt。",
-        unit_width=24,
-    )
-    window.ui_font_size_slider = font_size_controls["slider"]
-    window.ui_font_size_value_label = font_size_controls["spin_box"]
-    window.ui_font_size_suffix_label = font_size_controls["suffix_label"]
-    layout.addLayout(font_size_controls["layout"])
-
     # ── 行为设置 ──────────────────────────────────────────────
     layout.addWidget(create_separator(container))
     layout.addWidget(create_settings_section_title("行为设置", container))
 
     hotkey_row = QHBoxLayout()
     hotkey_row.setContentsMargins(0, 0, 0, 0)
-    hotkey_row.setSpacing(window.scale_manager.px(10))
+    window.scale_manager.bind_layout(hotkey_row, margins=(0, 0, 0, 0), spacing=10)
     window.launcher_hotkey_enabled = QCheckBox(container)
     window.launcher_hotkey_enabled.setToolTip("勾选后启用快捷命令弹窗快捷键；取消勾选则关闭该快捷键，不再系统级拦截按键。")
     window.launcher_hotkey_enabled.toggled.connect(lambda checked: window.launcher_hotkey_edit.setEnabled(checked))
     hotkey_label = QLabel("快捷命令弹窗快捷键", container)
-    hotkey_label.setMinimumWidth(window.scale_manager.px(86))
+    window.scale_manager.bind_metrics(hotkey_label, min_width=86)
     hotkey_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     window.launcher_hotkey_edit = QKeySequenceEdit(container)
     window.launcher_hotkey_edit.setToolTip(
@@ -140,9 +119,9 @@ def build_global_page(window):
 
     close_action_row = QHBoxLayout()
     close_action_row.setContentsMargins(0, 0, 0, 0)
-    close_action_row.setSpacing(window.scale_manager.px(10))
+    window.scale_manager.bind_layout(close_action_row, margins=(0, 0, 0, 0), spacing=10)
     close_action_label = QLabel("关闭按钮行为", container)
-    close_action_label.setMinimumWidth(window.scale_manager.px(86))
+    window.scale_manager.bind_metrics(close_action_label, min_width=86)
     close_action_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     window.close_button_action_combo = QComboBox(container)
     window.close_button_action_combo.addItem("首次询问", "ask")
@@ -161,41 +140,37 @@ def build_global_page(window):
     layout.addWidget(create_settings_section_title("配置管理", container))
 
     config_btn_layout = QHBoxLayout()
-    config_btn_layout.setSpacing(window.scale_manager.px(8))
+    window.scale_manager.bind_layout(config_btn_layout, margins=(0, 0, 0, 0), spacing=8)
     config_btn_layout.setContentsMargins(0, 0, 0, 0)
     window.export_software_settings_btn = create_settings_button("导出软件设置", container, "toolbar")
     window.export_software_settings_btn.setToolTip(
         "导出全局设置、下载设置和代理设置为一个分享包（.winboxsoftwareset）。\n"
         "适用于备份当前软件配置，或迁移到新版本。"
     )
-    window.export_software_settings_btn.setMaximumWidth(window.scale_manager.px(120))
     window.import_software_settings_btn = create_settings_button("导入软件设置", container, "toolbar")
     window.import_software_settings_btn.setToolTip(
         "从分享包导入软件设置，会按当前版本默认值合并：\n"
         "同名配置项用导入内容替换，新版本新增的配置项保留默认值。"
     )
-    window.import_software_settings_btn.setMaximumWidth(window.scale_manager.px(120))
     config_btn_layout.addWidget(window.export_software_settings_btn)
     config_btn_layout.addWidget(window.import_software_settings_btn)
     config_btn_layout.addStretch()
     layout.addLayout(config_btn_layout)
 
     user_btn_layout = QHBoxLayout()
-    user_btn_layout.setSpacing(window.scale_manager.px(8))
+    window.scale_manager.bind_layout(user_btn_layout, margins=(0, 0, 0, 0), spacing=8)
     user_btn_layout.setContentsMargins(0, 0, 0, 0)
     window.export_user_config_btn = create_settings_button("导出用户配置", container, "toolbar")
     window.export_user_config_btn.setToolTip(
         "导出全部用户配置和关联资源（脚本、图标等）为一个分享包（.winboxusercfg）。\n"
         "包含：软件配置列表、更新设置、常用设置、快捷命令、常用文件。"
     )
-    window.export_user_config_btn.setMaximumWidth(window.scale_manager.px(120))
     window.import_user_config_btn = create_settings_button("导入用户配置", container, "toolbar")
     window.import_user_config_btn.setToolTip(
         "从分享包导入用户配置，按名称合并各分类：\n"
         "同名项目替换内容，不同名项目保留并追加；资源文件相同跳过，不同暂时覆盖。\n"
         "点击设置窗口「确定」后保留，「取消」可恢复旧资源。"
     )
-    window.import_user_config_btn.setMaximumWidth(window.scale_manager.px(120))
     user_btn_layout.addWidget(window.export_user_config_btn)
     user_btn_layout.addWidget(window.import_user_config_btn)
     user_btn_layout.addStretch()
@@ -213,13 +188,11 @@ def build_global_page(window):
 
     window.update_notes_btn = create_settings_button("更新说明", container, "toolbar")
     window.update_notes_btn.setToolTip("查看 WinBox 每个版本的主要功能变更、问题修复和已知限制。")
-    window.update_notes_btn.setMaximumWidth(window.scale_manager.px(120))
 
     window.create_desktop_shortcut_btn = create_settings_button("在桌面生成快捷方式", container, "toolbar")
     window.create_desktop_shortcut_btn.setToolTip(
         "在 Windows 桌面创建 WinBox 快捷方式，方便从桌面或开始菜单快速启动。"
     )
-    window.create_desktop_shortcut_btn.setMaximumWidth(window.scale_manager.px(140))
 
     window.remove_startup_firewall_rules_btn = create_settings_button("删除 WinBox 防火墙规则", container, "toolbar")
     window.remove_startup_firewall_rules_btn.setToolTip(
@@ -227,11 +200,10 @@ def build_global_page(window):
         "删除后这些组件可能无法联网；重启 WinBox 并同意管理员授权后会重新创建。\n"
         "不会删除更新软件或你手动添加的防火墙规则。"
     )
-    window.remove_startup_firewall_rules_btn.setMaximumWidth(window.scale_manager.px(180))
 
     about_btn_layout = QHBoxLayout()
     about_btn_layout.setContentsMargins(0, 0, 0, 0)
-    about_btn_layout.setSpacing(window.scale_manager.px(8))
+    window.scale_manager.bind_layout(about_btn_layout, margins=(0, 0, 0, 0), spacing=8)
     about_btn_layout.addWidget(window.update_notes_btn)
     about_btn_layout.addWidget(window.create_desktop_shortcut_btn)
     about_btn_layout.addWidget(window.remove_startup_firewall_rules_btn)

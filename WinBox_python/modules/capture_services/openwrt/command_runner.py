@@ -2,6 +2,10 @@
 
 from dataclasses import dataclass
 import time
+import socket
+from uuid import uuid4
+
+from modules.capture_services.capture_logging import LOGGER
 
 
 def _transport_errors():
@@ -28,6 +32,39 @@ class RemoteCommandResult:
     stderr: str = ""
     timed_out: bool = False
     cancelled: bool = False
+    elapsed_seconds: float | None = None
+
+
+class CommandExecutionTimeout(TimeoutError):
+    """保留执行阶段的首错元数据；不关闭或判死共享连接。"""
+
+    def __init__(self, result):
+        super().__init__("OpenWrt 命令执行超时，已停止后续采集动作。")
+        self.ssh_stage = "execute"
+        self.ssh_kind = "command"
+        self.ssh_action = result.command_name
+        self.ssh_elapsed = getattr(result, "elapsed_seconds", None)
+
+
+def require_command_completion(result):
+    """取消优先；执行超时必须中止业务，普通非零退出仍由调用方处理。"""
+    if result.cancelled:
+        raise InterruptedError("OpenWrt 命令已取消。")
+    if result.timed_out:
+        raise CommandExecutionTimeout(result)
+
+
+def _command_request(command):
+    """长脚本走标准输入；完整接收结束标记后才执行，截断输入不会执行前半段。"""
+    payload = command.encode("utf-8")
+    if len(payload) <= 8192:
+        return command, None
+    if len(payload) > 1024 * 1024 or b"\0" in payload:
+        raise ValueError("远程脚本超过 1 MiB 或包含空字节，拒绝执行。")
+    marker = "WINBOX_COMPLETE_" + uuid4().hex
+    request = ('wb_script=$(cat) || exit 125; case "$wb_script" in *' + marker +
+               ') wb_script=${wb_script%' + marker + '}; eval "$wb_script";; *) exit 125;; esac')
+    return request, payload + marker.encode("ascii")
 
 
 class OpenWrtCommandRunner:
@@ -50,8 +87,28 @@ class OpenWrtCommandRunner:
 
         if timeout <= 0:
             raise ValueError("远程命令超时必须大于 0 秒。")
-        stdin, stdout, stderr, channel = self.ssh_client.exec_command(command, timeout=timeout)
-        del stdin
+        started = time.monotonic()
+
+        def record_failure(stage, exception_type, before):
+            LOGGER.warning(
+                "SSH command failure action=%s stage=%s elapsed=%.3f type=%s "
+                "connected_before=%s connected_after=%s",
+                command_name, stage, time.monotonic() - started, exception_type,
+                before, self.ssh_client.connected,
+            )
+
+        connected_before = self.ssh_client.connected
+        request, input_data = _command_request(command)
+        try:
+            stdin, stdout, stderr, channel = self.ssh_client.exec_command(
+                request, timeout=timeout, cancel_event=cancel_event
+            )
+        except Exception as exc:
+            exc.ssh_action = command_name
+            exc.ssh_elapsed = time.monotonic() - started
+            record_failure(getattr(exc, "ssh_stage", "open_channel"), type(exc).__name__, connected_before)
+            raise
+        input_offset = 0
         out_chunks = []
         err_chunks = []
         deadline = time.monotonic() + timeout
@@ -61,8 +118,24 @@ class OpenWrtCommandRunner:
                     channel.close()
                     return RemoteCommandResult(command_name, -1, "".join(out_chunks), "".join(err_chunks), cancelled=True)
                 if time.monotonic() >= deadline:
+                    record_failure("execute", "TimeoutError", connected_before)
                     channel.close()
-                    return RemoteCommandResult(command_name, -1, "".join(out_chunks), "".join(err_chunks), timed_out=True)
+                    return RemoteCommandResult(
+                        command_name, -1, "".join(out_chunks), "".join(err_chunks),
+                        timed_out=True, elapsed_seconds=time.monotonic() - started,
+                    )
+                if input_data is not None and channel.send_ready():
+                    try:
+                        sent = channel.send(input_data[input_offset:input_offset + 32768])
+                    except socket.timeout:
+                        sent = None
+                    if sent == 0:
+                        raise EOFError("远程脚本输入通道已关闭。")
+                    if sent is not None:
+                        input_offset += sent
+                        if input_offset == len(input_data):
+                            channel.shutdown_write()
+                            input_data = None
                 if channel.recv_ready():
                     out_chunks.append(channel.recv(65536).decode("utf-8", errors="replace"))
                 if channel.recv_stderr_ready():
@@ -92,7 +165,15 @@ class OpenWrtCommandRunner:
                 "".join(out_chunks),
                 "".join(err_chunks),
             )
+        except EOFError as exc:
+            exc.ssh_stage = "script_input" if input_data is not None else "read_channel"
+            exc.ssh_action = command_name
+            exc.ssh_kind = "command"
+            exc.ssh_elapsed = time.monotonic() - started
+            record_failure(exc.ssh_stage, type(exc).__name__, connected_before)
+            raise
         except _transport_errors() as exc:
+            record_failure("read_channel", type(exc).__name__, connected_before)
             channel.close()
             return RemoteCommandResult(command_name, -1, "".join(out_chunks), f"{type(exc).__name__}: {exc}")
         finally:

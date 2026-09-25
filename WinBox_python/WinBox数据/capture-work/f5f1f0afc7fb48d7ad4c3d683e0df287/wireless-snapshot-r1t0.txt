@@ -1,0 +1,251 @@
+wireless.radio0=wifi-device
+wireless.radio0.type='mac80211'
+wireless.radio0.path='platform/soc/18000000.wifi'
+wireless.radio0.channel='auto'
+wireless.radio0.band='2g'
+wireless.radio0.htmode='HT40'
+wireless.radio0.freqValue='2'
+wireless.radio0.country='CN'
+wireless.radio0.cell_density='0'
+wireless.radio0.distance='100'
+wireless.radio0.legacy_rates='1'
+wireless.radio1=wifi-device
+wireless.radio1.type='mac80211'
+wireless.radio1.path='platform/soc/18000000.wifi+1'
+wireless.radio1.channel='44'
+wireless.radio1.band='5g'
+wireless.radio1.htmode='HT40'
+wireless.radio1.freqValue='5'
+wireless.radio1.country='CN'
+wireless.radio1.cell_density='0'
+wireless.radio1.distance='100'
+wireless.globals=1
+wireless.globals.wirelessNum='2'
+wireless.wifinet0=wifi-iface
+wireless.wifinet0.device='radio0'
+wireless.wifinet0.mode='ap'
+wireless.wifinet0.network='lan'
+wireless.wifinet0.ssid='CMCC_EE7C'
+wireless.wifinet0.macaddr='54:75:95:A1:19:B3'
+wireless.wifinet0.encryption='psk2'
+wireless.wifinet0.key='***'
+wireless.wifinet1=wifi-iface
+wireless.wifinet1.device='radio1'
+wireless.wifinet1.mode='ap'
+wireless.wifinet1.network='lan'
+wireless.wifinet1.ssid='CMCC_EE7C-5G'
+wireless.wifinet1.macaddr='28:D1:27:D6:D2:4B'
+wireless.wifinet1.encryption='psk2'
+wireless.wifinet1.key='***'
+wireless.wifinet2=wifi-iface
+wireless.wifinet2.device='radio0'
+wireless.wifinet2.mode='sta'
+wireless.wifinet2.network='wwan'
+wireless.wifinet2.ssid='302'
+wireless.wifinet2.encryption='psk2'
+wireless.wifinet2.key='***'
+wireless.wifinet2.macaddr='A2:06:EC:40:78:68'
+wireless.wifinet2.disabled='1'
+wireless.wifinet3=wifi-iface
+wireless.wifinet3.device='radio0'
+wireless.wifinet3.mode='sta'
+wireless.wifinet3.network='wwan'
+wireless.wifinet3.ssid='@Ruijie-s8AF9'
+wireless.wifinet3.encryption='psk2'
+wireless.wifinet3.key='***'
+wireless.wifinet3.macaddr='72:A5:7C:01:43:5F'
+wireless.wifinet4=wifi-iface
+wireless.wifinet4.device='radio1'
+wireless.wifinet4.mode='sta'
+wireless.wifinet4.network='wwan'
+wireless.wifinet4.ssid='302-5G'
+wireless.wifinet4.encryption='psk2'
+wireless.wifinet4.key='***'
+wireless.wifinet4.macaddr='A6:56:3C:6A:53:40'
+wireless.wifinet4.disabled='1'
+wireless.wifinet5=wifi-iface
+wireless.wifinet5.device='radio1'
+wireless.wifinet5.mode='sta'
+wireless.wifinet5.network='wwan'
+wireless.wifinet5.ssid='@Ruijie-s8AF9_5G'
+wireless.wifinet5.encryption='psk2'
+wireless.wifinet5.key='***'
+wireless.wifinet5.macaddr='20:82:6A:B3:0D:D0'
+wireless.wifinet5.disabled='1'
+wireless.wifinet6=wifi-iface
+wireless.wifinet6.device='radio0'
+wireless.wifinet6.mode='sta'
+wireless.wifinet6.network='wwan'
+wireless.wifinet6.ssid='1001'
+wireless.wifinet6.encryption='psk2'
+wireless.wifinet6.key='***'
+wireless.wifinet6.macaddr='AC:76:4C:CA:E4:BD'
+wireless.wifinet6.disabled='1'
+wireless.wifinet7=wifi-iface
+wireless.wifinet7.device='radio0'
+wireless.wifinet7.mode='sta'
+wireless.wifinet7.network='wwan'
+wireless.wifinet7.ssid='H3C_24CF52'
+wireless.wifinet7.encryption='psk2'
+wireless.wifinet7.key='***'
+wireless.wifinet7.macaddr='D4:62:EA:5F:E5:5F'
+wireless.wifinet7.disabled='1'
+wireless.wifinet_pw888ab117=wifi-iface
+wireless.wifinet_pw888ab117.device='radio0'
+wireless.wifinet_pw888ab117.network='pwnet_888ab117'
+wireless.wifinet_pw888ab117.mode='sta'
+wireless.wifinet_pw888ab117.encryption='psk2'
+wireless.wifinet_pw888ab117.disabled='1'
+wireless.wifinet_pw888ab117.ssid='CU_r6Dw'
+wireless.wifinet_pw888ab117.bssid='78:CF:2F:D5:A2:58'
+wireless.wifinet_pw888ab117.key='***'
+wireless.wifinet_pwc81ae932=wifi-iface
+wireless.wifinet_pwc81ae932.device='radio0'
+wireless.wifinet_pwc81ae932.network='pwnet_c81ae932'
+wireless.wifinet_pwc81ae932.mode='sta'
+wireless.wifinet_pwc81ae932.encryption='psk2'
+wireless.wifinet_pwc81ae932.disabled='1'
+wireless.wifinet_pwc81ae932.ssid='Xiaomi_334D'
+wireless.wifinet_pwc81ae932.bssid='24:CF:24:C3:33:4E'
+wireless.wifinet_pwc81ae932.key='***'
+
+__WINBOX_SNAP_IWDEV__
+phy#1
+	Interface phy1-ap0
+		ifindex 16
+		wdev 0x100000004
+		addr 28:d1:27:d6:d2:4b
+		ssid CMCC_EE7C-5G
+		type AP
+		channel 44 (5220 MHz), width: 40 MHz, center1: 5230 MHz
+		txpower 28.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	40	0	0	0	0	4113		40
+phy#0
+	Interface phy0-sta0
+		ifindex 26
+		wdev 0x9
+		addr 72:a5:7c:01:43:5f
+		ssid @Ruijie-s8AF9
+		type managed
+		channel 7 (2442 MHz), width: 20 MHz, center1: 2442 MHz
+		txpower 27.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	0	0	0	0	0	0		0
+	Interface phy0-ap0
+		ifindex 25
+		wdev 0x8
+		addr 54:75:95:a1:19:b3
+		ssid CMCC_EE7C
+		type AP
+		channel 7 (2442 MHz), width: 40 MHz, center1: 2432 MHz
+		txpower 27.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	23	0	0	0	0	4657		23
+
+__WINBOX_SNAP_WIFISTATUS__
+{
+	"radio0": {
+		"up": true,
+		"pending": false,
+		"autostart": true,
+		"disabled": false,
+		"retry_setup_failed": false,
+		"config": {
+			"path": "platform/soc/18000000.wifi",
+			"channel": "auto",
+			"band": "2g",
+			"htmode": "HT40",
+			"country": "CN",
+			"cell_density": 0,
+			"distance": "100",
+			"legacy_rates": true
+		},
+		"interfaces": [
+			{
+				"section": "wifinet0",
+				"ifname": "phy0-ap0",
+				"config": {
+					"mode": "ap",
+					"ssid": "CMCC_EE7C",
+					"macaddr": "54:75:95:A1:19:B3",
+					"encryption": "psk2",
+					"key": "redianhuanle123!@#",
+					"mode": "ap",
+					"network": [
+						"lan"
+					]
+				},
+				"vlans": [
+					
+				],
+				"stations": [
+					
+				]
+			},
+			{
+				"section": "wifinet3",
+				"ifname": "phy0-sta0",
+				"config": {
+					"mode": "sta",
+					"ssid": "@Ruijie-s8AF9",
+					"encryption": "psk2",
+					"key": "meiyoumima",
+					"macaddr": "72:A5:7C:01:43:5F",
+					"mode": "sta",
+					"network": [
+						"wwan"
+					]
+				},
+				"vlans": [
+					
+				],
+				"stations": [
+					
+				]
+			}
+		]
+	},
+	"radio1": {
+		"up": true,
+		"pending": false,
+		"autostart": true,
+		"disabled": false,
+		"retry_setup_failed": false,
+		"config": {
+			"path": "platform/soc/18000000.wifi+1",
+			"channel": "44",
+			"band": "5g",
+			"htmode": "HT40",
+			"country": "CN",
+			"cell_density": 0,
+			"distance": "100"
+		},
+		"interfaces": [
+			{
+				"section": "wifinet1",
+				"ifname": "phy1-ap0",
+				"config": {
+					"mode": "ap",
+					"ssid": "CMCC_EE7C-5G",
+					"macaddr": "28:D1:27:D6:D2:4B",
+					"encryption": "psk2",
+					"key": "redianhuanle123!@#",
+					"mode": "ap",
+					"network": [
+						"lan"
+					]
+				},
+				"vlans": [
+					
+				],
+				"stations": [
+					
+				]
+			}
+		]
+	}
+}

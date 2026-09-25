@@ -1,0 +1,118 @@
+===== iw-dev =====
+phy#0
+	Interface phy0-sta0
+		ifindex 14
+		wdev 0x3
+		addr 72:a5:7c:01:43:5f
+		ssid @Ruijie-s8AF9
+		type managed
+		channel 7 (2442 MHz), width: 20 MHz, center1: 2442 MHz
+		txpower 27.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	0	0	0	0	0	0		0
+	Interface phy0-ap0
+		ifindex 13
+		wdev 0x2
+		addr 54:75:95:a1:19:b3
+		ssid CMCC_EE7C
+		type AP
+		channel 7 (2442 MHz), width: 40 MHz, center1: 2432 MHz
+		txpower 27.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	10	0	0	0	0	1171		10
+
+===== ip-link =====
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN qlen 1000\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1504 qdisc mq state UP qlen 1000\    link/ether 80:ae:54:8c:f0:03 brd ff:ff:ff:ff:ff:ff
+3: eth1: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc mq state DOWN qlen 1000\    link/ether 80:ae:54:8c:f0:04 brd ff:ff:ff:ff:ff:ff
+4: lan1@eth0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc noqueue master br-lan state LOWERLAYERDOWN qlen 1000\    link/ether 80:ae:54:8c:f0:03 brd ff:ff:ff:ff:ff:ff
+5: lan2@eth0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc noqueue master br-lan state LOWERLAYERDOWN qlen 1000\    link/ether 80:ae:54:8c:f0:03 brd ff:ff:ff:ff:ff:ff
+6: lan3@eth0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc noqueue master br-lan state LOWERLAYERDOWN qlen 1000\    link/ether 80:ae:54:8c:f0:03 brd ff:ff:ff:ff:ff:ff
+7: lan4@eth0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc noqueue master br-lan state LOWERLAYERDOWN qlen 1000\    link/ether 80:ae:54:8c:f0:03 brd ff:ff:ff:ff:ff:ff
+8: lan5@eth0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc noqueue master br-lan state LOWERLAYERDOWN qlen 1000\    link/ether 80:ae:54:8c:f0:03 brd ff:ff:ff:ff:ff:ff
+11: br-lan: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP qlen 1000\    link/ether 80:ae:54:8c:f0:03 brd ff:ff:ff:ff:ff:ff
+13: phy0-ap0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue master br-lan state UP qlen 1000\    link/ether 54:75:95:a1:19:b3 brd ff:ff:ff:ff:ff:ff
+14: phy0-sta0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP qlen 1000\    link/ether 72:a5:7c:01:43:5f brd ff:ff:ff:ff:ff:ff
+
+===== wireless-procs =====
+1555 root      2764 S    {hostapd} /sbin/ujail -t 5 -n hostapd -U network -G network -C /etc/capabilities/wpad.json -c -- /usr/sbi
+ 1556 root      2764 S    {wpa_supplicant} /sbin/ujail -t 5 -n wpa_supplicant -U network -G network -C /etc/capabilities/wpad.json 
+ 1558 network   4816 S    /usr/sbin/wpa_supplicant -n -s -g /var/run/wpa_supplicant/global
+ 1559 network   4676 S    /usr/sbin/hostapd -s -g /var/run/hostapd/global
+ 5600 root      1328 S    ash -c airodump-ng --bssid F4:2A:7D:52:17:4C --channel 44 --write-interval 1 --output-format pcap,csv --w
+
+===== dmesg =====
+[ 1242.192344] phy0-sta0: send auth to 72:85:c4:88:8a:fb (try 1/3)
+[ 1242.296641] phy0-sta0: send auth to 72:85:c4:88:8a:fb (try 2/3)
+[ 1242.298632] phy0-sta0: authenticated
+[ 1242.306439] phy0-sta0: associate with 72:85:c4:88:8a:fb (try 1/3)
+[ 1242.466432] phy0-sta0: associate with 72:85:c4:88:8a:fb (try 2/3)
+[ 1242.538960] phy0-sta0: associate with 72:85:c4:88:8a:fb (try 3/3)
+[ 1242.573169] phy0-sta0: RX AssocResp from 72:85:c4:88:8a:fb (capab=0x1c31 status=0 aid=1)
+[ 1242.574128] phy0-sta0: associated
+[ 1242.706074] phy0-sta0: Limiting TX power to 27 (27 - 0) dBm as advertised by 72:85:c4:88:8a:fb
+[ 1248.991494] phy0-sta0: deauthenticated from 72:85:c4:88:8a:fb (Reason: 6=CLASS2_FRAME_FROM_NONAUTH_STA)
+[ 1250.881280] phy0-sta0: authenticate with 72:85:c4:88:8a:fb
+[ 1250.881318] phy0-sta0: 80 MHz not supported, disabling VHT
+[ 1250.883181] phy0-sta0: send auth to 72:85:c4:88:8a:fb (try 1/3)
+[ 1251.016434] phy0-sta0: send auth to 72:85:c4:88:8a:fb (try 2/3)
+[ 1251.126441] phy0-sta0: send auth to 72:85:c4:88:8a:fb (try 3/3)
+[ 1251.246432] phy0-sta0: authentication with 72:85:c4:88:8a:fb timed out
+[ 1275.141100] phy0-sta0: authenticate with 72:85:c4:88:8a:fb
+[ 1275.141137] phy0-sta0: 80 MHz not supported, disabling VHT
+[ 1275.142997] phy0-sta0: send auth to 72:85:c4:88:8a:fb (try 1/3)
+[ 1275.151472] phy0-sta0: authenticated
+[ 1275.156450] phy0-sta0: associate with 72:85:c4:88:8a:fb (try 1/3)
+[ 1275.163052] phy0-sta0: RX AssocResp from 72:85:c4:88:8a:fb (capab=0x1c31 status=0 aid=1)
+[ 1275.164014] phy0-sta0: associated
+[ 1275.235684] phy0-sta0: Limiting TX power to 27 (27 - 0) dBm as advertised by 72:85:c4:88:8a:fb
+[ 1275.623143] br-lan: port 7(phy0-ap0) entered blocking state
+[ 1275.623160] br-lan: port 7(phy0-ap0) entered forwarding state
+[ 1916.393448] device wbmon3fb334c2 entered promiscuous mode
+[ 1992.427061] device phy1-ap0 left promiscuous mode
+[ 1992.427151] br-lan: port 6(phy1-ap0) entered disabled state
+[ 1998.946628] device wbmona764b4b9 entered promiscuous mode
+
+===== logread =====
+Fri Dec 27 05:46:59 2024 daemon.notice hostapd: Set new config for phy phy1:
+Fri Dec 27 05:46:59 2024 daemon.notice netifd: Wireless device 'radio1' is now up
+Fri Dec 27 05:47:30 2024 daemon.warn dnsmasq[1]: no servers found in /tmp/resolv.conf.d/resolv.conf.auto, will retry
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: reading /tmp/resolv.conf.d/resolv.conf.auto
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using nameserver 192.168.110.1#53
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for test
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for onion
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for localhost
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for local
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for invalid
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for bind
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for lan
+Fri Dec 27 05:47:30 2024 daemon.warn dnsmasq[1]: no servers found in /tmp/resolv.conf.d/resolv.conf.auto, will retry
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: reading /tmp/resolv.conf.d/resolv.conf.auto
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using nameserver 192.168.110.1#53
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for test
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for onion
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for localhost
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for local
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for invalid
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for bind
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for lan
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: reading /tmp/resolv.conf.d/resolv.conf.auto
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using nameserver 192.168.110.1#53
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for test
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for onion
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for localhost
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for local
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for invalid
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for bind
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for lan
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: reading /tmp/resolv.conf.d/resolv.conf.auto
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using nameserver 192.168.110.1#53
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for test
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for onion
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for localhost
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for local
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for invalid
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for bind
+Fri Dec 27 05:47:30 2024 daemon.info dnsmasq[1]: using only locally-known addresses for lan

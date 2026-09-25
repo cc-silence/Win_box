@@ -29,6 +29,7 @@ from modules.quick_settings.quick_settings_resource_service import DEFAULT_QUICK
 from modules.icon_utils import generate_dark_icon_file
 from modules.main_pages.base_page_styles import dark_base_page_stylesheet, light_base_page_stylesheet
 from modules.ui_layout import apply_page_content_margins
+from modules.ui_scale_manager import UiScaleManager
 
 
 def _icon_from_path(icon_path):
@@ -88,7 +89,7 @@ class QuickSettingsSeparator(QFrame):
     def __init__(self, item: QuickSettingsItem, parent=None):
         super().__init__(parent)
         self.setObjectName("quickSettingsMainSeparator")
-        self.setFixedHeight(34)
+        self.setMinimumHeight(UiScaleManager.for_widget(self).px(34))
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(8)
@@ -202,8 +203,9 @@ class QuickSettingsMainPage(QWidget):
             return
 
         config = icon_size_layout(self._icon_size)
+        scale = self.scale_manager or UiScaleManager()
         columns = self._columns_for_size(config)
-        layout_key = (columns, self._icon_size)
+        layout_key = (columns, self._icon_size, scale.global_scale, scale.font_family)
         if not force and self._rendered_layout_key == layout_key:
             return
 
@@ -211,10 +213,12 @@ class QuickSettingsMainPage(QWidget):
             layout_item = self.grid_layout.takeAt(0)
             widget = layout_item.widget()
             if widget:
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
 
-        self.grid_layout.setHorizontalSpacing(config["spacing"])
-        self.grid_layout.setVerticalSpacing(config["spacing"])
+        self.grid_layout.setHorizontalSpacing(scale.px(config["spacing"]))
+        self.grid_layout.setVerticalSpacing(scale.px(config["spacing"]))
         row = 0
         col = 0
         for item in self.manager.get_items():
@@ -266,7 +270,8 @@ class QuickSettingsMainPage(QWidget):
         # 左右各 4px 的网格边距与列间距共同计入一个按钮单元，不能再额外扣除 8px，
         # 否则刚好能放下下一列时仍会提前换行，右侧会留下一个按钮宽度的空白。
         available = max(1, self.grid_scroll.viewport().width())
-        unit = config["button_width"] + config["spacing"]
+        scale = self.scale_manager or UiScaleManager()
+        unit = scale.px(config["button_width"]) + scale.px(config["spacing"])
         return max(1, available // unit or 1)
 
     def _select_icon_size(self, size):

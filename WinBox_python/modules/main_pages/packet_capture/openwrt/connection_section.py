@@ -1,7 +1,8 @@
 """OpenWrt 抓包设置页的 SSH 连接分组。"""
 
+from modules.common_widgets.spin_box import CommonSpinBox as QSpinBox
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QLineEdit, QPushButton, QSpinBox
+from PySide6.QtWidgets import QCheckBox, QLineEdit, QPushButton
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 
 from modules.dialog_theme import detect_light_theme

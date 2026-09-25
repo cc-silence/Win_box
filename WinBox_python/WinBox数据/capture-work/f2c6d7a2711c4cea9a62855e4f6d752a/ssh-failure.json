@@ -1,0 +1,19 @@
+{
+  "connected": false,
+  "failures": [
+    {
+      "stage": "execute",
+      "kind": "command",
+      "action": "deauth_client",
+      "elapsed_seconds": 15.015999999999622,
+      "exception_type": "CommandExecutionTimeout"
+    },
+    {
+      "stage": "channel_open",
+      "kind": "command",
+      "action": "stop_airodump-ng",
+      "elapsed_seconds": 8.0,
+      "exception_type": "SshChannelTimeout"
+    }
+  ]
+}

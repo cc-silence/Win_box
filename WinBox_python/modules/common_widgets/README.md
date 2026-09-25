@@ -6,6 +6,11 @@
 
 ## 使用规则
 
+- 输入框提示文字由 `input_appearance.install_input_appearance(app)` 在应用启动时统一接管，原生 `QLineEdit / QTextEdit / QPlainTextEdit`（含后建控件）自动生效。Qt 6.3 通过调色板事件维护提示色，复用明暗设置主题的弱化文字色；不改正文和输入内容、不启动计时器。普通路径输入使用界面字体，真正的代码编辑框保留等宽字体。
+- 数字输入统一使用 `spin_box.py` 的 `CommonSpinBox` / `CommonDoubleSpinBox`，不要固定窄宽；整数、小数、范围和后缀均由原生 sizeHint 预留。小位数常用整数可调用 `set_compact_digits(2)` 并使用 Fixed 水平尺寸策略：只缩短预留宽度，较大当前值仍自动扩展，不限制合法范围。上下按钮样式唯一来源为 `themes/spin_box_light.qss` / `spin_box_dark.qss`，通过 `spin_box_stylesheet()` 在设置、弹窗与任务页加载。
+- 右侧操作栏复用 `ActionScrollArea(content, parent)`，保留内容最小高度并在空间不足时竖向滚动；按钮文字决定所需栏宽，不能用固定高度强压整个面板。
+- 弹窗标题关闭入口复用 `icon_button.WindowCloseButton`，由调色板选色、共享矢量图标绘制，不再使用不随缩放变化的背景位图。
+
 - 跨窗口可复用的控件放在 `modules/common_widgets`。
 - 只服务某个窗口或某类页面的控件，才放在对应模块目录。
 - 新增公共控件后，必须同步补充本文档。
@@ -14,6 +19,8 @@
 - 不为了复用过度抽象；职责清楚、未来还会用的东西才抽出来。
 
 ## ResizableListPanel
+
+列表行高可复用 `SpacedItemDelegate`（或继承并保留业务绘制）；`minimum_row_height(view)` 为普通单行保留字体行距加 12 个基准像素，最低 32 个基准像素。表格使用固定行高时调用同一函数，不逐行扫描数据。整行选择表格可传入 `show_focus_rect=False`，仅隐藏单元格焦点虚线，不改变焦点、键盘选择或原生勾选行为。
 
 源码：`modules/common_widgets/resizable_list_panel.py`。用于列表/表格下方紧贴拖动手柄的紧凑面板；字典设置、字典工具待处理列表和格式转换输入列表共用。
 

@@ -188,7 +188,7 @@ class PmkidStartupTests(unittest.TestCase):
 
     def test_cancel_skips_diagnostics_and_recovery_but_stops_probe(self):
         # Cancel once the process exists; pre-start cancellation must start nothing.
-        self.process.start.side_effect = lambda *args: (self.cancel.set(), Mock())[1]
+        self.process.start.side_effect = lambda *args, **kwargs: (self.cancel.set(), Mock())[1]
         with self.assertRaisesRegex(RuntimeError, '已取消'):
             self.probe()
         self.process.stop.assert_called_once()

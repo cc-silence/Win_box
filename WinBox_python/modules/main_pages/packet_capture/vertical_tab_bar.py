@@ -1,8 +1,9 @@
 """抓包页面外层纵向标签栏。"""
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QStyle, QStyleOptionTab, QStylePainter, QTabBar
+from modules.ui_scale_manager import UiScaleManager
 
 
 class VerticalTextTabBar(QTabBar):
@@ -18,13 +19,30 @@ class VerticalTextTabBar(QTabBar):
         self.setExpanding(False)
         self.setUsesScrollButtons(False)
         self.setElideMode(Qt.ElideNone)
-        self.setFixedWidth(46)
+        self.refresh_scale()
+
+    def refresh_scale(self):
+        """字体和背景使用同一逻辑尺寸，允许切档后重新计算标签几何。"""
+        scale = UiScaleManager.for_widget(self)
+        self.setFixedWidth(max(scale.px(46), self.fontMetrics().maxWidth() + scale.px(12)))
+        self.updateGeometry()
+        self.update()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self.refresh_scale()
+
+    def _line_height(self):
+        """返回绘制和标签测量共同使用的字行高度，避免两套常量不一致。"""
+        return max(UiScaleManager.for_widget(self).px(18), self.fontMetrics().height())
 
     def tabSizeHint(self, index):
         """返回窄栏标签尺寸，避免纵向标签占用过宽内容区。"""
 
         text = self.tabText(index).replace(" ", "")
-        return QSize(44, max(82, len(text) * 18 + 14))
+        scale = UiScaleManager.for_widget(self)
+        return QSize(self.width() - scale.px(2), max(scale.px(82), len(text) * self._line_height() + scale.px(14)))
 
     def paintEvent(self, event):
         """按普通水平文字绘制每个汉字，禁止 QTabBar 的默认旋转绘制。"""
@@ -49,8 +67,8 @@ class VerticalTextTabBar(QTabBar):
             font = painter.font()
             font.setPointSize(max(9, font.pointSize()))
             painter.setFont(font)
-            line_height = 18
-            start_y = rect.top() + max(4, (rect.height() - line_height * len(lines)) // 2)
+            line_height = self._line_height()
+            start_y = rect.top() + max(UiScaleManager.for_widget(self).px(4), (rect.height() - line_height * len(lines)) // 2)
             for line_index, character in enumerate(lines):
                 character_rect = QRect(
                     rect.left(),

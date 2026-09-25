@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QTextEdit
 from modules.config_manager import ConfigManager
 from modules.dialog_theme import build_current_base_stylesheet
 from .frameless_dialog import FramelessDialog
+from modules.ui_scale_manager import UiScaleManager
 
 
 def _create_dialog_button(text, parent, object_name):
@@ -26,7 +27,7 @@ def _create_dialog_button(text, parent, object_name):
     button.setObjectName(object_name)
     button.setMinimumHeight(30)
     button.setCursor(Qt.PointingHandCursor)
-    button.setMinimumSize(88, 32)
+    UiScaleManager.for_widget(parent).bind_metrics(button, min_width=88, min_height=32)
     button.setAutoDefault(False)
     return button
 
@@ -40,7 +41,7 @@ def _add_message_content(dialog, message):
     """
     message_text = str(message or "")
     if "\n" in message_text or len(message_text) > 180:
-        dialog.resize(560, 340)
+        dialog.set_scaled_size((460, 220), (560, 340))
         message_box = QTextEdit(dialog)
         message_box.setObjectName("settingsMessageText")
         message_box.setReadOnly(True)
@@ -65,7 +66,7 @@ def apply_common_dialog_theme(dialog, parent):
     覆盖它。下载、更新等业务专用弹窗可以复用此函数保证外壳样式一致。
     """
     config_manager = ConfigManager()
-    scale_manager = getattr(parent, "scale_manager", None)
+    scale_manager = UiScaleManager.for_widget(parent)
     dialog.setStyleSheet(
         build_current_base_stylesheet(
             config_manager,
@@ -87,7 +88,7 @@ class ConfirmDialog(FramelessDialog):
         # 公共确认弹窗不能继承页面或快捷面板的局部 QSS，否则外壳会被不完整的样式覆盖。
         super().__init__(title, parent, inherit_parent_stylesheet=False)
         apply_common_dialog_theme(self, parent)
-        self.setMinimumSize(460, 220)
+        self.set_scaled_size((460, 220))
         self.remember_checked = False
         _add_message_content(self, message)
         self.remember_option = None
@@ -123,7 +124,7 @@ class MessageDialog(FramelessDialog):
         # 公共消息弹窗始终只使用公共主题，调用位置不应影响背景、关闭图标或按钮外观。
         super().__init__(title, parent, inherit_parent_stylesheet=False)
         apply_common_dialog_theme(self, parent)
-        self.setMinimumSize(460, 220)
+        self.set_scaled_size((460, 220))
         _add_message_content(self, message)
 
         self.ok_button = _create_dialog_button(button_text, self, "settingsPrimaryButton")

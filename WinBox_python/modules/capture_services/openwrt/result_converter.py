@@ -576,7 +576,10 @@ def _analyze_pcapng_detailed(blob, target, truncated):
     if parse_error:
         return HandshakeAnalysis("unknown", parse_error), pairs
     if truncated:
-        return HandshakeAnalysis("unknown", "只分析了文件前部，无法判断完整结果或无进展。"), pairs
+        return HandshakeAnalysis(
+            "unknown",
+            f"只分析了文件前部（超 64MB）：前部共 {records} 条记录、{eapol_total} 帧 EAPOL，"
+            "未凑出可跑包组合，无法判断完整结果或无进展。"), pairs
     if any(not body for body, _radiotap in frames):
         return HandshakeAnalysis("unknown", "原始包包含不支持的链路类型，无法完整判断。"), pairs
     if eapol_total > 0:
@@ -668,7 +671,16 @@ def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
     if best is not None:
         return best, pairs
     if truncated or incomplete_tail or offset != len(blob):
-        return HandshakeAnalysis("unknown", "文件不完整或只分析了前部，无法判断完整结果或无进展。"), pairs
+        if incomplete_tail:
+            tail = "尾部有 1 条写了一半的记录（多半是停止抓包时打断了写入）"
+        elif offset != len(blob):
+            tail = f"尾部有 {len(blob) - offset} 字节解析不出"
+        else:
+            tail = "文件超 64MB 只看了前部"
+        return HandshakeAnalysis(
+            "unknown",
+            f"文件不完整或只分析了前部：共 {records} 条完整记录、{eapol_total} 帧 EAPOL，"
+            f"未凑出可跑包组合；{tail}，无法判断完整结果或无进展。"), pairs
     if eapol_total > 0:
         return HandshakeAnalysis(
             "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出当前支持的可跑包组合。"

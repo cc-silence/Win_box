@@ -63,10 +63,12 @@ class SettingsPageHost(QWidget):
         打开设置都重新绘制大量隐藏控件和软件树。
         """
 
-        stylesheet = (
+        dialog_stylesheet = (
             getattr(self.settings_window, "_active_settings_stylesheet", "")
             or self.settings_window.styleSheet()
-        ) + _EMBEDDED_FRAME_STYLE_OVERRIDE
+        )
+        self._frame._winbox_dialog_stylesheet = dialog_stylesheet
+        stylesheet = dialog_stylesheet + _EMBEDDED_FRAME_STYLE_OVERRIDE
         if stylesheet == self._applied_frame_stylesheet:
             return
         self._frame.setStyleSheet(stylesheet)

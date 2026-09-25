@@ -1,7 +1,8 @@
 """OpenWrt 抓包设置页。"""
 
+from modules.common_widgets.spin_box import CommonSpinBox as QSpinBox
 from PySide6.QtCore import Qt, Signal, Slot
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from modules.main_pages.page_action_buttons import create_page_icon_button
 from modules.common_widgets.combo_box import CommonComboBox

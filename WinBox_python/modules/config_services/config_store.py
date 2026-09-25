@@ -126,6 +126,11 @@ class ConfigPair:
         )
         return data
 
+    def read_primary_ini_text(self):
+        """只读当前用户的 INI；首启判断不把随发布包提供的镜像当成用户选择。"""
+        text, _ts = self._read_single_ini(self.primary)
+        return text
+
     def read_newest_ini_text(self):
         """读取最新的 INI 文本并去掉元信息段；都不存在时返回 None。"""
         text, _ts = self._pick(

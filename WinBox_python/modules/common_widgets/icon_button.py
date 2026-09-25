@@ -8,11 +8,32 @@ tooltip、主题图标和样式对象名。
 调用限制：调用方负责连接 clicked 信号；父控件应提供可选的 light_theme 属性。
 """
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QToolButton
+from PySide6.QtCore import QSize, Qt, QEvent
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QToolButton, QPushButton
 
 from modules.dialog_theme import detect_light_theme
 from modules.icon_utils import get_theme_icon
+from modules.ui_scale_manager import UiScaleManager
+
+
+class WindowCloseButton(QPushButton):
+    """标题栏关闭按钮使用矢量图标，随主题调色板与界面尺寸更新。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("settingsCloseBtn")
+        UiScaleManager.for_widget(parent).bind_metrics(self, fixed_size=(28, 28), icon_size=20)
+        self._refresh_icon()
+
+    def _refresh_icon(self):
+        color = self.palette().color(QPalette.ButtonText)
+        self.setIcon(get_theme_icon(":/icons/images/icons/icon_close.png", True, light_color=color))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.PaletteChange, QEvent.StyleChange):
+            self._refresh_icon()
 
 
 def create_themed_icon_button(parent, icon_path, tooltip):
@@ -24,7 +45,7 @@ def create_themed_icon_button(parent, icon_path, tooltip):
     button.setToolTip(tooltip)
     button.setProperty("iconPath", icon_path)
     button.setIcon(get_theme_icon(icon_path, detect_light_theme(parent)))
-    button.setIconSize(QSize(18, 18))
+    UiScaleManager.for_widget(parent).bind_metrics(button, icon_size=18)
     return button
 
 

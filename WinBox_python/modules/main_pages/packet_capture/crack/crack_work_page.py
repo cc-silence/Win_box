@@ -149,9 +149,9 @@ class CrackWorkPage(QWidget):
             left_splitter.handle(1).installEventFilter(self)
         root.addWidget(left_splitter, 3)
         self.tools = CrackToolPanel(parent=self)
-        self.tools.setMinimumWidth(176)
-        self.tools.setMaximumWidth(186)
-        root.addWidget(self.tools, 1)
+        from modules.common_widgets.action_scroll_area import ActionScrollArea
+        self.tools_scroll = ActionScrollArea(self.tools, self)
+        root.addWidget(self.tools_scroll)
         self.tools.actionRequested.connect(self.actionRequested)
         self.targets.deleteRequested.connect(self.deleteTargets)
         self.targets.retryRequested.connect(self.retryTargets)

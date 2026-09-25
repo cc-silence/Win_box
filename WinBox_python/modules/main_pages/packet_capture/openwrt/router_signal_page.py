@@ -59,16 +59,17 @@ class RouterSignalPage(QWidget):
         self.refresh_button = create_page_text_button(
             left, "刷新信号列表", "重新读取路由器已配置的全部信号（含禁用项）。"
         )
-        self.refresh_button.setFixedHeight(26)
+        from modules.ui_scale_manager import UiScaleManager
+        UiScaleManager.for_widget(self).bind_metrics(self.refresh_button, fixed_height=26)
         self.stop_button = create_page_text_button(
             left, "停止核实", "请求停止本次读取或启停核实；完成后按最终状态刷新按钮。"
         )
-        self.stop_button.setFixedHeight(26)
+        UiScaleManager.for_widget(self).bind_metrics(self.stop_button, fixed_height=26)
         self.install_button = create_page_text_button(
             left, "安装信号依赖",
             "缺少管理信号所需的软件时，点这里自动安装到路由器。安装前会列出清单；路由器不能上网时可由这台电脑下载。安装后自动刷新列表，不修改 Wi-Fi 名称或密码。",
         )
-        self.install_button.setFixedHeight(26)
+        UiScaleManager.for_widget(self).bind_metrics(self.install_button, fixed_height=26)
         self.install_button.hide()
         self.status_label = QLabel("尚未读取路由器无线配置。", left)
         self.status_label.setObjectName("captureDescription")
@@ -241,14 +242,18 @@ class RouterSignalPage(QWidget):
         # 依赖自动安装期间把“刷新信号列表”变成“取消安装”，点一次只取消本安装。
         installing = bool(getattr(snapshot, "installing", False))
         idle = bool(snapshot.connected and not snapshot.busy)
-        refresh_text = "取消安装" if installing else "刷新信号列表"
+        if installing:
+            refresh_text = "取消安装"
+            refresh_tip = "请求停止本次信号依赖自动安装；当前步骤完成后停止，回到可刷新状态。"
+        elif snapshot.busy:
+            refresh_text = f"{snapshot.busy_label or '忙碌中'}，无法使用"
+            refresh_tip = "有抓包或验证任务正在运行，结束后自动恢复；无需点击，点了也没用。"
+        else:
+            refresh_text = "刷新信号列表"
+            refresh_tip = "重新读取路由器已配置的全部信号（含禁用项）。"
         if self.refresh_button.text() != refresh_text:
             self.refresh_button.setText(refresh_text)
-            self.refresh_button.setToolTip(
-                "请求停止本次信号依赖自动安装；当前步骤完成后停止，回到可刷新状态。"
-                if installing
-                else "重新读取路由器已配置的全部信号（含禁用项）。"
-            )
+            self.refresh_button.setToolTip(refresh_tip)
         self.refresh_button.setEnabled(True if installing else bool(not snapshot.busy))
         self.stop_button.setVisible(not installing)
         self.stop_button.setEnabled(bool(snapshot.busy and self.service.active))
@@ -336,9 +341,11 @@ class RouterSignalPage(QWidget):
         button = QPushButton(self._button_text(row), frame)
         button.setObjectName("captureSecondaryButton")
         button.setCursor(Qt.PointingHandCursor)
-        button.setFixedHeight(26)
+        from modules.ui_scale_manager import UiScaleManager
+        UiScaleManager.for_widget(self).bind_metrics(button, fixed_height=26)
         # 互斥逻辑：每行只显示一个按钮，文字按当前配置状态决定。
-        # 执行中/不可编辑/已失效时禁用；点击后由快照回放刷新按钮文字。
+        # “已启用但未运行”是运行态损坏，走修复不走禁用；执行中/不可编辑/
+        # 已失效时禁用；点击后由快照回放刷新按钮文字。
         can_change = (
             editable
             and not snapshot.busy
@@ -346,9 +353,18 @@ class RouterSignalPage(QWidget):
             and not row.reason
             and not row.radio_disabled
         )
+        repairing = self._needs_repair(row)
         button.setEnabled(bool(can_change))
-        button.setToolTip("启用或禁用这个信号，重启路由器后仍然生效。操作时可能短暂断网，开始前会要求确认；建议用网线连接路由器后操作。")
-        button.clicked.connect(lambda _checked=False, r=row: self._request_change(r))
+        button.setToolTip(
+            "这个信号配置是启用的但实际没运行起来，点我只重载它所在的无线网卡并核实回来，"
+            "不改名称密码等任何配置。操作时可能短暂断网，开始前会要求确认；建议用网线连接路由器后操作。"
+            if repairing else
+            "启用或禁用这个信号，重启路由器后仍然生效。操作时可能短暂断网，开始前会要求确认；建议用网线连接路由器后操作。"
+        )
+        if repairing:
+            button.clicked.connect(lambda _checked=False, r=row: self._request_repair(r))
+        else:
+            button.clicked.connect(lambda _checked=False, r=row: self._request_change(r))
         layout.addWidget(name_label, 1)
         layout.addWidget(self._band_label(row, frame), 2)
         layout.addWidget(state_label, 1)
@@ -405,9 +421,50 @@ class RouterSignalPage(QWidget):
         return 0 if (not row.disabled and row.running == "active") else 1
 
     @staticmethod
+    def _needs_repair(row):
+        """运行态修复 eligibility：配置已启用、明确未运行、其余可用。
+
+        状态未知的不进修复（可能是读取能力问题，乱重载帮不上忙）；已禁用、
+        父 radio 关闭、有原因的行各回各家。
+        """
+        return (not row.disabled and not row.radio_disabled
+                and not row.reason and row.running == "inactive")
+
+    @staticmethod
     def _button_text(row):
-        """互斥核心：配置已启用显示“禁用”，已禁用显示“启用”。"""
+        """互斥核心：已禁用显示“启用”，已启用未运行显示“重新启用”，其余显示“禁用”。"""
+        if RouterSignalPage._needs_repair(row):
+            return "重新启用"
         return "启用" if row.disabled else "禁用"
+
+    def _request_repair(self, row):
+        """主线程确认后发起运行态修复；不改任何配置，只重载 radio 并核实回来。
+
+        参数：row 是当前 RouterSignal。副作用：重载对应 radio，该频段 Wi-Fi
+        可能短暂中断；按钮翻转只在核实后由快照完成。
+        """
+        name = self._shown_name(row)
+        dialog = ConfirmDialog(
+            f"重新启用信号：{name}",
+            f"信号“{name}”配置是启用的，但实际没有运行起来（多半是之前任务中断留下的）。\n\n"
+            f"频段：{self._band_text(row)}，所属无线：{row.radio}\n"
+            "WinBox 只重新加载该无线网卡并核实接口回来，"
+            "不修改信号名称、密码、加密方式，不增删任何配置。\n\n"
+            "注意：重载期间该频段 Wi-Fi 可能短暂中断；如果电脑正通过该信号连接"
+            "路由器，SSH 也可能断开，断开后请重新连接再核对状态。",
+            self,
+            yes_text="确认修复",
+            no_text="取消",
+        )
+        if dialog.exec() != ConfirmDialog.Accepted:
+            return
+        if not self.service.repair(row.section, confirmed=True):
+            self.status_label.setText("操作未开始：快照已过期、有其他任务或连接已断开。")
+            if self.info_panel is not None:
+                self.info_panel.append_info(
+                    "操作未开始：请等待其他任务结束，并刷新列表后重试。",
+                    "warning",
+                )
 
     def _on_reconnect_required(self, summary):
         """远程连接断开时弹窗指引重登；确定跳登录页，取消只留信息。"""

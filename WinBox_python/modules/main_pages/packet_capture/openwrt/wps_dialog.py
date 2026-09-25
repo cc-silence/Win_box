@@ -1,6 +1,8 @@
 """OpenWrt 高级 Pin 参数弹窗骨架。"""
 
-from PySide6.QtWidgets import QCheckBox, QDoubleSpinBox, QLineEdit, QPushButton, QSpinBox
+from modules.common_widgets.spin_box import CommonSpinBox as QSpinBox
+from modules.common_widgets.spin_box import CommonDoubleSpinBox as QDoubleSpinBox
+from PySide6.QtWidgets import QCheckBox, QLineEdit, QPushButton
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 
 from modules.common_widgets.frameless_dialog import FramelessDialog

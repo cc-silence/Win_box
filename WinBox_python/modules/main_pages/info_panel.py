@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from modules.dialog_theme import create_themed_menu
+from modules.ui_scale_manager import UiScaleManager
 from modules.icon_utils import get_theme_icon, get_visibility_icon
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 
@@ -224,11 +225,20 @@ class InfoPanel(QFrame):
 
     def _apply_font(self):
         """内部设置信息框字体大小。"""
-        body_pt = 10
-        if self._scale_manager is not None:
-            body_pt = self._scale_manager.font_pt()
+        # 页面切档时会替换管理器，从当前父链获取新基准，局部缩放偏移始终保留。
+        self._scale_manager = UiScaleManager.for_widget(self.parentWidget(), self._scale_manager)
+        body_pt = self._scale_manager.font_pt()
         font_size = max(8, int(body_pt) + self._info_font_delta)
         self.info_box.setFont(QFont("Consolas", font_size))
+        scale = self._scale_manager
+        for button in (self.zoom_out_btn, self.zoom_in_btn, self.visibility_btn):
+            if button is None:
+                continue
+            icon_size = 18 if button is self.visibility_btn or not self._floating_zoom_controls else 15
+            button.setIconSize(QSize(scale.px(icon_size), scale.px(icon_size)))
+            if self._floating_zoom_controls:
+                button.setFixedSize(scale.px(26), scale.px(26))
+        self._position_zoom_overlay()
 
     def refresh_font(self):
         """页面主题切换或缩放变化后刷新字体。

@@ -4,6 +4,7 @@ import json
 import re
 import time
 from uuid import uuid4
+from modules.capture_services.capture_logging import LOGGER
 
 from .signal_commands import (
     _LUA_BINS,
@@ -272,12 +273,7 @@ class RouterSignalManager:
         """分阶段执行安装命令；取消/超时/失败各自给明确说法。"""
         if cancel_event is not None and cancel_event.is_set():
             raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
-        try:
-            result = self.runner.run(
-                command_name, command, timeout=timeout, cancel_event=cancel_event,
-            )
-        except Exception:
-            raise SignalError("disconnected", "路由器远程连接异常；请重新登录后刷新核对。") from None
+        result = self._run_command(command_name, command, timeout, cancel_event)
         if result.cancelled:
             raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
         if result.timed_out:
@@ -371,6 +367,50 @@ class RouterSignalManager:
                 f"若备份步骤已完成，原配置在路由器 {backup}；恢复前请由管理员核对后续改动。"
             ) from None
 
+    def repair(self, inventory, section, cancel_event):
+        """运行态修复：配置已启用但接口未运行，重载该 radio 并核实回来。
+
+        不修改任何 UCI（disabled 原样），只做一次 `wifi up <radio>` + 有界轮询
+        核实，专治抓包接管失败等原因留下的“已启用·未运行”。父 radio 被禁用、
+        行不支持、配置本就禁用或运行正常时拒绝（各回各家，不抢启用/禁用入口）。
+        """
+
+        row = next((r for r in inventory.rows if r.section == section), None)
+        if row is None or row.reason:
+            raise SignalError("unsupported", "无线配置不支持操作；请刷新后在路由器管理界面检查。")
+        if row.disabled:
+            raise SignalError("unsupported", "该信号配置为禁用，请直接点“启用”；修复只处理“已启用但未运行”。")
+        if row.radio_disabled:
+            raise SignalError("parent_disabled", _ERRORS["parent_disabled"])
+        if row.running == "active":
+            raise SignalError("unsupported", "该信号运行正常，无需修复。")
+        if not re.fullmatch(r"radio\d+", row.radio or ""):
+            raise SignalError("unsupported", "父 radio 无法唯一识别，请检查无线配置。")
+        result = self._run_command(
+            "repair_wifi_up", f"wifi up {row.radio}", timeout=60, cancel_event=cancel_event)
+        if result.cancelled:
+            raise SignalError("cancelled", "信号修复已取消；请刷新核对设备状态。")
+        if result.timed_out or result.exit_code != 0:
+            raise SignalError(
+                "transport", "重新启用无线网卡超时或失败，状态未确认；请检查连接后刷新核对。")
+        for attempt in range(15):
+            if cancel_event is not None and cancel_event.is_set():
+                raise SignalError("cancelled", "信号修复已取消；请刷新核对设备状态。")
+            current = self.read(cancel_event)
+            actual = next((r for r in current.rows if r.section == section), None)
+            if actual and not actual.disabled and actual.running == "active":
+                return current
+            if attempt < 14:
+                if cancel_event is not None:
+                    if cancel_event.wait(2):
+                        raise SignalError("cancelled", "信号修复已取消；请刷新核对设备状态。")
+                else:
+                    time.sleep(2)
+        raise SignalError(
+            "unconfirmed",
+            f"已重新启用 {row.radio}，但该信号 30 秒内仍未运行；请在路由器管理界面检查，"
+            "必要时重启路由器无线或整机后再刷新核对。")
+
     def _run(self, action, cancel_event, **values):
         """统一有限时执行、取消和 JSON 校验；拒绝输出原始错误或配置内容。
 
@@ -410,16 +450,34 @@ class RouterSignalManager:
             raise SignalError("internal", "路由器响应缺少核实结果；请刷新后重试。")
         return data["result"]
 
+    def _run_command(self, command_name, command, timeout, cancel_event):
+        """按连接证据分类失败；日志只保留阶段、类型和耗时，不记录远端正文。"""
+        started = time.monotonic()
+        try:
+            return self.runner.run(command_name, command, timeout=timeout, cancel_event=cancel_event)
+        except Exception as exc:
+            connected = getattr(getattr(self.runner, "ssh_client", None), "connected", None)
+            stage = getattr(exc, "ssh_stage", "execute")
+            LOGGER.warning("Signal request failed action=%s stage=%s type=%s elapsed=%.3f connected=%s",
+                           command_name, stage, type(exc).__name__, time.monotonic() - started, connected)
+            if isinstance(exc, InterruptedError) or (cancel_event is not None and cancel_event.is_set()):
+                code, message = "cancelled", "信号管理已取消；请刷新核对设备状态。"
+            elif connected is False:
+                code, message = "disconnected", "路由器远程连接已不可用；请重新登录后刷新核对。"
+            elif isinstance(exc, TimeoutError):
+                code, message = "transport", "路由器请求超时，尚不能判定登录连接已断开；请稍后刷新核对。"
+            else:
+                code, message = "transport", "路由器请求执行失败，尚不能判定登录连接已断开；请查看诊断信息。"
+            detail = f"动作：{command_name}；阶段：{stage}；异常类型：{type(exc).__name__}。"
+            raise SignalError(code, message + detail) from exc
+
     def _execute(self, command_name, command, timeout, cancel_event):
         """执行单条命令并返回 stdout；取消/超时/非零退出一律转脱敏错误。"""
         if cancel_event is not None and cancel_event.is_set():
             raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
-        try:
-            result = self.runner.run(
-                command_name, command, timeout=timeout, cancel_event=cancel_event,
-            )
-        except Exception:
-            raise SignalError("disconnected", "路由器远程连接异常；请重新登录后刷新核对。") from None
+        result = self._run_command(command_name, command, timeout, cancel_event)
+        if result.cancelled:
+            raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
         if result.cancelled or result.timed_out or result.exit_code != 0:
             raise SignalError(
                 "transport",

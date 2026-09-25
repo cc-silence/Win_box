@@ -1,10 +1,12 @@
 """OpenWrt 远程抓包、登录与路由器信号管理容器。"""
 
 from PySide6.QtCore import Signal
+from modules.ui_scale_manager import UiScaleManager
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QSplitter, QTabWidget, QVBoxLayout, QWidget
 
 from modules.common_widgets.common_dialogs import ConfirmDialog
+from modules.common_widgets.action_scroll_area import ActionScrollArea
 from .access_point_table import AccessPointTable
 from .capture_settings_page import CaptureSettingsPage
 from .capture_tool_panel import CaptureToolPanel
@@ -67,9 +69,8 @@ class OpenWrtCapturePage(QWidget):
         root.addWidget(left_splitter, 3)
         self.tools = CaptureToolPanel(settings, self)
         # 右侧只承担快速操作，固定为窄栏；详细设置仍放在“设置”页面。
-        self.tools.setMinimumWidth(176)
-        self.tools.setMaximumWidth(186)
-        root.addWidget(self.tools, 1)
+        self.tools_scroll = ActionScrollArea(self.tools, self)
+        root.addWidget(self.tools_scroll)
         self.access_points.selectionChangedByUser.connect(self._selection_changed)
         self.access_points.clearStatusRequested.connect(self.service.clear_verified_result)
         self.access_points.columnWidthsChanged.connect(self.columnWidthsChanged)
@@ -92,6 +93,13 @@ class OpenWrtCapturePage(QWidget):
         """从常驻快照刷新表格、进度和动作状态。"""
 
         self.access_points.set_access_points(snapshot.access_points)
+        # 仅握手类任务进行中才点亮“正在抓包”行；其它任务或空闲一律清空，
+        # 即使快照残留旧值也不显示，避免绿行与任务状态脱节。
+        capturing = ()
+        if (snapshot.task_state in {"starting", "capturing", "stopping"}
+                and snapshot.task_type.value in {"handshake", "auto_handshake"}):
+            capturing = tuple(snapshot.capturing_bssids or ())
+        self.access_points.set_capturing_bssids(capturing)
         self.access_points.setEnabled(snapshot.task_type.value != "auto_handshake")
         self.progress.apply_progress(snapshot.progress, snapshot.task_state)
         enabled = {

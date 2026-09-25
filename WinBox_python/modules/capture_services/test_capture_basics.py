@@ -3,7 +3,7 @@
 import unittest
 from dataclasses import replace
 from threading import Event
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 from modules.capture_services.backends.openwrt_backend import OpenWrtCaptureBackend
@@ -68,16 +68,21 @@ class RadioPolicyTests(unittest.TestCase):
         self.reader.start()
         self.addCleanup(self.reader.stop)
 
-    def test_page_and_backend_agree_when_second_phy_is_same_channel(self):
-        from modules.main_pages.packet_capture_page import PacketCapturePage
-
-        target = AccessPointInfo("02:00:00:00:00:01", channel=6)
-        snapshot = OpenWrtSessionSnapshot(device=OpenWrtDeviceInfo(radios=(
-            OpenWrtRadioInfo("radio0", bands=("2.4G",), channel=1),
-            OpenWrtRadioInfo("radio1", bands=("2.4G",), channel=6),
-        )))
-        self.assertFalse(PacketCapturePage._needs_radio_takeover(snapshot, target)["needed"])
-        self.assertEqual(self.backend._find_scan_radio("2.4G", None, target.channel), "phy1")
+    def test_probe_and_backend_agree_when_second_phy_is_same_channel(self):
+        first = AccessPointInfo("02:00:00:00:00:01", channel=6)
+        second = AccessPointInfo("02:00:00:00:00:02", channel=1)
+        with patch(BACKEND + ".read_iwdev_complete",
+                   return_value=(self.interfaces, self.channels,
+                                 {"expected": ("phy0", "phy1")})) as read_mock:
+            entries = self.backend.probe_handshake_takeover((first, second), {})
+        # 多目标共用一次读取，结论与执行期选卡一致。
+        self.assertEqual(read_mock.call_count, 1)
+        self.assertEqual(entries[0].phy, "phy1")
+        self.assertTrue(entries[0].need_takeover)
+        self.assertEqual(entries[0].phy_channel, 6)
+        self.assertEqual(entries[1].phy, "phy0")
+        self.assertTrue(entries[1].need_takeover)
+        self.assertEqual(self.backend._find_scan_radio("2.4G", None, first.channel), "phy1")
         # 跳频任务不使用定向目标的同信道优先级。
         self.assertEqual(self.backend._find_scan_radio("2.4G", None), "phy0")
 
@@ -85,12 +90,32 @@ class RadioPolicyTests(unittest.TestCase):
         self.interfaces["phy0"] = []
         self.assertEqual(self.backend._find_scan_radio("2.4G", None, 6), "phy0")
 
-    def test_batch_authorization_does_not_force_same_channel_takeover(self):
+    def test_failed_takeover_never_creates_monitor_or_starts_capture(self):
+        backend = self.backend
+        backend.ssh_client = SimpleNamespace(connected=True)
+        backend.radio_session = Mock()
+        backend.handshake_capture = Mock()
+        backend._restore_task_wireless = Mock(return_value=[])
+        backend._takeover_phy_for_session.side_effect = RuntimeError("interfaces still present")
+        target = AccessPointInfo("02:00:00:00:00:01", channel=6)
+        entry, retry = backend._capture_single_handshake(
+            None, "session", {"allow_radio_takeover": True}, ".", target, 0, 1, 1, Event(), None)
+        self.assertEqual(entry.error_code, "preparation_failed")
+        self.assertFalse(retry)
+        backend.radio_session.create.assert_not_called()
+        backend.handshake_capture.capture_passive.assert_not_called()
+
+    def test_authorized_same_channel_requires_takeover(self):
         result = self.backend._maybe_takeover(
             None, "session", "phy1", {"allow_radio_takeover": True}, None,
             target_channel=6,
         )
-        self.assertIsNone(result)
+        self.assertEqual(result, "owned")
+        self.backend._takeover_phy_for_session.assert_called_once()
+
+    def test_same_channel_without_authorization_never_takes_over(self):
+        with self.assertRaises(RuntimeError):
+            self.backend._maybe_takeover(None, "session", "phy1", {}, None, target_channel=6)
         self.backend._takeover_phy_for_session.assert_not_called()
 
     def test_batch_authorization_does_not_force_free_phy_takeover(self):
@@ -133,19 +158,117 @@ class RadioPolicyTests(unittest.TestCase):
         cross = AccessPointInfo("02:00:00:00:00:02", channel=11)
         with patch(BACKEND + ".Path.mkdir"), patch(BACKEND + ".CaptureWorkspaceFactory.create"):
             backend.capture_handshake_passive("single", settings, same)
-            backend._takeover_phy_for_session.assert_not_called()
+            backend._takeover_phy_for_session.assert_called_once()
             batch = backend.capture_handshakes_passive("batch", settings, (cross, same))
         self.assertEqual(len(batch.results), 2)
-        backend._takeover_phy_for_session.assert_called_once()
-        self.assertEqual(backend._takeover_phy_for_session.call_args.args[2], "phy0")
+        self.assertEqual([call.args[2] for call in backend._takeover_phy_for_session.call_args_list],
+                         ["phy1", "phy0", "phy1"])
         self.assertEqual([call.args[1] for call in backend.radio_session.create.call_args_list],
                          ["phy1", "phy0", "phy1"])
+
+
+class TmpPrecheckTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = OpenWrtCaptureBackend()
+        self.backend.command_runner = Mock()
+        self.backend.process_manager = Mock()
+        self.names = []
+
+    def _ok(self, stdout):
+        return SimpleNamespace(exit_code=0, cancelled=False, timed_out=False, stdout=stdout)
+
+    def _run(self, name, command, timeout=0, cancel_event=None):
+        self.names.append(name)
+        return self.plan.pop(0)
+
+    def test_enough_space_passes_without_cleanup(self):
+        self.plan = [self._ok("50\n")]
+        self.backend.command_runner.run = Mock(side_effect=self._run)
+        self.backend._ensure_remote_tmp()
+        self.assertEqual(self.names, ["check_remote_tmp"])
+        self.backend.process_manager.reap_stale_processes.assert_not_called()
+
+    def test_low_space_heals_then_passes(self):
+        self.plan = [self._ok("3\n"), self._ok("done\n"), self._ok("50\n")]
+        self.backend.command_runner.run = Mock(side_effect=self._run)
+        self.backend._finished_sessions = {"deadbeef"}
+        self.backend._ensure_remote_tmp()
+        self.assertEqual(self.names,
+                         ["check_remote_tmp", "recycle_residual_dirs", "check_remote_tmp"])
+        self.backend.process_manager.reap_stale_processes.assert_called_once_with(
+            None, force_sids={"deadbeef"})
+
+    def test_still_low_refuses_with_reboot_hint(self):
+        self.plan = [self._ok("3\n"), self._ok("done\n"), self._ok("2\n")]
+        self.backend.command_runner.run = Mock(side_effect=self._run)
+        with self.assertRaisesRegex(RuntimeError, "重启路由器"):
+            self.backend._ensure_remote_tmp()
+
+    def test_unreadable_disk_passes(self):
+        self.backend.command_runner.run = Mock(side_effect=RuntimeError("gone"))
+        self.backend._ensure_remote_tmp()
+        self.backend.process_manager.reap_stale_processes.assert_not_called()
 
 
 PAGE = "modules.main_pages.packet_capture_page"
 
 
 class ActiveNoticeTests(unittest.TestCase):
+    def test_same_channel_page_requires_consent_and_keeps_link_guard(self):
+        from modules.capture_services.backends.openwrt_backend import TakeoverProbeEntry
+
+        snapshot = replace(self.snapshot, device=OpenWrtDeviceInfo(radios=(
+            OpenWrtRadioInfo("radio0", bands=("2.4G",), channel=1),
+        )))
+        for accepted in (False, True):
+            page = self.page({"skip_handshake_confirmation": True}, snapshot)
+            page.capture_service.probe_openwrt_takeover_async.return_value = "probe-1"
+            with patch(PAGE + ".confirm_radio_takeover", return_value=(accepted, False)) as confirm, patch(
+                PAGE + ".CaptureSettingsManager.normalized_output_dir", return_value="."):
+                self.page_class._start_openwrt_handshake(page)
+            # 第一阶段只做只读预检，不弹框、不启动。
+            confirm.assert_not_called()
+            page.capture_service.capture_openwrt_handshakes_async.assert_not_called()
+            self.assertEqual(page._pending_takeover_probe[0], "probe-1")
+            entry = TakeoverProbeEntry(
+                self.target.bssid, "owned", "2.4G", 6,
+                phy="phy0", phy_channel=6, busy=True, need_takeover=True)
+            with patch(PAGE + ".confirm_radio_takeover", return_value=(accepted, False)) as confirm, patch(
+                PAGE + ".CaptureSettingsManager.normalized_output_dir", return_value="."):
+                self.page_class._on_takeover_probe_finished(page, "probe-1", (entry,), "", False)
+            confirm.assert_called_once()
+            start = page.capture_service.capture_openwrt_handshakes_async
+            self.assertEqual(start.call_count, int(accepted))
+            if accepted:
+                self.assertTrue(start.call_args.args[0]["allow_radio_takeover"])
+        page = self.page({"skip_handshake_confirmation": True}, snapshot)
+        page._blocked_by_same_band.return_value = True
+        with patch(PAGE + ".confirm_radio_takeover") as confirm:
+            self.page_class._start_openwrt_handshake(page)
+        confirm.assert_not_called()
+        page.capture_service.probe_openwrt_takeover_async.assert_not_called()
+        page.capture_service.capture_openwrt_handshakes_async.assert_not_called()
+
+    def test_probe_result_gates_on_fresh_id_selection_and_entry(self):
+        from modules.capture_services.backends.openwrt_backend import TakeoverProbeEntry
+
+        page = self.page({"skip_handshake_confirmation": True}, self.snapshot)
+        page._pending_takeover_probe = ("probe-1", {}, (self.target.bssid,))
+        # 过期 probe 直接丢弃，不弹框、不启动。
+        self.page_class._on_takeover_probe_finished(page, "probe-0", (), "", False)
+        page.capture_service.capture_openwrt_handshakes_async.assert_not_called()
+        self.assertEqual(page._pending_takeover_probe[0], "probe-1")
+        # 取消只提示，不启动。
+        self.page_class._on_takeover_probe_finished(page, "probe-1", (), "", True)
+        self.assertIsNone(page._pending_takeover_probe)
+        page.capture_service.capture_openwrt_handshakes_async.assert_not_called()
+        # 选卡失败中止启动，可重试，不抛异常。
+        page._pending_takeover_probe = ("probe-2", {}, (self.target.bssid,))
+        bad = TakeoverProbeEntry(self.target.bssid, "owned", "2.4G", 6, error="boom")
+        with patch(PAGE + ".MessageDialog"):
+            self.page_class._on_takeover_probe_finished(page, "probe-2", (bad,), "", False)
+        page.capture_service.capture_openwrt_handshakes_async.assert_not_called()
+
     def setUp(self):
         from modules.main_pages.packet_capture_page import PacketCapturePage
 
@@ -160,15 +283,18 @@ class ActiveNoticeTests(unittest.TestCase):
 
     def page(self, settings, snapshot):
         """用纯模型替代控件，调用真实页面入口并捕获确认框。"""
-        return SimpleNamespace(
+        namespace = SimpleNamespace(
             capture_service=Mock(openwrt_snapshot=snapshot),
             openwrt_tab=SimpleNamespace(connection_settings=lambda: dict(settings)),
             _require_feature_dependencies=Mock(return_value=False),
             _blocked_by_same_band=Mock(return_value=False),
             _pmkid_takeover_need=self.page_class._pmkid_takeover_need,
-            _needs_radio_takeover=self.page_class._needs_radio_takeover,
+            _on_takeover_probe_finished=self.page_class._on_takeover_probe_finished,
             info_panel=Mock(),
         )
+        namespace._launch_handshake_with_probe_result = MethodType(
+            self.page_class._launch_handshake_with_probe_result, namespace)
+        return namespace
 
     def test_pmkid_active_confirmation_for_free_and_taken_over_radios(self):
         for free in (False, True):
@@ -179,7 +305,7 @@ class ActiveNoticeTests(unittest.TestCase):
                     )))
                     page = self.page({"pmkid_active_beacon": True, "mode": "filter"}, snapshot)
                     with patch(PAGE + ".ConfirmDialog") as dialog, patch(
-                        PAGE + ".confirm_radio_takeover", return_value=True
+                        PAGE + ".confirm_radio_takeover", return_value=(True, False)
                     ) as takeover, patch(PAGE + ".CaptureSettingsManager.normalized_output_dir", return_value="."):
                         dialog.Accepted = 1
                         dialog.return_value.exec.return_value = int(accepted)
@@ -196,7 +322,7 @@ class ActiveNoticeTests(unittest.TestCase):
     def test_pmkid_rejected_takeover_never_starts_or_requests_active_confirmation(self):
         page = self.page({"pmkid_active_beacon": True}, self.snapshot)
         with patch(PAGE + ".ConfirmDialog") as dialog, patch(
-            PAGE + ".confirm_radio_takeover", return_value=False
+            PAGE + ".confirm_radio_takeover", return_value=(False, False)
         ):
             self.page_class._start_openwrt_pmkid(page)
         dialog.assert_not_called()
@@ -218,17 +344,25 @@ class ActiveNoticeTests(unittest.TestCase):
         page.capture_service.capture_openwrt_pmkid_async.assert_called_once()
 
     def test_handshake_notice_covers_later_clients_and_cancel(self):
+        from modules.capture_services.backends.openwrt_backend import TakeoverProbeEntry
+
         for clients in ((), (ClientInfo("02:00:00:00:00:03"),)):
             for accepted in (False, True):
                 with self.subTest(clients=bool(clients), accepted=accepted):
                     snapshot = replace(self.snapshot, access_points=(replace(self.target, clients=clients),))
                     page = self.page({"active_deauth": True}, snapshot)
+                    page.capture_service.probe_openwrt_takeover_async.return_value = "probe-9"
                     with patch(PAGE + ".ConfirmDialog") as dialog, patch(
                         PAGE + ".confirm_radio_takeover", return_value=True
                     ), patch(PAGE + ".CaptureSettingsManager.normalized_output_dir", return_value="."):
                         dialog.Accepted = 1
                         dialog.return_value.exec.return_value = int(accepted)
+                        dialog.return_value.remember_checked = False
                         self.page_class._start_openwrt_handshake(page)
+                        free = TakeoverProbeEntry(
+                            self.target.bssid, "owned", "2.4G", 6,
+                            phy="phy0", phy_channel=1, busy=False, need_takeover=False)
+                        self.page_class._on_takeover_probe_finished(page, "probe-9", (free,), "", False)
                     dialog.assert_called_once()
                     text = dialog.call_args.args[1]
                     self.assertIn("后续发现", text)

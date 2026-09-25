@@ -52,6 +52,7 @@ class CaptureService(QObject):
     openwrtFingerprintRequired = Signal(object)
     verifiedHistoryChanged = Signal(object)
     taskFinishedNotice = Signal(str, str)
+    takeoverProbeFinished = Signal(str, object, str, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -71,6 +72,11 @@ class CaptureService(QObject):
         self._openwrt_workers = {}
         self._pending_fingerprint_request = None
         self._handshake_active_deauth = False
+        # 本次多目标批次的 BSSID 顺序（与后端进度 target_index 对齐），
+        # 用于把进度映射回“正在抓包的那一行”；单目标与非批量任务保持空。
+        self._handshake_batch_targets = ()
+        # 射频预检的 probe_id：页面凭它认领新鲜普查结果，过期/取消的直接丢弃。
+        self._takeover_probe_id = ""
         # 本次任务的结果偏好（任务启动时暂存，结束处理器在主线程读取）：
         # _openwrt_auto_open 是 (是否自动打开目录, 结果目录)，
         # _pmkid_keep_raw 是 PMKID 是否保留原始（H 由后端按设置直接处理）。
@@ -656,6 +662,7 @@ class CaptureService(QObject):
                 True,
             ),
             last_error="",
+            capturing_bssids=(target.bssid.upper(),),
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
         target_name = self._masked_target(target.ssid, target.bssid)
@@ -687,6 +694,83 @@ class CaptureService(QObject):
             self.messageGenerated.emit,
         )
         return True
+
+    def probe_openwrt_takeover_async(self, settings, selected_bssids=()):
+        """在后台只读普查定向目标的射频占用，供主线程按新鲜结果确认接管。
+
+        返回 probe_id（空串表示不能启动）。普查占用唯一任务槽、不改目标状态、
+        不创建接口；完成/失败/取消都经 takeoverProbeFinished 回主线程，调用方凭
+        probe_id 认领，过期结果直接丢弃。本方法不创建弹窗。
+        """
+
+        if self._shutting_down or self.task_controller.busy:
+            return ""
+        if self.openwrt_backend.snapshot.connection_state != OpenWrtConnectionState.CONNECTED:
+            return ""
+        selected = {str(value).upper() for value in selected_bssids}
+        targets = tuple(
+            point
+            for point in self.openwrt_backend.snapshot.access_points
+            if point.bssid.upper() in selected and point.channel
+        )
+        if not targets:
+            return ""
+        probe_id = uuid4().hex
+        cancel_event = self.task_controller.begin(
+            CaptureTaskType.HANDSHAKE.value,
+            probe_id,
+            CaptureSessionState.STARTING,
+        )
+        if cancel_event is None:
+            return ""
+        options = dict(settings)
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_backend.snapshot,
+            progress=CaptureProgress(
+                "正在检测射频占用", 0, 0, "只读普查，不修改路由器配置。", True,
+            ),
+            last_error="",
+        )
+        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
+        self._takeover_probe_id = probe_id
+        self._start_openwrt_worker(
+            probe_id,
+            lambda event: self.openwrt_backend.probe_handshake_takeover(
+                targets, options, event,
+            ),
+            cancel_event,
+            lambda entries, pid=probe_id, ev=cancel_event: self._on_takeover_probe_succeeded(
+                pid, entries, ev.is_set(),
+            ),
+            lambda summary, detail, pid=probe_id, ev=cancel_event: self._on_takeover_probe_failed(
+                pid, summary, ev.is_set(),
+            ),
+        )
+        return probe_id
+
+    def _on_takeover_probe_succeeded(self, probe_id, entries, cancelled=False):
+        """预检完成：释放任务槽，新鲜结果经信号回主线程，过期/取消直接丢弃。"""
+
+        self.task_controller.finish()
+        if probe_id != self._takeover_probe_id:
+            return
+        self._takeover_probe_id = ""
+        if cancelled:
+            self.takeoverProbeFinished.emit(probe_id, (), "已取消", True)
+            return
+        self.takeoverProbeFinished.emit(probe_id, tuple(entries or ()), "", False)
+
+    def _on_takeover_probe_failed(self, probe_id, summary, cancelled):
+        """预检失败/取消：释放任务槽，不碰连接快照，只把原因带回主线程。"""
+
+        self.task_controller.finish()
+        if probe_id != self._takeover_probe_id:
+            return
+        self._takeover_probe_id = ""
+        if cancelled:
+            self.takeoverProbeFinished.emit(probe_id, (), "已取消", True)
+            return
+        self.takeoverProbeFinished.emit(probe_id, (), str(summary or "射频占用检测失败"), False)
 
     def capture_openwrt_handshakes_async(self, settings, selected_bssids=()):
         """在后台对多个已扫描目标逐个执行定向任务，最多循环指定轮数。
@@ -722,6 +806,7 @@ class CaptureService(QObject):
         scope_text = "、".join(names)
         if len(targets) > 3:
             scope_text += f"等 {len(targets)} 个目标"
+        self._handshake_batch_targets = tuple(point.bssid.upper() for point in targets)
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
             access_points=tuple(
@@ -736,6 +821,7 @@ class CaptureService(QObject):
                 True,
             ),
             last_error="",
+            capturing_bssids=(targets[0].bssid.upper(),),
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
         if bool(options.get("handshake_rounds_infinite", False)):
@@ -873,7 +959,9 @@ class CaptureService(QObject):
                     )
                     lines.append(f"{name}：{entry.result.verdict_detail}")
                 else:
-                    lines.append(f"{name}：{entry.result.verdict_detail}按设置未保留文件。")
+                    suffix = ("按设置未保留文件。"
+                              if not str(entry.result.verdict_detail).endswith("未保留文件。") else "")
+                    lines.append(f"{name}：{entry.result.verdict_detail}{suffix}")
             else:
                 access_points = self._set_capture_state(
                     access_points,
@@ -905,21 +993,27 @@ class CaptureService(QObject):
         batch = replace(batch, cancelled=cancelled)
         lines, good = self._merge_openwrt_handshake_results(batch)
         cancelled = cancelled or self.openwrt_snapshot.task_state == "stopping"
-        errors = tuple(batch.cleanup_errors)
-        detail = "；".join(filter(None, (batch.note, *errors)))
+        errors = tuple(dict.fromkeys(batch.cleanup_errors))
+        detail = "；".join(filter(None, (batch.note, *(error for error in errors if error not in batch.note))))
         failed = (batch.status not in {"completed", "cancelled"} or bool(errors)
                   or any(entry.error or entry.error_code for entry in batch.results))
         if failed:
             self.openwrt_backend.snapshot = self._task_failure_snapshot(detail)
-        self.openwrt_backend.snapshot = replace(self.openwrt_snapshot, cleanup_errors=errors)
+        self._handshake_batch_targets = ()
+        self.openwrt_backend.snapshot = replace(
+            self.openwrt_snapshot, cleanup_errors=errors, capturing_bssids=(),
+        )
         self.openwrtSnapshotChanged.emit(self.openwrt_snapshot)
-        total = len(batch.results)
+        total = max(batch.planned_total, len(batch.results))
         stalled = sum(entry.stop_reason == "no_progress" for entry in batch.results)
         unknown = any(entry.result is not None and entry.result.verdict == "unknown"
                       for entry in batch.results)
         ending = ("已取消" if cancelled else "失败" if failed else "结束" if good else
                   "结束，部分内容尚未验证" if unknown else "无有效结果，已结束")
         head = f"多目标定向采集{ending}：{good}/{total} 个已出可跑包结果。" + detail
+        unfinished = total - len(batch.results)
+        if unfinished:
+            head += f"；{unfinished} 个目标尚未返回完整结果。"
         if stalled:
             head += f"{stalled} 个目标无进展，已停止重复采集。"
         self.messageGenerated.emit(
@@ -966,7 +1060,8 @@ class CaptureService(QObject):
             for point in snapshot.access_points
         )
         level = "info" if cancelled else "error"
-        snapshot = replace(snapshot, access_points=access_points)
+        snapshot = replace(snapshot, access_points=access_points, capturing_bssids=())
+        self._handshake_batch_targets = ()
         self.openwrt_backend.snapshot = snapshot
         self.openwrtSnapshotChanged.emit(snapshot)
         self.messageGenerated.emit(f"多目标定向任务未完成：{summary}", level)
@@ -1341,6 +1436,8 @@ class CaptureService(QObject):
         total = max(1, int(update.target_total or 1))
         index = min(max(0, int(update.target_index or 0)), total - 1)
         label = str(update.target_label or "")
+        current_bssid = str(getattr(update, "target_bssid", "") or "").strip().upper()
+        capturing = (current_bssid,) if current_bssid else snapshot.capturing_bssids
         if update.stage != "capturing":
             self.openwrt_backend.snapshot = replace(snapshot, progress=CaptureProgress(
                 {"analyzing": "检查握手内容", "saving": "转换并保存结果", "cleaning": "清理临时资源"}.get(update.stage, "处理结果"),
@@ -1365,6 +1462,7 @@ class CaptureService(QObject):
                 f"剩余约 {remaining} 秒。",
                 False,
             ),
+            capturing_bssids=capturing,
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
 
@@ -1474,6 +1572,13 @@ class CaptureService(QObject):
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
         self.settingsMessageGenerated.emit("OpenWrt 路由器登录成功，设备和依赖检测已完成。", "success")
         self.task_controller.finish()
+        # 登录成功后自动刷新信号管理列表，无需用户手动点击。
+        try:
+            from PySide6.QtCore import QTimer
+
+            QTimer.singleShot(0, self.router_signals.refresh)
+        except Exception:
+            pass
 
     def _on_openwrt_disconnect_succeeded(self, snapshot):
         """在主线程回放断开后的初始状态。"""
@@ -1699,6 +1804,10 @@ class CaptureService(QObject):
 
         def finish(text, level, produced=False):
             """结果回放可能触发取消，终局统一复核后再发送通知和后置动作。"""
+            self.openwrt_backend.snapshot = replace(
+                self.openwrt_backend.snapshot, capturing_bssids=(),
+            )
+            self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
             stopped = cancelled or self.openwrt_snapshot.task_state == "stopping"
             if stopped:
                 text = "定向采集已取消；已返回的结果仍保留。" + text
@@ -1818,8 +1927,8 @@ class CaptureService(QObject):
             end_text = f"定向采集结束：{result.verdict_detail}{rounds_note}"
             finish(end_text, "warning")
             return
-        # 文件格式无法解析：开关默认开时保守保留（不能证明无价值）；开关关闭时
-        # 按用户要求不保留，后端已删除文件，这里只标状态、不建空路径产物。
+        # 文件格式无法解析：有零散帧才保守保留（不能证明无价值），全空的后端已
+        # 自动删除，这里只标状态、不建空路径产物。
         artifacts = self.openwrt_backend.snapshot.artifacts
         if result.cap_path:
             artifacts = artifacts + (
@@ -1833,7 +1942,9 @@ class CaptureService(QObject):
             )
             end_text = f"定向采集结束：原始包已保留：{result.cap_path}。文件格式无法解析，内容尚未验证。{rounds_note}"
         else:
-            end_text = f"定向采集结束：{result.verdict_detail}按“保留原始”设置未保留文件。{rounds_note}"
+            suffix = ("按“保留原始”设置未保留文件。"
+                      if not str(result.verdict_detail).endswith("未保留文件。") else "")
+            end_text = f"定向采集结束：{result.verdict_detail}{suffix}{rounds_note}"
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
             access_points=self._set_capture_state(
@@ -1860,6 +1971,7 @@ class CaptureService(QObject):
                 if level == "info"
                 else AccessPointCaptureState.FAILED,
             ),
+            capturing_bssids=(),
         )
         self.openwrt_backend.snapshot = snapshot
         self.openwrtSnapshotChanged.emit(snapshot)

@@ -15,6 +15,8 @@ from modules.update_services.update_settings_manager import UpdateSettingsManage
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 from ..common_widgets.path_list_editor import PathListEditor
 from modules.common_widgets.frameless_dialog import FramelessDialog
+from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
+from modules.ui_scale_manager import UiScaleManager
 from .dialog_form_helpers import (
     create_dialog_path_input,
     form_row,
@@ -60,8 +62,7 @@ class SoftwareItemDialog(FramelessDialog):
         self.config_collector = SoftwareItemDialogConfigCollector(self)
 
         self.setModal(True)
-        self.setMinimumSize(760, 620)
-        self.resize(860, 720)
+        self.set_scaled_size((760, 620), (860, 720))
         self._setup_ui()
         self.value_loader.load_values()
         self._connect_signals()
@@ -165,7 +166,8 @@ class SoftwareItemDialog(FramelessDialog):
         self.update_position_list = QListWidget(parent)
         self.update_position_list.setObjectName("settingsListPanel")
         self.update_position_list.setSelectionMode(QListWidget.NoSelection)
-        self.update_position_list.setFixedHeight(82)
+        UiScaleManager.for_widget(self).bind_metrics(self.update_position_list, fixed_height=120)
+        self.update_position_list.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self.update_position_list))
         # 显示位置由“更新设置”统一管理，下载项编辑只读取并保存 id。
         # 更新方案清单展示全部已启用位置（含主机模式专用），方便多选；
         # 更新页标签仍按主机/普通模式归属显示。

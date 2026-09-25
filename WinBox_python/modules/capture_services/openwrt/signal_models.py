@@ -39,6 +39,8 @@ class SignalSnapshot:
     """常驻服务回放数据；stale 时保留旧显示但禁止操作，不猜测启停结果。
 
     installing 只在信号依赖自动安装运行时为真，页面据此把刷新按钮变为取消。
+    busy_label 是他任务忙碌时的短文案（如“抓包中”），页面据此把刷新按钮改成
+    “XX，无法使用”；空闲时为空。
     """
 
     inventory: SignalInventory = SignalInventory()
@@ -47,3 +49,4 @@ class SignalSnapshot:
     stale: bool = True
     installing: bool = False
     detail: str = "尚未读取路由器无线配置。"
+    busy_label: str = ""

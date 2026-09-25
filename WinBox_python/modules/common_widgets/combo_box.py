@@ -5,6 +5,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QComboBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 from modules.dialog_theme import combo_popup_stylesheet, detect_light_theme
+from modules.ui_scale_manager import UiScaleManager
 
 
 class ComboPopupDelegate(QStyledItemDelegate):
@@ -77,7 +78,7 @@ class CommonComboBox(QComboBox):
     def set_light_theme(self, light):
         """显式刷新独立弹出窗口，不复制调用页面的整套样式。"""
         self._popup_light = bool(light)
-        stylesheet = combo_popup_stylesheet(light)
+        stylesheet = UiScaleManager.for_widget(self).scale_stylesheet(combo_popup_stylesheet(light))
         if self.view().styleSheet() != stylesheet:
             self.view().setStyleSheet(stylesheet)
 

@@ -2,15 +2,99 @@
 # 亮色主题下将白色图标转为深灰色，暗色主题保持原样。
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize, QPointF
-from PySide6.QtGui import QImage, QIcon, QPixmap, QPainter, QColor, QBrush, QPainterPath, QPen
+from PySide6.QtCore import Qt, QSize, QPointF, QByteArray, QRectF, QFile, QIODevice
+from PySide6.QtGui import QImage, QIcon, QIconEngine, QPixmap, QPainter, QColor, QBrush, QPainterPath, QPen
+from PySide6.QtSvg import QSvgRenderer
 
 # 缓存：{"light": {resource_path: QIcon}, "dark": {resource_path: QIcon}}
 _icon_cache: dict[str, dict[str, QIcon]] = {}
 
+# 只替换内置的小位图；大 PNG、软件 Logo、用户选择的图片均保持原资源。
+_SMALL_ICON_PATHS = {
+    "icon_close.png": '<path d="M5 5l14 14M19 5L5 19"/>',
+    "icon_minimize.png": '<path d="M5 12h14"/>',
+    "icon_maximize.png": '<rect x="5" y="5" width="14" height="14" rx="1"/>',
+    "icon_restore.png": '<path d="M9 8V5h10v10h-3"/><rect x="5" y="9" width="10" height="10" rx="1"/>',
+    "icon_menu.png": '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    "cil-reload.png": '<path d="M19 7a8 8 0 1 0 1 9M19 3v5h-5"/>',
+    "cil-cloud-download.png": '<path d="M7 17H6a4 4 0 0 1-1-8 7 7 0 0 1 14-1 4.5 4.5 0 0 1-1 9h-1M12 11v10m-3-3 3 3 3-3"/>',
+    "cil-wifi-signal-4.png": '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M6 10a10 10 0 0 1 12 0M8.5 13a6 6 0 0 1 7 0M11 16a2 2 0 0 1 2 0"/>',
+    "cil-link-alt.png": '<path d="m10 14 4-4M9 15l-1 1a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0M15 9l1-1a3 3 0 0 1 4 4l-4 4a3 3 0 0 1-4 0"/>',
+    "cil-media-play.png": '<path d="m7 4 13 8-13 8Z"/>',
+    "cil-media-pause.png": '<rect x="5" y="4" width="4" height="16" rx="1"/><rect x="15" y="4" width="4" height="16" rx="1"/>',
+    "cil-x.png": '<path d="m5 5 14 14M19 5 5 19"/>',
+    "cil-zoom-out.png": '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6M7 10h6"/>',
+    "cil-zoom-in.png": '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6M7 10h6M10 7v6"/>',
+    "cil-description.png": '<path d="M5 3h10l4 4v14H5ZM14 3v5h5M8 12h8M8 16h8"/>',
+    "cil-star.png": '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/>',
+    "cil-terminal.png": '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="m6 8 4 4-4 4M13 16h4"/>',
+    "cil-folder.png": '<path d="M3 6h7l2 3h9v11H3Z"/>',
+    "cil-folder-open.png": '<path d="M3 19V5h7l2 3h8v3M3 19l3-8h16l-3 8Z"/>',
+    "cil-low-vision.png": '<path d="M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6ZM3 21 21 3"/><circle cx="12" cy="12" r="3"/>',
+    "cil-lock-locked.png": '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>',
+    "cil-file.png": '<path d="M5 3h9l5 5v13H5ZM14 3v6h5"/>',
+    "cil-data-transfer-down.png": '<path d="M12 3v14m-5-5 5 5 5-5M4 21h16"/>',
+    "cil-x-circle.png": '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>',
+    "cil-settings.png": '<path d="m10 3 4 0 .6 2.4 2 .9 2.3-.7 2 3.5-1.7 1.7v2.4l1.7 1.7-2 3.5-2.3-.7-2 .9L14 21h-4l-.6-2.4-2-.9-2.3.7-2-3.5L4.8 13v-2.2L3.1 9.1l2-3.5 2.3.7 2-.9Z"/><circle cx="12" cy="12" r="3"/>',
+}
+_SMALL_ICON_PATHS["icon_settings.png"] = _SMALL_ICON_PATHS["cil-settings.png"]
+
+
+class _VectorIconEngine(QIconEngine):
+    """按 Qt 请求的实际像素绘制小功能图标；不缓存每一帧或放大旧位图。"""
+
+    def __init__(self, svg, color=None):
+        super().__init__()
+        self._svg = svg
+        self._color = color
+        self._renderer = QSvgRenderer(QByteArray(svg))
+
+    def clone(self):
+        return _VectorIconEngine(self._svg, self._color)
+
+    def paint(self, painter, rect, mode, state):
+        dpr = painter.device().devicePixelRatioF()
+        pixmap = self.pixmap(QSize(round(rect.width() * dpr), round(rect.height() * dpr)), mode, state)
+        pixmap.setDevicePixelRatio(dpr)
+        painter.drawPixmap(rect, pixmap)
+
+    def pixmap(self, size, mode, state):
+        pixmap = QPixmap(size)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        self._renderer.render(painter, QRectF(pixmap.rect()))
+        if self._color is not None:
+            painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+            painter.fillRect(pixmap.rect(), self._color)
+        painter.end()
+        return pixmap
+
+
+def _small_vector_icon(resource_path, color):
+    """仅为确认过的小尺寸内置资源返回矢量图，足够大的 PNG 不作替换。"""
+    name = Path(resource_path).name
+    paths = _SMALL_ICON_PATHS.get(name)
+    builtin_file = Path(__file__).resolve().parent.parent / "images" / "icons" / name
+    if paths is None or not (resource_path.startswith(":/icons/images/icons/") or Path(resource_path) == builtin_file):
+        return None
+    image = QImage(resource_path)
+    if image.isNull() or max(image.width(), image.height()) > 32:
+        return None
+    stroke = (color or QColor("#ffffff")).name()
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+           f'stroke="{stroke}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+           f'{paths}</svg>').encode("utf-8")
+    return QIcon(_VectorIconEngine(svg))
+
 
 def _create_color_icon(resource_path: str, color: QColor) -> QIcon:
     """将白色图标的所有非透明像素替换为目标颜色，返回 QIcon。"""
+    if resource_path.lower().endswith(".svg"):
+        source = QFile(resource_path)
+        if source.open(QIODevice.ReadOnly):
+            svg = bytes(source.readAll())
+            source.close()
+            return QIcon(_VectorIconEngine(svg, color))
     img = QImage(resource_path)
     if img.isNull():
         return QIcon(resource_path)
@@ -49,7 +133,10 @@ def get_theme_icon(
     if cached is not None:
         return cached
 
-    if color is not None:
+    vector = _small_vector_icon(resource_path, color)
+    if vector is not None:
+        icon = vector
+    elif color is not None:
         icon = _create_color_icon(resource_path, color)
     else:
         icon = QIcon(resource_path)

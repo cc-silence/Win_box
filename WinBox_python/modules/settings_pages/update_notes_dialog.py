@@ -43,8 +43,7 @@ def show_update_notes_dialog(parent):
     副作用：会创建 FramelessDialog 并阻塞到用户关闭弹窗。
     """
     dialog = FramelessDialog("更新说明", parent)
-    dialog.setMinimumSize(600, 400)
-    dialog.resize(780, 560)
+    dialog.set_scaled_size((600, 400), (780, 560))
 
     browser = UpdateNotesBrowser(dialog.window_frame)
     browser.setObjectName("updateNotesBrowser")

@@ -1,4 +1,4 @@
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QPushButton
 
@@ -10,7 +10,7 @@ class ToggleSwitch(QPushButton):
     输入参数：parent 为父控件。
     返回值：无。
     副作用：无。
-    限制：只支持水平滑动开关，不支持自定义尺寸。
+    限制：水平滑动开关，全部绘制尺寸随控件实际大小同比例变化。
     """
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -61,7 +61,9 @@ class ToggleSwitch(QPushButton):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = self.rect()
+        # 统一在 40×22 逻辑画布绘制，轨道、边框、拨纽和移动距离同时缩放。
+        painter.scale(self.width() / 40.0, self.height() / 22.0)
+        rect = QRectF(0, 0, 40, 22)
         p = self._knob_progress  # 0→1 动画进度
 
         # 定义开/关的轨道颜色
@@ -106,7 +108,7 @@ class ToggleSwitch(QPushButton):
         knob_color = QColor("#333" if self._light_theme else "#eee")
         painter.setPen(Qt.NoPen)
         painter.setBrush(knob_color)
-        painter.drawEllipse(int(knob_x), knob_y, knob_size, knob_size)
+        painter.drawEllipse(QRectF(knob_x, knob_y, knob_size, knob_size))
 
     def sizeHint(self):
         return QSize(40, 22)

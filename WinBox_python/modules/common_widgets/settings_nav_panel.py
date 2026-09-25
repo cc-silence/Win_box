@@ -21,11 +21,11 @@
     nav.uncheck_all()
 """
 
-from PySide6.QtCore import QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from modules.icon_utils import get_theme_icon
+from modules.ui_scale_manager import UiScaleManager
 
 
 class SettingsNavPanel(QFrame):
@@ -87,7 +87,7 @@ class SettingsNavPanel(QFrame):
             # 保存资源路径，主题切换时统一重绘为深色或浅色图标。
             button.setProperty("settingsNavIconPath", icon_path)
             button.setIcon(get_theme_icon(icon_path, True, light_color=QColor("#343434")))
-            button.setIconSize(QSize(16, 16))
+            UiScaleManager.for_widget(self).bind_metrics(button, icon_size=16)
         self.buttons.append(button)
         self._layout.addWidget(button)
         return button

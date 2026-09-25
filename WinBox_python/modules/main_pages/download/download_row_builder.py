@@ -107,7 +107,7 @@ class DownloadRowBuilder:
         status_item.setForeground(QColor(0, 0, 0, 0))
         self.set_row_item(row, 6, status_item, row_data)
         page.table.setCellWidget(row, 6, page._build_status_widget(row_data))
-        page.table.setRowHeight(row, 54)
+        page.table.setRowHeight(row, page.scale_manager.px(54) if page.scale_manager else 54)
         page.table.setRowHidden(row, entry["category"] in page.collapsed_categories)
         page.rows.append(row_data)
         if software_id:
@@ -120,22 +120,9 @@ class DownloadRowBuilder:
         widget.setAttribute(Qt.WA_StyledBackground, True)
         widget.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         layout = QHBoxLayout(widget)
-        if page.scale_manager is not None:
-            # 软件图标与文件夹组合图标中的文件夹主体对齐，保持不同类型行的视觉层级一致。
-            layout.setContentsMargins(page.scale_manager.px(22), 0, 0, 0)
-            layout.setSpacing(page.scale_manager.px(5))
-            # 下载页图标与更新页保持一致，避免两个页面视觉比例不同。
-            icon_size = page.scale_manager.px(26)
-        else:
-            layout.setContentsMargins(22, 0, 0, 0)
-            layout.setSpacing(5)
-            icon_size = 26
-
         icon_label = QLabel(widget)
         icon_label.setObjectName("downloadSoftwareIcon")
-        icon_label.setFixedSize(icon_size, icon_size)
-        icon_pixmap = self._themed_software_icon(node).pixmap(icon_size, icon_size)
-        icon_label.setPixmap(icon_pixmap)
+        icon_label.setAlignment(Qt.AlignCenter)
         layout.addWidget(icon_label)
 
         name_label = QLabel(str(node.get("name", "未命名软件")), widget)
@@ -146,7 +133,20 @@ class DownloadRowBuilder:
         name_label.setMinimumWidth(0)
         name_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         layout.addWidget(name_label, 1)
+        self._refresh_name_widget(widget, node)
         return widget
+
+    def _refresh_name_widget(self, widget, node):
+        """创建及切档共用尺寸入口，图片、容器、缩进和间距不可分别更新。"""
+        scale = self._page.scale_manager
+        px = scale.px if scale is not None else lambda value: value
+        widget.layout().setContentsMargins(px(22), 0, 0, 0)
+        widget.layout().setSpacing(px(5))
+        label = widget.findChild(QLabel, "downloadSoftwareIcon")
+        if label is not None:
+            side = px(26)
+            label.setFixedSize(side, side)
+            label.setPixmap(self._themed_software_icon(node).pixmap(side, side))
 
     def _themed_software_icon(self, node):
         """根据当前主题返回软件图标（暗色 + 标记反转时返回反转后的图标）。"""
@@ -175,14 +175,10 @@ class DownloadRowBuilder:
     def refresh_software_name_icons(self):
         """主题切换后只刷新软件行名称列的图标，不重建整个 cell widget。
 
-        比 rebuild_software_name_widgets() 轻量：只替换 icon QLabel 的 pixmap，
-        不销毁和重建 QWidget、QLayout 和 name QLabel，避免主题切换时数十个控件重建。
+        原位更新图片、标签尺寸和行高，不销毁名称控件、不改变任务与行顺序。
         """
         page = self._page
-        if page.scale_manager is not None:
-            icon_size = page.scale_manager.px(26)
-        else:
-            icon_size = 26
+        row_height = page.scale_manager.px(54) if page.scale_manager else 54
         for row_data in page.rows:
             if "node" not in row_data or "row" not in row_data:
                 continue
@@ -192,9 +188,8 @@ class DownloadRowBuilder:
             widget = page.table.cellWidget(row_data["row"], 0)
             if widget is None:
                 continue
-            icon_label = widget.findChild(QLabel, "downloadSoftwareIcon")
-            if icon_label is not None:
-                icon_label.setPixmap(self._themed_software_icon(node).pixmap(icon_size, icon_size))
+            self._refresh_name_widget(widget, node)
+            page.table.setRowHeight(row_data["row"], row_height)
 
     def refresh_category_icons(self):
         """主题切换后重绘分类行的线框展开图标。"""

@@ -13,6 +13,7 @@ from modules.capture_services.openwrt.command_builder import (
 )
 from modules.capture_services.openwrt.device_probe import monitor_lost_note
 from modules.capture_services.openwrt.models import CaptureCleanupError
+from modules.capture_services.openwrt.command_runner import require_command_completion
 from modules.capture_services.openwrt.radio_policy import IdleRadioUnavailable
 from modules.capture_services.openwrt.result_converter import analyze_handshake_cap, handshake_content_fingerprint
 from modules.capture_services.openwrt.wifi_scanner import OpenWrtWifiScanner
@@ -32,9 +33,10 @@ class HandshakeCaptureResult:
 
     verdict 是本地 EAPOL 结构分析结论：complete/m1m2/pmkid（可跑包）、partial
     （零散 EAPOL）、none（确认没有）、unknown（无法判断）；verdict_detail 是一句
-    话说明。结构匹配不验证 MIC，最终以跑包为准。deauth_rounds 是本次发送去认证
-    的轮数（未开启为 0）。hc22000_path 是已生成的 22000 文件（未生成为空），
-    hc22000_note 说明未生成原因。
+    话说明。has_usable_frames 表示解析出至少一组可用帧详情（unknown 但有零散帧
+    会保留文件，全空则不保留）。结构匹配不验证 MIC，最终以跑包为准。deauth_rounds
+    是本次发送去认证的轮数（未开启为 0）。hc22000_path 是已生成的 22000 文件
+    （未生成为空），hc22000_note 说明未生成原因。
     """
 
     cap_path: str
@@ -42,6 +44,7 @@ class HandshakeCaptureResult:
     ssid: str
     verdict: str = "unknown"
     verdict_detail: str = ""
+    has_usable_frames: bool = False
     deauth_rounds: int = 0
     hc22000_path: str = ""
     hc22000_note: str = ""
@@ -64,6 +67,9 @@ class HandshakeCaptureUpdate:
     target_total: int = 0
     round_no: int = 1
     stage: str = "capturing"
+    # 当前采集目标 BSSID（调用方归一化后比较）；清理/分析等无目标阶段留空，
+    # 服务层收到空值时保持上一次的绿行，避免闪烁。
+    target_bssid: str = ""
 
 
 class OpenWrtHandshakeCapture:
@@ -121,6 +127,8 @@ class OpenWrtHandshakeCapture:
             session_id,
             str(workspace.remote_dir),
             cancel_event,
+            # 看门狗：SSH 中死没人来停时，超时后进程自杀，不无限写盘撑爆 /tmp。
+            max_runtime=max(600, duration + 300),
         )
         try:
             self._verify_tuned_channel(
@@ -178,6 +186,7 @@ class OpenWrtHandshakeCapture:
                 note = f"停止本任务抓包进程失败：{exc}"
                 raise CaptureCleanupError(
                     f"{primary_error}；{note}" if primary_error else note, (note,),
+                    primary_error=primary_error if primary_error is not None else "",
                 ) from exc
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("定向握手抓包已取消。")
@@ -203,6 +212,7 @@ class OpenWrtHandshakeCapture:
             analysis.status,
             analysis.detail,
             deauth_rounds,
+            has_usable_frames=bool(pairs),
             content_fingerprint=handshake_content_fingerprint(analysis, pairs),
         )
 
@@ -297,18 +307,18 @@ class OpenWrtHandshakeCapture:
     def _refresh_live_clients(
         self, workspace, workspace_manager, remote_csv, tag, bssid, cancel_event
     ):
-        """从远端现抓 CSV 读取当前在线客户端，失败返回空元组。
+        """从远端现抓 CSV 读取客户端；可选文件未产生时沿用原名单。
 
-        调用方拿到非空才替换旧名单；同步失败、解析失败或目标无客户端时沿用
-        旧名单，绝不因此中断抓包。临时 CSV 留在会话目录，成功自动清理。
+        连接、传输失败及取消必须保留原始异常并终止任务，不能继续发送。
+        本地解析失败或目标无客户端时沿用旧名单。
         """
 
         if cancel_event is not None and cancel_event.is_set():
-            return ()
+            raise InterruptedError("刷新客户端名单已取消。")
         local_csv = workspace.local_dir / (f"handshake-{tag}-live.csv" if tag else "handshake-live.csv")
         try:
-            workspace_manager.download_atomic(remote_csv, local_csv)
-        except Exception:
+            workspace_manager.download_atomic(remote_csv, local_csv, cancel_event)
+        except FileNotFoundError:
             return ()
         try:
             points = OpenWrtWifiScanner.parse_csv(local_csv, "")
@@ -324,7 +334,7 @@ class OpenWrtHandshakeCapture:
 
         每条都是打完即退的短命令，没有常驻进程可管理；轮与轮之间检查取消，
         取消后不再发起新一轮。永远逐个定点（-c），绝不发广播去认证。
-        参数非法或命令失败只跳过该客户端，不中断任务，最终以 EAPOL 初筛定论。
+        命令返回失败只跳过该客户端；连接或传输异常直接终止，保留首次故障。
         """
 
         if cancel_event is not None and cancel_event.is_set():
@@ -342,14 +352,12 @@ class OpenWrtHandshakeCapture:
                 f"-c {quote_argument(mac)} {quote_argument(interface)} "
                 "--ignore-negative-one"
             )
-            try:
-                result = self.command_runner.run(
-                    "deauth_client", command, timeout=15, cancel_event=cancel_event
-                )
-            except Exception:
-                continue
+            result = self.command_runner.run(
+                "deauth_client", command, timeout=15, cancel_event=cancel_event
+            )
             if result.cancelled:
                 raise RuntimeError("定向握手抓包已取消。")
+            require_command_completion(result)
             if result.exit_code == 0:
                 sent += 1
             # 与 Mint 原版一致：客户端之间间隔 1 秒，避免连续注入。

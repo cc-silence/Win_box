@@ -1,6 +1,7 @@
 """抓包页面内部复用的轻量表单和状态卡片。"""
 
 from PySide6.QtCore import Qt
+from modules.ui_scale_manager import UiScaleManager
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
 
 
@@ -40,7 +41,7 @@ def create_form_row(parent, label_text, control, tooltip="", label_width=96):
     row.setSpacing(9)
     label = QLabel(label_text, parent)
     label.setObjectName("captureFormLabel")
-    label.setMinimumWidth(label_width)
+    UiScaleManager.for_widget(parent).bind_metrics(label, min_width=label_width)
     if tooltip:
         label.setToolTip(tooltip)
         control.setToolTip(tooltip)
@@ -61,7 +62,7 @@ def create_path_row(parent, label_text, line_edit, buttons, tooltip="", label_wi
     row.setSpacing(8)
     label = QLabel(label_text, parent)
     label.setObjectName("captureFormLabel")
-    label.setMinimumWidth(label_width)
+    UiScaleManager.for_widget(parent).bind_metrics(label, min_width=label_width)
     if tooltip:
         label.setToolTip(tooltip)
         line_edit.setToolTip(tooltip)
@@ -97,7 +98,7 @@ def create_status_row(parent, label_text, initial_text="待检测"):
     row.setSpacing(9)
     label = QLabel(label_text, parent)
     label.setObjectName("captureFormLabel")
-    label.setMinimumWidth(118)
+    UiScaleManager.for_widget(parent).bind_metrics(label, min_width=118)
     value = QLabel(initial_text, parent)
     value.setObjectName("captureStatusValue")
     value.setProperty("captureStatus", "unknown")

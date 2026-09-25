@@ -17,6 +17,9 @@ class SessionJournal:
     cleanup_stage: str = "not_started"
     radio: str = ""
     interfaces: Tuple[str, ...] = field(default_factory=tuple)
+    phy: str = ""
+    config_token: str = ""
+    device_fingerprint: str = ""
 
     def to_dict(self):
         """返回可序列化副本，不包含密码或候选字典内容。"""
@@ -40,6 +43,9 @@ class SessionJournal:
                 cleanup_stage=str(data.get("cleanup_stage", "not_started")),
                 radio=str(data.get("radio", "")),
                 interfaces=tuple(str(name) for name in (data.get("interfaces") or ())),
+                phy=str(data.get("phy", "")),
+                config_token=str(data.get("config_token", "")),
+                device_fingerprint=str(data.get("device_fingerprint", "")),
             )
         except (TypeError, ValueError):
             return None

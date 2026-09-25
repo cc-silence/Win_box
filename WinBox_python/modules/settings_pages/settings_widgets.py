@@ -1,3 +1,4 @@
+from modules.common_widgets.spin_box import CommonSpinBox as QSpinBox
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -8,7 +9,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSizePolicy,
-    QSpinBox,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from modules.ui_layout import PAGE_CONTENT_MARGINS
 from modules.app_settings import is_light_theme
+from modules.ui_scale_manager import UiScaleManager
 
 # 保留原名称，兼容现有设置页调用；实际值统一由公共页面布局规则提供。
 SETTINGS_PAGE_SPACING = 18
@@ -102,8 +103,7 @@ def create_inline_stack(parent, keys):
         page.setObjectName("settingsInlinePage")
         page.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         page_layout = QVBoxLayout(page)
-        page_layout.setContentsMargins(0, 0, 0, 0)
-        page_layout.setSpacing(12)
+        UiScaleManager.for_widget(parent).bind_layout(page_layout, margins=(0, 0, 0, 0), spacing=12)
         pages[key] = (page, page_layout)
         stack.addWidget(page)
     return stack, pages
@@ -135,8 +135,7 @@ class CollapsibleSection(QFrame):
         self.header_button.setCheckable(True)
         self.header_button.setCursor(Qt.PointingHandCursor)
         self.header_layout = QHBoxLayout(self.header_button)
-        self.header_layout.setContentsMargins(12, 8, 12, 8)
-        self.header_layout.setSpacing(10)
+        UiScaleManager.for_widget(self).bind_layout(self.header_layout, margins=(12, 8, 12, 8), spacing=10)
         self.arrow_label = QLabel(self.header_button)
         self.arrow_label.setObjectName("settingsCollapseArrow")
         self.title_label = QLabel(self.title, self.header_button)
@@ -163,8 +162,7 @@ class CollapsibleSection(QFrame):
         self.content_frame.setObjectName("settingsCollapseContent")
         self.content_frame.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self.content_layout = QVBoxLayout(self.content_frame)
-        self.content_layout.setContentsMargins(14, 12, 14, 14)
-        self.content_layout.setSpacing(12)
+        UiScaleManager.for_widget(self).bind_layout(self.content_layout, margins=(14, 12, 14, 14), spacing=12)
         self.root_layout.addWidget(self.content_frame)
 
         # 首次显示时可按场景跳过展开动画；例如主机模式只有一个更新方案分组，
@@ -242,8 +240,7 @@ def create_path_row(line_edit, button):
     """
 
     row = QHBoxLayout()
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(8)
+    UiScaleManager.for_widget(line_edit).bind_layout(row, margins=(0, 0, 0, 0), spacing=8)
     row.addWidget(line_edit, 1)
     row.addWidget(button)
     return row
@@ -274,8 +271,7 @@ def create_settings_scroll_page(
     container = QFrame()
     container.setObjectName("settingsPage")
     layout = QVBoxLayout(container)
-    layout.setContentsMargins(*margins)
-    layout.setSpacing(spacing)
+    UiScaleManager.for_widget(parent).bind_layout(layout, margins=margins, spacing=spacing)
     page.setWidget(container)
     return page, container, layout
 
@@ -291,8 +287,7 @@ def create_settings_content_panel(parent):
     panel = QFrame(parent)
     panel.setObjectName("settingsContentPanel")
     layout = QVBoxLayout(panel)
-    layout.setContentsMargins(8, 8, 8, 8)
-    layout.setSpacing(8)
+    UiScaleManager.for_widget(parent).bind_layout(layout, margins=(8, 8, 8, 8), spacing=8)
     return panel, layout
 
 
@@ -306,9 +301,7 @@ def create_settings_grid():
     """
 
     grid = QGridLayout()
-    grid.setContentsMargins(0, 0, 0, 0)
-    grid.setHorizontalSpacing(14)
-    grid.setVerticalSpacing(12)
+    UiScaleManager().bind_layout(grid, margins=(0, 0, 0, 0), horizontal=14, vertical=12)
     grid.setColumnMinimumWidth(0, 86)
     grid.setColumnStretch(0, 0)
     grid.setColumnStretch(1, 1)
@@ -459,7 +452,7 @@ def create_settings_button(text, parent, role="primary"):
     }
     button = QPushButton(text, parent)
     button.setObjectName(object_names.get(role, object_names["toolbar"]))
-    button.setMinimumHeight(30)
+    UiScaleManager.for_widget(parent).bind_metrics(button, min_height=30)
     button.setCursor(Qt.PointingHandCursor)
     return button
 
@@ -480,7 +473,8 @@ def create_settings_navigation_tab(text, parent, tooltip=""):
     button.setObjectName("settingsSubpageNavTab")
     button.setCheckable(True)
     button.setCursor(Qt.PointingHandCursor)
-    button.setMinimumHeight(36)
+    button.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+    UiScaleManager.for_widget(parent).bind_metrics(button, min_height=36)
     if tooltip:
         button.setToolTip(tooltip)
     return button
@@ -501,8 +495,9 @@ def create_dialog_ok_cancel_buttons(parent, ok_text="确定", cancel_text="取�
     # FramelessDialog 通过该属性识别 Enter 应触发的业务提交按钮，不能直接调用 accept()
     # 否则字段校验、保存信号和调用方绑定的 _on_ok/_save 会被绕过。
     ok_button.setProperty("dialogAcceptButton", True)
-    ok_button.setMinimumSize(88, 32)
-    cancel_button.setMinimumSize(88, 32)
+    scale = UiScaleManager.for_widget(parent)
+    scale.bind_metrics(ok_button, min_width=88, min_height=32)
+    scale.bind_metrics(cancel_button, min_width=88, min_height=32)
     ok_button.setAutoDefault(False)
     cancel_button.setAutoDefault(False)
     return ok_button, cancel_button
@@ -520,11 +515,11 @@ def create_tool_button(icon_path, parent):
 
     button = QToolButton(parent)
     button.setObjectName("settingsToolButton")
-    button.setFixedSize(32, 28)
+    scale = UiScaleManager.for_widget(parent)
+    scale.bind_metrics(button, fixed_size=(32, 28), icon_size=18)
     button.setProperty("iconPath", str(icon_path))
     # 延迟创建的设置页必须从父级继承当前主题，不能把首次图标固定成暗色版本。
     button.setIcon(get_settings_tool_icon(icon_path, _settings_context_is_light(parent)))
-    button.setIconSize(QSize(18, 18))
     button.setCursor(Qt.PointingHandCursor)
     return button
 
@@ -576,8 +571,7 @@ def create_tree_action_button(icon_path, parent, tooltip=""):
     button.setProperty("iconPath", str(icon_path))
     # 树操作按钮与路径选择按钮共用数字输入框箭头的颜色策略。
     button.setIcon(get_settings_tool_icon(icon_path, _settings_context_is_light(parent)))
-    button.setIconSize(QSize(18, 18))
-    button.setFixedSize(34, 34)
+    UiScaleManager.for_widget(parent).bind_metrics(button, fixed_size=(34, 34), icon_size=18)
     button.setToolTip(tooltip)
     button.setCursor(Qt.PointingHandCursor)
     return button
@@ -648,12 +642,11 @@ def create_scale_control_row(
         return scale_manager.px(value) if scale_manager is not None else value
 
     row = QHBoxLayout()
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(px(10))
+    (scale_manager or UiScaleManager()).bind_layout(row, margins=(0, 0, 0, 0), spacing=10)
 
     label = QLabel(label_text, parent)
     label.setObjectName("settingsScaleLabel")
-    label.setMinimumWidth(px(label_width))
+    (scale_manager or UiScaleManager()).bind_metrics(label, min_width=label_width)
     label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
     slider = DiscreteTickSlider(Qt.Horizontal, parent)
@@ -670,13 +663,13 @@ def create_scale_control_row(
     spin_box.setObjectName("settingsScaleSpinBox")
     spin_box.setRange(minimum, maximum)
     spin_box.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-    spin_box.setFixedWidth(px(spin_width))
+    (scale_manager or UiScaleManager()).bind_metrics(spin_box, fixed_width=spin_width)
     set_control_tooltip(spin_box, spin_tooltip)
 
     suffix_label = QLabel(unit_text, parent)
     suffix_label.setObjectName("settingsScaleSuffixLabel")
     suffix_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-    suffix_label.setFixedWidth(px(unit_width))
+    (scale_manager or UiScaleManager()).bind_metrics(suffix_label, min_width=unit_width)
 
     row.addWidget(label)
     row.addWidget(slider, 1)
@@ -709,7 +702,7 @@ def setup_path_input(line_edit, light_theme=False):
     """给路径类单行输入框设置语义 objectName 并标记可拖拽导入。
 
     主要作用：把脚本路径、安装目录、图标路径等输入框标记为 settingsPathInput，方便 QSS
-    使用更适合路径的字体和边框样式；同时设置 winboxPathDrop 属性，让全局拖拽过滤器
+    识别路径语义（字体与普通输入框一致）；同时设置 winboxPathDrop 属性，让全局拖拽过滤器
     支持从浏览器/文件管理器拖入路径。
     输入参数：line_edit 是 QLineEdit；light_theme 是旧调用兼容参数，当前不直接使用。
     返回值：无。

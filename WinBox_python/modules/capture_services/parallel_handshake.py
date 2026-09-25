@@ -133,7 +133,8 @@ class _RadioBackend(OpenWrtCaptureBackend):
         require_idle_phy(self.command_runner, self.capability.phy, cancel_event)
         return self.capability.phy
 
-    def _finish_capture_task(self, workspace, primary_error=None, takeover_record=None):
+    def _finish_capture_task(self, workspace, primary_error=None, takeover_record=None,
+                               message_callback=None):
         """停止失败保留精确进程身份和现场，禁止删掉仍被进程使用的目录。"""
         handles = self.process_manager.handles()
         if handles:
@@ -147,7 +148,7 @@ class _RadioBackend(OpenWrtCaptureBackend):
                 errors.append(f"进程身份记录保存失败：{exc}")
             self._running = False
             raise CaptureCleanupError("；".join(errors), errors)
-        return super()._finish_capture_task(workspace, primary_error, takeover_record)
+        return super()._finish_capture_task(workspace, primary_error, takeover_record, message_callback)
 
 
 class _DeadlineEvent:
@@ -261,4 +262,4 @@ def capture_parallel(backend, settings, targets, event, progress, message):
     order = dict.fromkeys(normalize_bssid(p.bssid) for p in targets)
     return HandshakeBatchResult(event.is_set(), tuple(entries[key] for key in order if key in entries),
                                 "；".join(batch.note for batch in batches if batch.note), status, errors,
-                                tuple(entry for batch in batches for entry in batch.retained_results))
+                                tuple(entry for batch in batches for entry in batch.retained_results), len(order))

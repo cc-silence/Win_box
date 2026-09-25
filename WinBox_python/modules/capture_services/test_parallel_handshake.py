@@ -313,5 +313,78 @@ class CapabilityAndTransferTests(unittest.TestCase):
         self.assertTrue(child.is_set())
 
 
+class SshExecCancelTests(unittest.TestCase):
+    """通道打开阻塞时取消/超时必须快速返回，不傻等多秒。"""
+
+    def _client(self, behavior="ok"):
+        ssh = OpenWrtSshClient()
+        entered, release = Event(), Event()
+        channel = Mock()
+        stdout = Mock(channel=channel)
+        channel.makefile.return_value = stdout
+
+        def open_session(timeout=15):
+            if behavior == "block":
+                entered.set()
+                release.wait(timeout + 5)
+            elif behavior == "hang":
+                release.wait(timeout + 5)
+            return channel
+
+        client = SimpleNamespace(
+            get_transport=lambda: SimpleNamespace(is_active=lambda: True, open_session=open_session),
+            close=Mock(),
+        )
+        ssh._client = client
+        return ssh, entered, release, client
+
+    def test_cancel_during_channel_open_returns_fast(self):
+        ssh, entered, release, _client = self._client("block")
+        event = Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(ssh.exec_command, "iw dev", 15, event)
+            self.assertTrue(entered.wait(3))
+            event.set()
+            with self.assertRaisesRegex(RuntimeError, "已取消"):
+                future.result(3)
+        release.set()
+
+    def test_channel_open_timeout_is_bounded(self):
+        ssh, _entered, release, _client = self._client("hang")
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            ssh.exec_command("iw dev", 1)
+        self.assertLess(time.monotonic() - started, 5)
+        release.set()
+
+    def test_success_returns_streams(self):
+        ssh, _entered, _release, _client = self._client("ok")
+        stdin, stdout, _stderr, channel = ssh.exec_command("echo hi", 15)
+        channel.settimeout.assert_any_call(0.2)
+        self.assertIsNotNone(stdin)
+        self.assertIsNotNone(stdout)
+
+    def test_sftp_cancel_keeps_connection(self):
+        from modules.capture_services.openwrt.ssh_client import OpenWrtSshClient as Client
+        ssh = Client()
+        release = Event()
+        client = SimpleNamespace(
+            get_transport=lambda: SimpleNamespace(is_active=lambda: True,
+                open_session=Mock(side_effect=lambda **kwargs: (release.wait(3), Mock())[1])),
+            close=Mock(),
+        )
+        ssh._client = client
+        event = Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(ssh.open_sftp, 10, event)
+            time.sleep(0.2)
+            event.set()
+            with self.assertRaisesRegex(RuntimeError, "已取消"):
+                future.result(3)
+        client.close.assert_not_called()
+        self.assertTrue(ssh.connected)
+        release.set()
+
+
 if __name__ == "__main__":
     unittest.main()

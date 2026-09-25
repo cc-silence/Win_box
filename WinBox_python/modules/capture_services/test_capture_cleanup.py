@@ -16,6 +16,98 @@ from modules.capture_services.openwrt.workspace import CaptureWorkspaceManager
 from modules.capture_services.test_auto_handshake import point
 
 
+class CleanupDeadTransportTests(unittest.TestCase):
+    """SSH 已死时清理直接推迟，不逐条吃满超时再报错。"""
+
+    def _backend(self, connected):
+        from modules.capture_services.backends.openwrt_backend import OpenWrtCaptureBackend
+        backend = OpenWrtCaptureBackend()
+        backend.ssh_client = SimpleNamespace(connected=connected)
+        backend.radio_session = Mock()
+        backend.radio_session.active = False
+        return backend
+
+    def test_restore_skips_remote_when_disconnected(self):
+        backend = self._backend(False)
+        errors = backend._restore_task_wireless(Mock(), None)
+        self.assertEqual(errors, [])
+        backend.radio_session.restore.assert_not_called()
+
+    def test_restore_defers_with_note_when_dead_and_pending(self):
+        backend = self._backend(False)
+        backend.radio_session.active = True
+        errors = backend._restore_task_wireless(Mock(), Mock())
+        self.assertEqual(len(errors), 1)
+        self.assertIn("下次连接", errors[0])
+        backend.radio_session.restore.assert_not_called()
+
+    def test_restore_runs_when_connected(self):
+        backend = self._backend(True)
+        errors = backend._restore_task_wireless(Mock(), None)
+        backend.radio_session.restore.assert_called_once()
+        self.assertEqual(errors, [])
+
+    def test_loss_during_interface_cleanup_skips_takeover_and_refresh(self):
+        backend = self._backend(True)
+        backend.radio_session.active = True
+        backend.radio_takeover = Mock()
+        backend._notify_signal_changed = Mock()
+
+        def fail_restore(**kwargs):
+            backend.ssh_client.connected = False
+            raise TimeoutError("channel timeout")
+
+        backend.radio_session.restore.side_effect = fail_restore
+        errors = backend._restore_task_wireless(Mock(), Mock())
+        self.assertEqual(len(errors), 2)
+        self.assertIn("channel timeout", errors[0])
+        backend.radio_takeover.restore.assert_not_called()
+        backend._notify_signal_changed.assert_not_called()
+
+    def test_dead_transport_keeps_owned_process_and_interface(self):
+        from modules.capture_services.openwrt.ssh_client import OpenWrtSshClient
+        from modules.capture_services.openwrt.command_runner import OpenWrtCommandRunner
+        from modules.capture_services.openwrt.remote_process import RemoteProcessManager, RemoteProcessHandle
+        ssh = OpenWrtSshClient()
+        manager = RemoteProcessManager(OpenWrtCommandRunner(ssh))
+        handle = RemoteProcessHandle(123, "456", "fixture", "owned", "/tmp/owned")
+        manager.register(handle)
+        with self.assertLogs("winbox.capture", level="WARNING"), self.assertRaises(RuntimeError):
+            manager.stop(handle)
+        self.assertEqual(manager.handles(), (handle,))
+        backend = self._backend(False)
+        backend.radio_session.active = True
+        backend.process_manager = manager
+        backend.workspace_manager = Mock()
+        record = backend.radio_session.record
+        with patch("modules.capture_services.local_cache_cleanup.acknowledge_session") as acknowledge:
+            with self.assertRaises(CaptureCleanupError):
+                backend._finish_capture_task(Mock())
+        self.assertFalse(acknowledge.call_args.args[1])
+        self.assertIs(backend.radio_session.record, record)
+        backend.workspace_manager.cleanup_remote.assert_not_called()
+        self.assertEqual(manager.handles(), (handle,))
+
+    def test_takeover_announces_signal_sync(self):
+        from modules.capture_services.backends.openwrt_backend import OpenWrtCaptureBackend
+        backend = OpenWrtCaptureBackend()
+        record = SimpleNamespace(radio="radio0")
+        backend._takeover_phy_for_session = Mock(return_value=record)
+        messages = []
+        with patch(
+            "modules.capture_services.backends.openwrt_backend.read_iwdev_complete",
+            return_value=({"phy0": ["wlan0"]}, {"phy0": 1}, {"expected": ["phy0"]}),
+        ):
+            result = backend._maybe_takeover(
+                Mock(), "session", "phy0",
+                {"idle_radio_only": False, "allow_radio_takeover": True},
+                Event(), "tag", target_channel=6,
+                message_callback=lambda text, level: messages.append((text, level)),
+            )
+        self.assertIs(result, record)
+        self.assertTrue(any("信号管理页" in text for text, _level in messages))
+
+
 class CaptureCleanupTests(unittest.TestCase):
     def test_handshake_stop_failure_keeps_primary_error(self):
         process = Mock()
@@ -101,7 +193,7 @@ class TransferDeadlineTests(unittest.TestCase):
         def transfer(remote, local, callback, prefetch):
             callback(1, 99)
         self.sftp.get.side_effect = transfer
-        with patch("modules.capture_services.openwrt.workspace.time.monotonic", side_effect=[0, 0, 121]), self.assertRaises(RuntimeError):
+        with patch("modules.capture_services.openwrt.workspace.time.monotonic", side_effect=[0, 0, 0, 121, 121]), self.assertRaises(RuntimeError):
             self.manager.download_atomic("/tmp/mock", self.path, self.event)
         self.assertEqual(self.path.read_bytes(), b"previous verified bytes")
 

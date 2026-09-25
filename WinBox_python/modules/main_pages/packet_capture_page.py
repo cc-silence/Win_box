@@ -155,6 +155,9 @@ class PacketCapturePage(QFrame):
             self._on_verified_history_changed
         )
         self.capture_service.taskFinishedNotice.connect(self._show_task_result_notice)
+        self.capture_service.takeoverProbeFinished.connect(self._on_takeover_probe_finished)
+        # 射频预检的待认领请求（probe_id, 设置副本, 勾选快照），结果过期直接丢弃。
+        self._pending_takeover_probe = None
         self.capture_service.openwrtFingerprintRequired.connect(
             self._confirm_openwrt_fingerprint
         )
@@ -776,14 +779,23 @@ class PacketCapturePage(QFrame):
             MessageDialog("信息缺失", message, self).exec()
             return
         if takeover["needed"]:
-            if not confirm_radio_takeover(
-                self,
-                band,
-                "全频段跳频",
-                takeover["ap_channel"],
-            ):
-                return
-            settings["allow_radio_takeover"] = True
+            if bool(settings.get("skip_radio_takeover_confirmation", False)):
+                settings["allow_radio_takeover"] = True
+            else:
+                accepted, remember = confirm_radio_takeover(
+                    self,
+                    band,
+                    "全频段跳频",
+                    takeover["ap_channel"],
+                )
+                if not accepted:
+                    return
+                if remember:
+                    settings["skip_radio_takeover_confirmation"] = True
+                    self.settings["openwrt"]["skip_radio_takeover_confirmation"] = True
+                    if not self._save_settings_with_feedback():
+                        return
+                settings["allow_radio_takeover"] = True
         if bool(settings.get("pmkid_active_beacon", False)):
             if ConfirmDialog(
                 "开始 PMKID 任务（主动发射）",
@@ -874,75 +886,153 @@ class PacketCapturePage(QFrame):
         for task_band in sorted({str(point.band or "") for point in target_points}):
             if task_band and self._blocked_by_same_band(task_band, "常规抓包"):
                 return
+        if settings.get("idle_radio_only", False):
+            # 严格模式由后台实时核实空闲，从不需要接管确认，直接进开始确认。
+            self._launch_handshake_with_probe_result(dict(settings), selected, target_points, [])
+            return
+        probe_id = self.capture_service.probe_openwrt_takeover_async(dict(settings), selected)
+        if not probe_id:
+            self.info_panel.append_info("当前任务条件不满足或已有任务运行，不能开始定向任务。", "warning")
+            return
+        self._pending_takeover_probe = (probe_id, dict(settings), selected)
+        self.info_panel.append_info("正在检测射频占用（只读普查，不修改路由器配置），请稍候…", "info")
+
+    def _on_takeover_probe_finished(self, probe_id, entries, error, cancelled):
+        """预检结果回主线程：凭 probe_id 认领，新鲜结论进确认框，过期直接丢弃。"""
+
+        pending = self._pending_takeover_probe
+        if pending is None or pending[0] != probe_id:
+            return
+        self._pending_takeover_probe = None
+        settings, selected = pending[1], pending[2]
+        if cancelled:
+            self.info_panel.append_info("射频占用检测已取消。", "info")
+            return
+        if error:
+            self.info_panel.append_info(f"射频占用检测失败：{error}", "warning")
+            return
+        snapshot = self.capture_service.openwrt_snapshot
+        if snapshot.connection_state.value != "connected":
+            self.info_panel.append_info("射频检测完成时连接已断开，请重新登录后再试。", "warning")
+            return
+        current = tuple(point.bssid for point in snapshot.access_points if point.selected)
+        if set(current) != set(selected):
+            self.info_panel.append_info("检测期间目标选择已变化，请重新开始定向任务。", "warning")
+            return
+        by_bssid = {str(entry.bssid).upper(): entry for entry in entries or ()}
+        target_points = [
+            point for point in snapshot.access_points if point.bssid in selected
+        ]
+        failed = []
         takeovers = []
         for point in target_points:
-            if settings.get("idle_radio_only", False):
-                # 严格模式由后台实时核实空闲，旧快照不能触发接管授权。
-                break
-            takeover = self._needs_radio_takeover(snapshot, point)
-            if takeover is None:
-                message = "目标或设备无线信息缺失，无法判断是否需要接管无线网卡，请重新扫描后再试。"
-                self.info_panel.append_info(message, "warning")
-                MessageDialog("信息缺失", message, self).exec()
-                return
-            if takeover["needed"]:
-                takeovers.append(takeover)
-        if takeovers:
-            bands = sorted({item["band"] for item in takeovers})
-            ap_channel = next(
-                (str(item["ap_channel"]) for item in takeovers if item["ap_channel"]),
-                "未知",
+            entry = by_bssid.get(str(point.bssid).upper())
+            if entry is None or getattr(entry, "error", ""):
+                failed.append((point, "" if entry is None else entry.error))
+                continue
+            if getattr(entry, "need_takeover", False):
+                takeovers.append({
+                    "needed": True,
+                    "band": point.band or "2.4G",
+                    "target_channel": point.channel,
+                    "ap_channel": getattr(entry, "phy_channel", 0) or "未知",
+                })
+        if failed:
+            names = "、".join(
+                f"{point.ssid or point.bssid}（{reason or '无普查结论'}）"
+                for point, reason in failed[:3]
             )
-            if not confirm_radio_takeover(
-                self,
-                "/".join(bands),
-                f"{len(takeovers)} 个目标跨信道" if len(target_points) > 1 else f"信道 {takeovers[0]['target_channel']}",
-                ap_channel,
-            ):
-                return
-            settings["allow_radio_takeover"] = True
+            message = f"{names}：射频选卡失败，不能开始定向任务，请检查设备无线状态后重试。"
+            self.info_panel.append_info(message, "warning")
+            MessageDialog("选卡失败", message, self).exec()
+            return
+        self._launch_handshake_with_probe_result(settings, selected, target_points, takeovers)
+
+    def _launch_handshake_with_probe_result(self, settings, selected, target_points, takeovers):
+        """凭新鲜普查结论走接管确认与开始确认，通过后启动多目标定向任务。
+
+        参数：settings 是启动时冻结的设置副本（授权只写副本，不污染配置）；
+        takeovers 是需接管的目标信息（空表示都不需要）。本方法仍在主线程弹框。
+        """
+        if takeovers:
+            if bool(settings.get("skip_radio_takeover_confirmation", False)):
+                settings["allow_radio_takeover"] = True
+            else:
+                accepted, remember = confirm_radio_takeover(
+                    self,
+                    "/".join(sorted({item["band"] for item in takeovers})),
+                    f"{len(takeovers)} 个目标需要独立射频" if len(target_points) > 1 else f"信道 {takeovers[0]['target_channel']}",
+                    next(
+                        (str(item["ap_channel"]) for item in takeovers if item["ap_channel"]),
+                        "未知",
+                    ),
+                )
+                if not accepted:
+                    return
+                if remember:
+                    settings["skip_radio_takeover_confirmation"] = True
+                    self.settings["openwrt"]["skip_radio_takeover_confirmation"] = True
+                    if not self._save_settings_with_feedback():
+                        return
+                settings["allow_radio_takeover"] = True
         # 单次确认：开关在设置页，这里按开关如实说明本次行为，不再加弹窗。
         names = [point.ssid or point.bssid for point in target_points[:3]]
         scope_text = "、".join(names)
         if len(target_points) > 3:
             scope_text += f"等 {len(target_points)} 个目标"
-        if bool(settings.get("active_deauth", False)):
-            client_count = sum(len(getattr(point, "clients", ()) or ()) for point in target_points)
-            if client_count:
-                start_text = (
-                    f"将对 {scope_text} 的已发现及任务中后续发现的客户端逐个发送少量"
-                    "去认证帧，迫使其短暂断线重连以产生握手；同时被动采集原始 CAP。\n\n"
-                    "这些客户端会短暂断网（通常几秒自动恢复）。"
-                    "只能用于自有或已获明确授权的网络。\n\n"
-                    "请确认你拥有相关设备和网络的管理或测试授权。"
+        if not bool(settings.get("skip_handshake_confirmation", False)):
+            if bool(settings.get("active_deauth", False)):
+                client_count = sum(len(getattr(point, "clients", ()) or ()) for point in target_points)
+                if client_count:
+                    start_text = (
+                        f"将对 {scope_text} 的已发现及任务中后续发现的客户端逐个发送少量"
+                        "去认证帧，迫使其短暂断线重连以产生握手；同时被动采集原始 CAP。\n\n"
+                        "这些客户端会短暂断网（通常几秒自动恢复）。"
+                        "只能用于自有或已获明确授权的网络。\n\n"
+                        "请确认你拥有相关设备和网络的管理或测试授权。"
+                    )
+                else:
+                    start_text = (
+                        f"{scope_text}当前没有已发现的客户端，暂时被动等待；主动断连开关已开启，"
+                        "任务中后续发现客户端时仍会发送少量去认证帧，使其短暂断线重连。"
+                        "全程未发现客户端才不会发送。只能用于自有或已获明确授权的网络；"
+                        "任务结束后只保留含可跑包组合的原始 CAP。\n\n"
+                        "请确认你拥有相关设备和网络的管理或测试授权。"
+                    )
+                dialog = ConfirmDialog(
+                    "开始定向任务",
+                    start_text,
+                    self,
+                    yes_text="确认并开始",
+                    no_text="取消",
+                    remember_option_text="下次不再提示",
                 )
+                if dialog.exec() != ConfirmDialog.Accepted:
+                    return
+                if dialog.remember_checked:
+                    settings["skip_handshake_confirmation"] = True
+                    self.settings["openwrt"]["skip_handshake_confirmation"] = True
+                    if not self._save_settings_with_feedback():
+                        return
             else:
-                start_text = (
-                    f"{scope_text}当前没有已发现的客户端，暂时被动等待；主动断连开关已开启，"
-                    "任务中后续发现客户端时仍会发送少量去认证帧，使其短暂断线重连。"
-                    "全程未发现客户端才不会发送。只能用于自有或已获明确授权的网络；"
-                    "任务结束后只保留含可跑包组合的原始 CAP。\n\n"
-                    "请确认你拥有相关设备和网络的管理或测试授权。"
+                dialog = ConfirmDialog(
+                    "开始定向任务",
+                    f"将对{scope_text}进行限定时间的定向数据采集，逐个抓取，最多循环指定轮数。\n\n"
+                    "当前实现为被动等待，不执行主动断连，不修改 UCI；任务结束后只保留含可跑包组合的原始 CAP，"
+                    "凑不出组合的不保留，在转换验证完成前不代表已经获得有效结果。\n\n"
+                    "请确认你拥有相关设备和网络的管理或测试授权。",
+                    self,
+                    yes_text="确认并开始",
+                    no_text="取消",
+                    remember_option_text="下次不再提示",
                 )
-            if ConfirmDialog(
-                "开始定向任务",
-                start_text,
-                self,
-                yes_text="确认并开始",
-                no_text="取消",
-            ).exec() != ConfirmDialog.Accepted:
-                return
-        elif ConfirmDialog(
-            "开始定向任务",
-            f"将对{scope_text}进行限定时间的定向数据采集，逐个抓取，最多循环指定轮数。\n\n"
-            "当前实现为被动等待，不执行主动断连，不修改 UCI；任务结束后只保留含可跑包组合的原始 CAP，"
-            "凑不出组合的不保留，在转换验证完成前不代表已经获得有效结果。\n\n"
-            "请确认你拥有相关设备和网络的管理或测试授权。",
-            self,
-            yes_text="确认并开始",
-            no_text="取消",
-        ).exec() != ConfirmDialog.Accepted:
-            return
+                if dialog.exec() != ConfirmDialog.Accepted:
+                    return
+                if dialog.remember_checked:
+                    settings["skip_handshake_confirmation"] = True
+                    self.settings["openwrt"]["skip_handshake_confirmation"] = True
+                    if not self._save_settings_with_feedback():
+                        return
         try:
             settings["resolved_output_dir"] = str(
                 CaptureSettingsManager.normalized_output_dir(settings.get("output_dir"))
@@ -1178,34 +1268,6 @@ class PacketCapturePage(QFrame):
             return
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
             self.info_panel.append_info(f"打开保存目录失败：{directory}", "error")
-
-    @staticmethod
-    def _needs_radio_takeover(snapshot, target_point):
-
-        """根据快照判断定向任务是否需要临时接管 radio。
-
-        参数：snapshot 是常驻服务快照；target_point 是选中的 AP 数据或 None。
-        返回值：不需要接管返回 {"needed": False}；需要返回 {"needed": True, "band",
-        "target_channel", "ap_channel"}；信息缺失返回 None。只读判断，不执行探测。
-        """
-
-        if target_point is None or not target_point.channel:
-            return None
-        band = target_point.band or "2.4G"
-        radios = [r for r in snapshot.device.radios if band in (r.bands or ())]
-        if not radios:
-            return None
-        if any(r.free for r in radios):
-            return {"needed": False}
-        if any(r.channel and r.channel == target_point.channel for r in radios):
-            return {"needed": False}
-        ap_channel = next((r.channel for r in radios if r.channel), 0)
-        return {
-            "needed": True,
-            "band": band,
-            "target_channel": target_point.channel,
-            "ap_channel": ap_channel or "未知",
-        }
 
     def _confirm_openwrt_fingerprint(self, result):
         """显示指纹确认，确认后保存并重新发起后台连接。

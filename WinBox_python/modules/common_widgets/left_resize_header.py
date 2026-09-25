@@ -30,6 +30,7 @@ class LeftResizeHeaderView(QHeaderView):
         self._drag_start_companion_widths = {}
         self._fitting_viewport = False
         self._resize_targets = []
+        self._preferred_widths = None
         if parent is not None:
             parent.installEventFilter(self)
             viewport = getattr(parent, "viewport", lambda: None)()
@@ -45,12 +46,12 @@ class LeftResizeHeaderView(QHeaderView):
 
     def _on_status_left_handle(self, x):
         """判断鼠标是否位于状态列左侧的可拖动区域。"""
-        left = self.sectionPosition(self._status_section)
+        left = self.sectionViewportPosition(self._status_section)
         return abs(x - left) <= self._HANDLE_TOLERANCE
 
     def _on_status_right_handle(self, x):
         """判断鼠标是否位于状态列右侧的锁定边界。"""
-        right = self.sectionPosition(self._status_section) + self.sectionSize(self._status_section)
+        right = self.sectionViewportPosition(self._status_section) + self.sectionSize(self._status_section)
         return abs(x - right) <= self._HANDLE_TOLERANCE
 
     def _minimum_for_section(self, section):
@@ -61,6 +62,27 @@ class LeftResizeHeaderView(QHeaderView):
     def is_fitting_viewport(self):
         """返回当前是否正在执行自动贴右调整。"""
         return self._fitting_viewport
+
+    def set_preferred_widths(self, widths, minimums=None):
+        """启用保留列宽模式；只分配多余空间，不为塞进视口压缩列，旧调用方不受影响。"""
+        self._preferred_widths = dict(widths)
+        if minimums is not None:
+            self._minimum_sections = dict(minimums)
+
+    def _fit_preferred_widths(self):
+        widths = {section: max(self._minimum_for_section(section), self._preferred_widths.get(section, self.sectionSize(section)))
+                  for section in range(self.count())}
+        extra = max(0, self.viewport().width() - sum(widths.values()))
+        flexible = [*self._companion_sections, self._status_section]
+        total = sum(widths[section] for section in flexible)
+        remaining = extra
+        for section in flexible[:-1]:
+            addition = min(remaining, round(extra * widths[section] / max(1, total)))
+            widths[section] += addition
+            remaining -= addition
+        widths[flexible[-1]] += remaining
+        for section, width in widths.items():
+            self.resizeSection(section, width)
 
     def fit_to_viewport(self):
         """让状态列右边界贴住表头右侧，并在空间不足时压缩可调列。
@@ -74,6 +96,9 @@ class LeftResizeHeaderView(QHeaderView):
             return
         self._fitting_viewport = True
         try:
+            if self._preferred_widths is not None:
+                self._fit_preferred_widths()
+                return
             minimum = self._minimum_for_section(self._status_section)
             viewport_width = self.viewport().width()
 

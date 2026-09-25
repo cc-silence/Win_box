@@ -206,6 +206,9 @@ class SettingsWindow(FramelessDialog):
 
     def _base_stylesheet(self, light_theme=False, theme_name=None):
         """构建设置窗口样式，并显式覆盖根窗口的透明背景规则。"""
+        self.scale_manager.publish(self)
+        self.scale_manager.publish(self.window_frame)
+        self.scale_manager.apply_bound_metrics(self.window_frame)
         stylesheet = build_base_stylesheet(self.config_manager, light_theme, theme_name, self.scale_manager)
         frame_background = extract_selector_property(
             stylesheet,
@@ -368,8 +371,7 @@ class SettingsWindow(FramelessDialog):
 
         # 使用通用侧边栏导航面板，带分组标题和图标按钮
         self.nav_panel = SettingsNavPanel(self.window_frame)
-        self.nav_panel.setMinimumWidth(130)
-        self.nav_panel.setMaximumWidth(130)
+        self.scale_manager.bind_metrics(self.nav_panel, min_width=130)
         self.content_layout.addWidget(self.nav_panel)
 
         # 一级标题明确左侧是设置导航，而不是右侧页面的辅助说明。
@@ -437,8 +439,8 @@ class SettingsWindow(FramelessDialog):
         self.button_layout.addStretch()
         self.ok_btn = create_settings_button("确定", self, "primary")
         self.cancel_btn = create_settings_button("取消", self, "secondary")
-        self.ok_btn.setMinimumSize(88, 32)
-        self.cancel_btn.setMinimumSize(88, 32)
+        self.scale_manager.bind_metrics(self.ok_btn, min_width=88, min_height=32)
+        self.scale_manager.bind_metrics(self.cancel_btn, min_width=88, min_height=32)
         self.ok_btn.setDefault(False)
         self.ok_btn.setAutoDefault(False)
         self.cancel_btn.setAutoDefault(False)
@@ -507,13 +509,8 @@ class SettingsWindow(FramelessDialog):
         self.update_positions_list.itemChanged.connect(self._update_options_ctrl.on_item_changed)
         self.update_positions_list.customContextMenuRequested.connect(self._update_options_ctrl.show_menu)
         self.theme_combo.currentTextChanged.connect(self._appearance_ctrl.preview_theme)
-        self.ui_scale_slider.valueChanged.connect(self._appearance_ctrl.preview_ui_scale)
-        self.ui_scale_value_label.valueChanged.connect(self.ui_scale_slider.setValue)
-        self.ui_scale_value_label.editingFinished.connect(self._appearance_ctrl.commit_ui_scale_spinbox)
+        self.ui_scale_combo.currentIndexChanged.connect(self._appearance_ctrl.preview_ui_scale)
         self.ui_font_combo.currentIndexChanged.connect(self._appearance_ctrl.preview_font)
-        self.ui_font_size_slider.valueChanged.connect(self._appearance_ctrl.preview_font_size)
-        self.ui_font_size_value_label.valueChanged.connect(self.ui_font_size_slider.setValue)
-        self.ui_font_size_value_label.editingFinished.connect(self._appearance_ctrl.commit_font_size_spinbox)
         self.ok_btn.clicked.connect(self._accept_settings)
         self.cancel_btn.clicked.connect(self.reject)
         # 全局设置页配置管理按钮
@@ -539,11 +536,8 @@ class SettingsWindow(FramelessDialog):
         # 保持 blocker 引用到函数结束，确保 Qt 不会提前恢复控件信号。
         appearance_widgets = [
             self.theme_combo,
-            self.ui_scale_slider,
-            self.ui_scale_value_label,
+            self.ui_scale_combo,
             self.ui_font_combo,
-            self.ui_font_size_slider,
-            self.ui_font_size_value_label,
         ]
         if hasattr(self, "software_tree_scale_slider"):
             appearance_widgets.extend((
@@ -562,17 +556,13 @@ class SettingsWindow(FramelessDialog):
             self.theme_combo.setCurrentText(self.config_manager.DEFAULT_THEME_LABEL)
 
         ui_scale = UiScaleManager.clamp_global_scale(self.config.get("ui", "scale", fallback="96"))
-        self.ui_scale_slider.setValue(ui_scale)
-        self.ui_scale_value_label.setValue(ui_scale)
+        self.ui_scale_combo.setCurrentIndex(self.ui_scale_combo.findData(ui_scale))
 
         font_val = self.config.get("ui", "font", fallback="default")
         idx = self.ui_font_combo.findData(font_val)
         if idx >= 0:
             self.ui_font_combo.setCurrentIndex(idx)
 
-        font_size = UiScaleManager.clamp_font_size(self.config.get("ui", "font_size", fallback="10"))
-        self.ui_font_size_slider.setValue(font_size)
-        self.ui_font_size_value_label.setValue(font_size)
         hotkey_enabled = self.config_manager.bool_value(self.config.get("launcher", "hotkey_enabled", fallback="true"))
         self.launcher_hotkey_enabled.setChecked(hotkey_enabled)
         self.launcher_hotkey_edit.setKeySequence(QKeySequence(self.config.get("launcher", "hotkey", fallback="Alt+Shift+F")))
@@ -866,10 +856,7 @@ class SettingsWindow(FramelessDialog):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             focus_widget = QApplication.focusWidget()
             if isinstance(focus_widget, QAbstractSpinBox):
-                if focus_widget is self.ui_scale_value_label:
-                    self._appearance_ctrl.commit_ui_scale_spinbox()
-                elif focus_widget is self.ui_font_size_value_label:
-                    self._appearance_ctrl.commit_font_size_spinbox()
+                focus_widget.interpretText()
                 event.accept()
                 return
         super().keyPressEvent(event)
@@ -1200,7 +1187,7 @@ class SettingsWindow(FramelessDialog):
         # 只有点击“确定”才把当前窗口里的临时设置写入 settings.ini。
         self._appearance_ctrl.flush_pending_appearance()
         self.config["ui"]["theme"] = self.theme_combo.currentText()
-        self.config["ui"]["scale"] = str(UiScaleManager.clamp_global_scale(self.ui_scale_slider.value()))
+        self.config["ui"]["scale"] = str(self._appearance_ctrl.current_scale())
         self.config["ui"]["font"] = self._appearance_ctrl.current_font_family()
         self.config["ui"]["font_size"] = str(self._appearance_ctrl.current_font_size())
         hotkey_enabled = self.launcher_hotkey_enabled.isChecked()
@@ -1385,9 +1372,8 @@ class SettingsWindow(FramelessDialog):
         snapshot = self._edit_snapshot
         appearance_changed = (
             self.theme_combo.currentText() != snapshot["config"].get("ui", "theme", fallback="")
-            or self.ui_scale_slider.value() != int(snapshot["config"].get("ui", "scale", fallback="96"))
+            or self._appearance_ctrl.current_scale() != UiScaleManager.clamp_global_scale(snapshot["config"].get("ui", "scale", fallback="100"))
             or self._appearance_ctrl.current_font_family() != snapshot["config"].get("ui", "font", fallback="default")
-            or self._appearance_ctrl.current_font_size() != int(snapshot["config"].get("ui", "font_size", fallback="10"))
         )
         if self.feature_policy.allows(CAPABILITY_NETWORK_DOWNLOAD):
             self._save_download_values(persist=False)
@@ -1418,7 +1404,7 @@ class SettingsWindow(FramelessDialog):
             restore_shortcut_files(self, snapshot["shortcut_files_config"])
         theme_changed = self.theme_combo.currentText() != self.original_theme_name
         appearance_changed = (
-            self.ui_scale_slider.value() != self.original_ui_scale
+            self._appearance_ctrl.current_scale() != self.original_ui_scale
             or self._appearance_ctrl.current_font_family() != self.original_font
             or self._appearance_ctrl.current_font_size() != self.original_font_size
         )
@@ -1426,6 +1412,9 @@ class SettingsWindow(FramelessDialog):
             self.scale_manager = UiScaleManager(self.original_ui_scale, self.original_font, self.original_font_size)
             self.scale_manager.apply_application_font(QApplication.instance())
             self.scale_manager.apply_runtime_settings()
+        if appearance_changed or theme_changed:
+            # 嵌入页会复用控件；取消不仅恢复主窗口，也必须恢复下次打开的选项和样式。
+            self._load_values()
         if theme_changed:
             theme_path = self.config_manager.theme_path(self.original_theme_name)
             self.themeChanged.emit(str(theme_path) if theme_path else "")

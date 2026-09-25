@@ -206,6 +206,19 @@ def _emit_target_message(message_callback, entry, mask_ssid=False, mask_bssid=Fa
     message_callback(text, level)
 
 
+def _strip_useless_unknown(result):
+    """unknown 且无可用完整帧则清空路径并注明自动复核结论；否则原样返回。
+
+    自动复核已经数过包里一个可用帧都没有，再留就是堆垃圾；有零散帧的仍保留。
+    """
+
+    if result.verdict == "unknown" and not result.has_usable_frames:
+        return replace(
+            result, cap_path="",
+            verdict_detail=result.verdict_detail + "包内无可用完整帧，未保留文件。")
+    return result
+
+
 class _BatchInterrupted(Exception):
     """批量任务被取消或 SSH 中断时的内部控制流，已完成部分保留。"""
 
@@ -234,6 +247,7 @@ class HandshakeBatchResult:
     cancelled 仅表示取消；status 区分 completed/cancelled/disconnected/failed/
     idle_radio_unavailable。cleanup_errors 与主体结局并存，retained_results 保留前轮
     已落地文件；results 是各目标最后结局，清理失败也不能覆盖这些结果。
+    planned_total 为去重后的计划目标数；零兼容旧调用方按返回条目计数。
     """
 
     cancelled: bool
@@ -242,6 +256,27 @@ class HandshakeBatchResult:
     status: str = "completed"
     cleanup_errors: tuple = ()
     retained_results: tuple = ()
+    planned_total: int = 0
+
+
+@dataclass(frozen=True)
+class TakeoverProbeEntry:
+    """只读射频普查的单个目标结论，与执行期选卡逻辑同口径。
+
+    phy 是普查选中的无线网卡；busy 表示该 phy 仍有无线接口（执行期会走接管
+    授权）；need_takeover 为真则本次任务必须先经主线程确认接管；error 非空
+    表示该目标连选卡都失败，调用方应展示后中止启动，不进入抓包。
+    """
+
+    bssid: str
+    ssid: str
+    band: str
+    channel: int = 0
+    phy: str = ""
+    phy_channel: int = 0
+    busy: bool = False
+    need_takeover: bool = False
+    error: str = ""
 
 
 def _emit_wps_message(message_callback, entry, mask_ssid=False, mask_bssid=False):
@@ -272,7 +307,8 @@ def _fail_with_site(exc, workspace):
     text = str(exc)
     if site and site not in text:
         if isinstance(exc, CaptureCleanupError):
-            return CaptureCleanupError(f"{text}；本次现场保留在：{site}。", exc.cleanup_errors)
+            return CaptureCleanupError(f"{text}；本次现场保留在：{site}。", exc.cleanup_errors,
+                                       primary_error=exc.primary_message)
         return RuntimeError(f"{text}；本次现场保留在：{site}。")
     return exc
 
@@ -303,7 +339,7 @@ def _ssh_lost_error(ssh_client, exc):
     if connected and not any(marker in text for marker in _LOST_SOCKET_MARKERS):
         return exc
     note = f"OpenWrt SSH 连接已断开，任务被迫中断。请到“路由器登录”重新登录后再重试。（原错误：{exc}）。"
-    return CaptureCleanupError(note, exc.cleanup_errors) if isinstance(exc, CaptureCleanupError) else RuntimeError(note)
+    return CaptureCleanupError(note, exc.cleanup_errors, primary_error=exc.primary_message) if isinstance(exc, CaptureCleanupError) else RuntimeError(note)
 
 
 class OpenWrtCaptureBackend(CaptureBackend):
@@ -333,19 +369,22 @@ class OpenWrtCaptureBackend(CaptureBackend):
         self.password_verifier = OpenWrtPasswordVerifier(self.command_runner)
         self.result_converter = CaptureResultConverter()
         self.offline_packages = OfflinePackageRepository()
+        # 本机已结束任务的会话 ID：其接管残留不等 10 分钟，下次连接立即重放；
+        # 陌生新鲜记录仍跳过（可能是同机另一实例的活会话）。重启后清空，回到保守规则。
+        self._finished_sessions = set()
         # 信号清单推送回调，由常驻服务装配（抓包 worker 在接管/恢复后顺手刷新
         # 信号页）。默认 None 即关闭，不影响任何抓包流程。
         self.signal_refresh_callback = None
 
     def _notify_signal_changed(self, cancel_event):
-        """接管/恢复后推一次信号清单；任何失败都静默，保证抓包主体不受影响。"""
+        """接管/恢复后推一次信号清单；返回页面是否已经接收最新快照。"""
         callback = self.signal_refresh_callback
         if callback is None:
-            return
+            return True
         try:
-            callback(cancel_event)
+            return callback(cancel_event) is not False
         except Exception:
-            pass
+            return False
 
     @staticmethod
     def validate_settings(settings):
@@ -396,7 +435,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
 
         参数：settings 是标准化 OpenWrt 配置；password 仅用于本次认证；expected_fingerprint
         是已保存或刚确认的 SHA256 指纹。返回 OpenWrtConnectionResult。
-        副作用：建立 SSH/SFTP并执行只读命令；失败时关闭已创建连接，不修改路由器配置。
+        副作用：建立连接、探测和清理残留；仅重放身份匹配的恢复记录，可能恢复无线配置。
         """
 
         normalized = self.validate_settings(settings)
@@ -460,6 +499,10 @@ class OpenWrtCaptureBackend(CaptureBackend):
             detail = "OpenWrt SSH 登录和设备探测完成."
             if reaped > 0:
                 detail += f"另清理了{reaped}个残留临时接口。"
+            reaped_procs = self.process_manager.reap_stale_processes(
+                cancel_event, force_sids=self._finished_sessions)
+            if reaped_procs > 0:
+                detail += f"另停止了{reaped_procs}个残留抓包进程。"
             residual_note = self._recycle_remote_residuals(cancel_event)
             if residual_note:
                 detail += residual_note
@@ -477,6 +520,58 @@ class OpenWrtCaptureBackend(CaptureBackend):
         except Exception:
             self.ssh_client.close()
             raise
+
+    _TMP_MIN_FREE_MB = 8
+
+    def _check_remote_tmp(self, cancel_event=None):
+        """读取远端 /tmp 可用 MB；读不到按未知放行，不因探测失败误杀任务。"""
+
+        try:
+            result = self.command_runner.run(
+                "check_remote_tmp",
+                "df -m /tmp 2>/dev/null | awk 'NR==2 {print $4}'",
+                timeout=10,
+                cancel_event=cancel_event,
+            )
+        except Exception:
+            return None
+        if result.cancelled or result.timed_out or result.exit_code != 0:
+            return None
+        try:
+            return max(0, int(str(result.stdout or "").strip().split()[0]))
+        except (ValueError, IndexError):
+            return None
+
+    def _ensure_remote_tmp(self, cancel_event=None):
+        """保证远端 /tmp 可用空间；不足先做一次自家残留清理再复核，仍不足拒绝。
+
+        真机证据：/tmp 写满会导致 netifd 无线配置重载生成空接口（嘴上说 up，
+        实际什么都没建起来），随后所有恢复核实必败、整批 0/N。宁可在动无线
+        之前就拦下，给出明确清理指引。
+        """
+
+        free_mb = self._check_remote_tmp(cancel_event)
+        if free_mb is None or free_mb >= self._TMP_MIN_FREE_MB:
+            return
+        # 可能是自家残留（跑飞进程/旧会话目录）占着：复用连接期同款清理再看一次。
+        # 自家刚死的会话不等 10 分钟（连跑场景），陌生会话仍保守。
+        try:
+            self.process_manager.reap_stale_processes(
+                cancel_event, force_sids=self._finished_sessions)
+        except Exception:
+            pass
+        try:
+            self._recycle_remote_residuals(cancel_event)
+        except Exception:
+            pass
+        free_mb = self._check_remote_tmp(cancel_event)
+        if free_mb is None or free_mb >= self._TMP_MIN_FREE_MB:
+            return
+        raise RuntimeError(
+            f"路由器 /tmp 仅剩约 {free_mb} MB（需要至少 {self._TMP_MIN_FREE_MB} MB），"
+            "无线配置重载与抓包都要写 /tmp，硬上会失败并可能留下半残信号。"
+            "请重启路由器释放空间（多半是跑飞的抓包进程在持续写盘），"
+            "或断开重连触发自动清理后重试。")
 
     def _recycle_remote_residuals(self, cancel_event):
         """清理远端过期会话残留目录，只返回说明文字，不抛异常。
@@ -501,11 +596,27 @@ class OpenWrtCaptureBackend(CaptureBackend):
             return "远端残留清理未完成，下次连接重试。"
         return ""
 
-    def _recover_crashed_takeovers(self, cancel_event):
-        """重放本地接管 journal：wifi up 对应 radio 并核对接口回来。
+    def _is_own_finished_session(self, journal_path):
+        """判断 journal 是否属于本机已结束任务；是则新鲜也不用等 10 分钟。
 
-        只处理 10 分钟以上的 journal（新鲜的可能是同机另一实例活会话的）。
-        成功删除 journal；失败保留并记因，不阻断登录。返回说明文字。
+        新鲜记录默认跳过是给同机另一实例的活会话留余量；本机已结束的任务不
+        可能还活着，立即重放才能尽快修好半残 radio。解析失败按陌生处理。
+        """
+
+        try:
+            data = json.loads(journal_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        return str(data.get("session_id", "")) in self._finished_sessions
+
+    def _recover_crashed_takeovers(self, cancel_event):
+        """仅重放当前设备身份匹配的接管记录，并核对恢复结果。
+
+        只处理 10 分钟以上的 journal（新鲜的可能是同机另一实例活会话的），
+        本机已结束任务的残留除外（见 _finished_sessions，下次连接立即重放）。
+        旧记录缺少身份或属于其他设备时保留且跳过；成功删除记录，失败保留并记因。
         """
 
         from modules.capture_services.openwrt.session_journal import SessionJournal
@@ -517,11 +628,16 @@ class OpenWrtCaptureBackend(CaptureBackend):
         now = time.time()
         recovered = 0
         problems = []
+        unidentified = 0
         for path in journals:
+            if (cancel_event is not None and cancel_event.is_set()) or not self.ssh_client.connected:
+                problems.append("恢复核实已停止，未处理记录保留。")
+                break
             try:
-                if now - path.stat().st_mtime < 600:
-                    continue
+                journal_fresh = now - path.stat().st_mtime < 600
             except OSError:
+                continue
+            if journal_fresh and not self._is_own_finished_session(path):
                 continue
             try:
                 journal = SessionJournal.from_dict(
@@ -532,10 +648,30 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 continue
             if journal is None or not journal.radio or not journal.interfaces:
                 continue
-            error = self._recover_single_takeover(journal, cancel_event)
+            if journal.cleanup_stage == "restored":
+                continue
+            if not journal.device_fingerprint:
+                unidentified += 1
+                continue
+            if journal.device_fingerprint != self.ssh_client.host_fingerprint:
+                continue
+            recovery_journal = journal
+            if journal.config_token and journal.backup_path:
+                snapshot_name = Path(journal.backup_path).name
+                if snapshot_name == journal.backup_path:
+                    try:
+                        snapshot_text = (path.parent / snapshot_name).read_text(
+                            encoding="utf-8", errors="strict")
+                        recovered_phy, recovered_ifaces = self.radio_takeover.resolve_phy(
+                            journal.radio, snapshot_text)
+                        recovery_journal = replace(
+                            journal, phy=recovered_phy, interfaces=tuple(recovered_ifaces))
+                    except (OSError, UnicodeError, RuntimeError, ValueError):
+                        pass
+            error = self._recover_single_takeover(recovery_journal, cancel_event)
             if error is None:
                 recovered += 1
-                note = self._audit_recovered_takeover(journal, path, cancel_event)
+                note = self._audit_recovered_takeover(recovery_journal, path, cancel_event)
                 if note:
                     problems.append(note)
                 try:
@@ -545,6 +681,8 @@ class OpenWrtCaptureBackend(CaptureBackend):
             else:
                 problems.append(error)
         note = ""
+        if unidentified:
+            note += f"{unidentified} 条旧恢复记录无法核实所属设备，已保留且未执行自动恢复。"
         if recovered:
             note += f"另恢复了{recovered}个异常中断的无线接管。"
         if problems:
@@ -554,6 +692,16 @@ class OpenWrtCaptureBackend(CaptureBackend):
     def _recover_single_takeover(self, journal, cancel_event):
         """恢复单个接管：wifi up 后 30 秒内核对接口名回来，返回错误或 None。"""
 
+        if not journal.device_fingerprint or journal.device_fingerprint != self.ssh_client.host_fingerprint:
+            return "恢复记录与当前设备身份未核实，未执行恢复，记录已保留。"
+        if journal.config_token:
+            from modules.capture_services.openwrt.radio_takeover import RadioTakeoverRecord
+            try:
+                self.radio_takeover.restore(RadioTakeoverRecord(journal.session_id,
+                    journal.radio, journal.phy, journal.interfaces, journal.config_token), cancel_event)
+                return None
+            except Exception as exc:
+                return f"{journal.radio} 信号配置恢复未完成：{exc}"
         try:
             result = self.command_runner.run(
                 "recover_wifi_up",
@@ -631,6 +779,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
 
         if not self.ssh_client.connected:
             raise RuntimeError("OpenWrt 尚未连接，不能开始 Wi-Fi 扫描。")
+        self._ensure_remote_tmp(cancel_event)
         band = "5G" if settings.get("band") == "5G" else "2.4G"
         workspace = CaptureWorkspaceFactory.create(session_id, local_session_root(), "/tmp/winbox-capture")
         self._running = True
@@ -708,7 +857,8 @@ class OpenWrtCaptureBackend(CaptureBackend):
             )
             self.workspace_manager.create(workspace, cancel_event)
             takeover_record = self._maybe_takeover(
-                workspace, session_id, phy, settings, cancel_event, message_callback=message_callback
+                workspace, session_id, phy, settings, cancel_event,
+                message_callback=message_callback, expected_band=band,
             )
             record = self.radio_session.create(
                 session_id, phy, band, cancel_event=cancel_event,
@@ -853,6 +1003,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
         if not local_root:
             raise RuntimeError("结果目录无效，请重新选择 Windows 本地保存位置。")
         Path(local_root).mkdir(parents=True, exist_ok=True)
+        self._ensure_remote_tmp(cancel_event)
         workspace = CaptureWorkspaceFactory.create(session_id, local_session_root(), "/tmp/winbox-capture")
         self._running = True
         primary_error = None
@@ -866,6 +1017,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
             takeover_record = self._maybe_takeover(
                 workspace, session_id, phy, settings, cancel_event,
                 target_channel=target.channel,
+                expected_band=target.band,
                 message_callback=message_callback,
             )
             record = self.radio_session.create(
@@ -892,6 +1044,9 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 # 包里没有 EAPOL，或有 EAPOL 但凑不出可跑包组合，密码学上无价值，
                 # 不落盘；会话临时目录在成功清理时一并消失。
                 return replace(result, cap_path="")
+            result = _strip_useless_unknown(result)
+            if result.verdict == "unknown" and not result.cap_path:
+                return result
             stem = safe_result_stem(target.ssid, target.bssid)
             final_path = finalize_result_file(
                 result.cap_path,
@@ -1075,6 +1230,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
                     takeover_record = self._maybe_takeover(
                         workspace, session_id, phy, settings, cancel_event,
                         f"w{index}", task_type="wps",
+                        expected_band=target.band,
                         message_callback=message_callback,
                     )
                     record = self.radio_session.create(
@@ -1084,7 +1240,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 except Exception as exc:
                     # 接管完成后 M 接口准备失败也必须恢复 radio，不能让后续手动
                     # 启停看到“配置已启用、运行接口未回来”的半恢复状态。
-                    errors.extend(self._restore_task_wireless(workspace, takeover_record))
+                    errors.extend(self._restore_task_wireless(workspace, takeover_record, message_callback))
                     if cancel_event is not None and cancel_event.is_set():
                         detail = "；".join(errors)
                         if detail:
@@ -1129,7 +1285,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
                         mode=mode, note=str(exc),
                     )
                 finally:
-                    errors.extend(self._restore_task_wireless(workspace, takeover_record))
+                    errors.extend(self._restore_task_wireless(workspace, takeover_record, message_callback))
                 if errors:
                     outcome = replace(
                         outcome,
@@ -1144,7 +1300,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
             primary_error = _ssh_lost_error(self.ssh_client, exc)
             raise _fail_with_site(primary_error, workspace) from exc
         finally:
-            self._finish_capture_task(workspace, primary_error)
+            self._finish_capture_task(workspace, primary_error, None, message_callback)
 
     def capture_handshakes_passive(
         self,
@@ -1184,6 +1340,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
         if not local_root:
             raise RuntimeError("结果目录无效，请重新选择 Windows 本地保存位置。")
         Path(local_root).mkdir(parents=True, exist_ok=True)
+        self._ensure_remote_tmp(cancel_event)
         workspace = CaptureWorkspaceFactory.create(session_id, local_session_root(), "/tmp/winbox-capture")
         self._running = True
         primary_error = None
@@ -1249,9 +1406,12 @@ class OpenWrtCaptureBackend(CaptureBackend):
                             + "连续两轮完整等待后的目标内容相同，无进展，已停止重复采集。"))
                         retry = False
                     elif entry.result.verdict == "unknown" and max_rounds is None:
+                        auto = ("包内有零散帧，已保留供后续分析。"
+                                if entry.result.has_usable_frames
+                                else "包内无可用完整帧，未保留文件。")
                         entry = replace(entry, stop_reason="unknown", result=replace(
                             entry.result, verdict_detail=entry.result.verdict_detail
-                            + "无法判断内容进展，已停止无限重复；请检查原始文件。"))
+                            + "无法判断内容进展，已停止无限重复；" + auto))
                         retry = False
                     if previous and previous.result and any((
                         previous.result.cap_path, previous.result.hc22000_path, previous.result.hccapx_path,
@@ -1290,7 +1450,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 note = "；".join(filter(None, (note, f"发布清理进度失败：{exc}")))
             finally:
                 try:
-                    self._finish_capture_task(workspace, primary_error)
+                    self._finish_capture_task(workspace, primary_error, None, message_callback)
                 except Exception as exc:
                     cleanup_errors.extend(getattr(exc, "cleanup_errors", (str(exc),)))
         cancelled = cancel_event is not None and cancel_event.is_set()
@@ -1303,7 +1463,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
             note = str(_fail_with_site(primary_error, workspace))
         return HandshakeBatchResult(
             cancelled or status == "cancelled", _ordered_results(latest, order), note,
-            status, tuple(cleanup_errors), tuple(retained),
+            status, tuple(dict.fromkeys(cleanup_errors)), tuple(retained), len(targets),
         )
 
     def _capture_single_handshake(
@@ -1341,6 +1501,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 cancel_event,
                 f"r{round_no}t{index}",
                 target_channel=target.channel,
+                expected_band=target.band,
                 message_callback=message_callback,
             )
             record = self.radio_session.create(
@@ -1354,21 +1515,25 @@ class OpenWrtCaptureBackend(CaptureBackend):
             # 接管成功后，创建 M 接口仍可能因驱动、取消或连接中断失败。此前此分支
             # 直接返回，漏掉 radio 恢复，导致 UCI 显示“已启用”但运行接口未回来。
             # 准备阶段也必须按正常收尾顺序精确恢复本任务动过的对象。
+            from modules.capture_services.capture_logging import save_ssh_failure
+            local_dir = getattr(workspace, "local_dir", None)
+            diagnostic = (
+                save_ssh_failure(local_dir, exc, self.ssh_client.connected)
+                if local_dir is not None else ""
+            )
+            primary_message = str(exc).strip() or type(exc).__name__
+            if diagnostic:
+                primary_message += f"；连接诊断已保存：{diagnostic}"
             preparation_errors = self._restore_task_wireless(workspace, takeover_record)
             if cancel_event is not None and cancel_event.is_set():
-                detail = "；".join(preparation_errors)
-                if detail:
-                    raise _BatchInterrupted(f"任务已取消；清理异常：{detail}", cleanup_errors=preparation_errors) from exc
-                raise _BatchInterrupted("任务已取消。") from exc
+                raise _BatchInterrupted("任务已取消。", cleanup_errors=preparation_errors) from exc
             if not self.ssh_client.connected:
-                detail = "；".join(preparation_errors)
-                suffix = f"；清理异常：{detail}" if detail else ""
                 raise _BatchInterrupted(
-                    f"OpenWrt SSH 连接已断开，任务被迫中断（原错误：{exc}）。{suffix}",
+                    f"OpenWrt SSH 会话不可用，任务被迫中断（原错误：{primary_message}）。",
                     "disconnected", preparation_errors,
                 ) from exc
             return HandshakeTargetResult(
-                target, None, "；".join([str(exc)] + preparation_errors),
+                target, None, primary_message,
                 "idle_radio_unavailable" if isinstance(exc, IdleRadioUnavailable) else "preparation_failed",
                 tuple(preparation_errors),
             ), False
@@ -1383,6 +1548,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
                     target_index=index,
                     target_total=total,
                     round_no=round_no,
+                    target_bssid=target.bssid,
                 )
             )
 
@@ -1403,13 +1569,22 @@ class OpenWrtCaptureBackend(CaptureBackend):
             )
         except Exception as exc:
             errors.extend(getattr(exc, "cleanup_errors", ()))
-            errors.extend(self._restore_task_wireless(workspace, takeover_record))
+            from modules.capture_services.capture_logging import save_ssh_failure
+            diagnostic = save_ssh_failure(workspace.local_dir, exc, self.ssh_client.connected)
+            errors.extend(self._restore_task_wireless(workspace, takeover_record, message_callback))
+            primary_message = getattr(exc, "primary_message", str(exc)) or type(exc).__name__
+            if diagnostic:
+                primary_message += f"；连接诊断已保存：{diagnostic}"
             if cancel_event is not None and cancel_event.is_set():
                 raise _BatchInterrupted("任务已取消。", cleanup_errors=errors) from exc
             if not self.ssh_client.connected:
-                raise _BatchInterrupted(f"OpenWrt SSH 连接已断开，任务被迫中断（原错误：{exc}）。", "disconnected", errors) from exc
+                raise _BatchInterrupted(f"OpenWrt SSH 会话不可用，任务被迫中断（原错误：{primary_message}）。", "disconnected", errors) from exc
+            from modules.capture_services.openwrt.command_runner import CommandExecutionTimeout
+            primary = getattr(exc, "primary_error", None) or exc
+            if isinstance(primary, CommandExecutionTimeout):
+                raise _BatchInterrupted(primary_message, "command_timeout", errors) from exc
             return HandshakeTargetResult(
-                target, None, str(exc),
+                target, None, primary_message,
                 "idle_radio_unavailable" if isinstance(exc, IdleRadioUnavailable) else "capture_failed",
                 tuple(errors),
             ), False
@@ -1420,6 +1595,14 @@ class OpenWrtCaptureBackend(CaptureBackend):
             note = "；".join(errors)
             return (
                 HandshakeTargetResult(target, replace(result, cap_path=""), note, cleanup_errors=tuple(errors)),
+                True,
+            )
+        if result.verdict == "unknown" and not result.has_usable_frames:
+            # 自动复核过了：一个可用完整帧都没有，再留就是堆垃圾，不落盘但值得再试。
+            note = "；".join(errors)
+            return (
+                HandshakeTargetResult(target, _strip_useless_unknown(result), note,
+                                      cleanup_errors=tuple(errors)),
                 True,
             )
         stem = safe_result_stem(target.ssid, target.bssid)
@@ -1447,13 +1630,13 @@ class OpenWrtCaptureBackend(CaptureBackend):
         retry = result.verdict not in _CONVERTIBLE_VERDICTS
         return HandshakeTargetResult(target, final_result, error_text, cleanup_errors=tuple(errors)), retry
 
-    def _maybe_takeover(self, workspace, session_id, phy, settings, cancel_event, tag="", task_type="handshake", target_channel=0, message_callback=None):
+    def _maybe_takeover(self, workspace, session_id, phy, settings, cancel_event, tag="", task_type="handshake", target_channel=0, message_callback=None, expected_band=""):
         """用户已在主线程确认且 phy 被占用时快照并接管，否则返回 None。
 
-        确认必须由页面层提前完成，本方法不创建弹窗；空闲或定向目标同信道直接返回 None，
+        确认必须由页面层提前完成，本方法不创建弹窗；仅已核实空闲时直接返回 None，
         不做任何事。tag 用于区分同一会话内多个目标的快照文件名，task_type 写入
         接管记录供恢复流程识别任务类型。target_channel 仅用于定向 H；批次授权
-        不代表每个目标都需接管，执行前重新核对实际选中 phy 的信道。"""
+        不代表每个目标都需接管，执行前重新核对实际选中 phy 的占用状态。"""
 
         if bool(settings.get("idle_radio_only", False)):
             # 创建接口前由 RadioSession 再次核实；任何接管授权均不能覆盖严格模式。
@@ -1468,31 +1651,45 @@ class OpenWrtCaptureBackend(CaptureBackend):
             phy in phy_interfaces or phy in set(diag["expected"] or ())
         ):
             return None
-        if target_channel and channels.get(phy) == target_channel:
-            if message_callback is not None:
-                message_callback(f"选卡复核：{phy} 与目标同信道 {target_channel}，复用且无需接管。", "info")
-            return None
         if not authorized:
             raise RuntimeError(
-                "当前无线状态已变化，目标信道需要接管无线网卡，但本次尚未授权。"
+                "所选无线网卡仍有业务接口，同信道也需要临时接管，但本次尚未授权。"
                 "请重新连接更新设备信息，再确认接管后重试。"
             )
         if message_callback is not None:
-            reason = f"目标信道 {target_channel} 与业务信道不同" if target_channel else "任务需要独立使用射频/跳频"
+            reason = "定向采集需要独立使用射频，同信道不豁免接管" if target_channel else "任务需要独立使用射频/跳频"
             message_callback(f"选卡复核：{phy} 存在业务接口，{reason}，按本次确认临时接管，结束后恢复。", "warning")
-        return self._takeover_phy_for_session(workspace, session_id, phy, cancel_event, tag, task_type)
+        expected_band = expected_band or (
+            "2.4G" if target_channel and target_channel <= 14 else
+            "5G" if target_channel else ""
+        )
+        record = self._takeover_phy_for_session(
+            workspace, session_id, phy, cancel_event, tag, task_type, expected_band)
+        if message_callback is not None:
+            try:
+                message_callback(
+                    f"已临时接管 {record.radio}（同频段信号短暂中断），信号管理页已同步最新状态。",
+                    "info",
+                )
+            except Exception:
+                pass
+        return record
 
-    def _takeover_phy_for_session(self, workspace, session_id, phy, cancel_event, tag="", task_type="handshake"):
+    def _takeover_phy_for_session(self, workspace, session_id, phy, cancel_event, tag="", task_type="handshake", expected_band=""):
         """为本次任务快照并接管被占用的 phy，返回恢复凭据。
 
         参数 tag 区分同一会话内多个目标，避免快照与记录文件名互相覆盖；为空时
         沿用旧文件名。副作用：抓取无线快照并写入本次本地目录（wireless-snapshot
         与 takeover-journal，前缀按 tag 区分，供失败排查与下次连接恢复）；随后临
-        时关闭对应 radio。任一步失败都直接抛异常，不进入抓包。
+        时禁用对应 radio 原本启用的信号。任一步失败都直接抛异常，不进入抓包。
         """
 
+        device_fingerprint = self.ssh_client.host_fingerprint
+        if not device_fingerprint:
+            raise RuntimeError("无法核实接管设备身份，拒绝修改无线配置。")
         snapshot_text = self.radio_takeover.snapshot_wireless(cancel_event)
-        radio = self.radio_takeover.resolve_radio(phy, snapshot_text, cancel_event)
+        radio = self.radio_takeover.resolve_radio(
+            phy, snapshot_text, cancel_event, expected_band=expected_band)
         safe_tag = "".join(char for char in str(tag) if char.isalnum())[:8]
         snapshot_name = f"wireless-snapshot-{safe_tag}.txt" if safe_tag else "wireless-snapshot.txt"
         journal_name = f"takeover-journal-{safe_tag}.json" if safe_tag else "takeover-journal.json"
@@ -1505,7 +1702,7 @@ class OpenWrtCaptureBackend(CaptureBackend):
             )
         except OSError as exc:
             raise RuntimeError(f"无线快照本地落盘失败，拒绝接管无线网卡：{exc}") from exc
-        record = self.radio_takeover.takeover_phy(phy, radio, session_id, cancel_event)
+        record = self.radio_takeover.prepare_config_takeover(phy, radio, session_id, cancel_event)
         journal = SessionJournal(
             session_id=str(session_id),
             task_type=str(task_type or CaptureTaskType.HANDSHAKE.value),
@@ -1515,6 +1712,9 @@ class OpenWrtCaptureBackend(CaptureBackend):
             cleanup_stage=f"takeover:{radio}",
             radio=radio,
             interfaces=tuple(record.interfaces),
+            phy=record.phy,
+            config_token=record.config_token,
+            device_fingerprint=device_fingerprint,
         )
         try:
             (workspace.local_dir / journal_name).write_text(
@@ -1523,21 +1723,47 @@ class OpenWrtCaptureBackend(CaptureBackend):
             )
         except (OSError, TypeError, ValueError) as exc:
             raise RuntimeError(f"接管记录本地落盘失败，拒绝继续抓包：{exc}") from exc
-        self._notify_signal_changed(cancel_event)
+        self.radio_takeover.takeover_prepared(record, cancel_event)
+        if not self._notify_signal_changed(cancel_event):
+            raise RuntimeError("接管后信号列表未完成同步，已停止启动抓包并进入恢复。")
         return record
 
-    def _restore_task_wireless(self, workspace, takeover_record):
+    def _restore_task_wireless(self, workspace, takeover_record, message_callback=None):
         """恢复本任务 monitor 与接管 radio，返回清理错误列表，不抛异常。
 
         供单目标收尾与多目标逐个收尾共用；调用方决定错误如何合并上报。
+        SSH 已中断时不再逐条发命令碰运气（此前每条都会吃满超时再报
+        Timeout opening channel），直接记一条推迟说明，残留由下次连接
+        的 journal 重放与 wbmon 收尸自动处理。
         """
 
+        from modules.capture_services.openwrt.radio_takeover import RadioTakeoverRecord
+        pending = getattr(self.radio_takeover, "pending_record", None)
+        if takeover_record is None and isinstance(pending, RadioTakeoverRecord):
+            takeover_record = pending
+
+        def _say(text):
+            if message_callback is not None:
+                try:
+                    message_callback(text, "info")
+                except Exception:
+                    pass
+
+        if not self.ssh_client.connected:
+            if self.radio_session.active or takeover_record is not None:
+                return ["SSH 会话不可用，临时接口与接管恢复待下次连接后核实清理。"]
+            return []
         errors = []
+        _say("正在删除临时无线接口…")
         try:
             self.radio_session.restore(cancel_event=None)
         except Exception as exc:
             errors.append(f"临时无线接口：{exc}")
+        if not self.ssh_client.connected:
+            errors.append("SSH 会话不可用，临时接口与接管恢复待下次连接后核实清理。")
+            return errors
         if takeover_record is not None:
+            _say("正在恢复被接管的无线…")
             try:
                 self.radio_takeover.restore(takeover_record, cancel_event=None)
             except Exception as exc:
@@ -1547,10 +1773,22 @@ class OpenWrtCaptureBackend(CaptureBackend):
                     self.workspace_manager,
                     "restore",
                     cancel_event=None,
-                )
+                ) if self.ssh_client.connected else ""
                 note = "；无线诊断已一并保留。" if diag_name else ""
                 errors.append(f"无线恢复：{exc}{note}")
             else:
+                if getattr(takeover_record, "config_token", ""):
+                    try:
+                        for path in workspace.local_dir.glob("takeover-journal*.json"):
+                            data = json.loads(path.read_text(encoding="utf-8"))
+                            if data.get("config_token") != takeover_record.config_token:
+                                continue
+                            data["cleanup_stage"] = "restored"
+                            temporary = path.with_suffix(".json.part")
+                            temporary.write_text(json.dumps(data, ensure_ascii=True), encoding="utf-8")
+                            temporary.replace(path)
+                    except (OSError, ValueError, TypeError) as exc:
+                        errors.append(f"信号已恢复，但恢复记录更新失败：{type(exc).__name__}")
                 try:
                     audit_note = self.radio_takeover.audit_restore(
                         takeover_record, cancel_event=None
@@ -1565,10 +1803,12 @@ class OpenWrtCaptureBackend(CaptureBackend):
                     except OSError:
                         pass
                     errors.append(audit_note)
-        self._notify_signal_changed(cancel_event=None)
+        if self.ssh_client.connected:
+            self._notify_signal_changed(cancel_event=None)
         return errors
 
-    def _finish_capture_task(self, workspace, primary_error=None, takeover_record=None):
+    def _finish_capture_task(self, workspace, primary_error=None, takeover_record=None,
+                               message_callback=None):
         """收尾本任务资源，并在失败时同时保留主错误和清理错误。
 
         参数：workspace 是本次唯一目录；primary_error 是任务主体异常或 None；
@@ -1577,12 +1817,34 @@ class OpenWrtCaptureBackend(CaptureBackend):
         名称的异常，M 接口删除失败时保留 radio_session.record，供后续恢复流程重试。
         """
 
-        cleanup_errors = self._restore_task_wireless(workspace, takeover_record)
+        # 任务结束即登记会话：其接管残留下次连接不等 10 分钟直接重放（陌生会话仍保守）。
         try:
-            if not self.workspace_manager.cleanup_remote(workspace, cancel_event=None):
-                cleanup_errors.append("远端工作目录：设备拒绝删除或命令执行失败")
-        except Exception as exc:
-            cleanup_errors.append(f"远端工作目录：{exc}")
+            finished_sid = str(getattr(workspace, "session_id", "") or "")
+            if finished_sid:
+                self._finished_sessions.add(finished_sid)
+                if len(self._finished_sessions) > 256:
+                    self._finished_sessions.clear()
+        except Exception:
+            pass
+
+        def _say(text):
+            if message_callback is not None:
+                try:
+                    message_callback(text, "info")
+                except Exception:
+                    pass
+
+        _say("正在清理路由器临时资源…")
+        cleanup_errors = self._restore_task_wireless(workspace, takeover_record, message_callback)
+        if not self.ssh_client.connected:
+            cleanup_errors.append("SSH 会话不可用，远端工作目录待下次连接后核实清理。")
+        else:
+            _say("正在清理远端工作目录…")
+            try:
+                if not self.workspace_manager.cleanup_remote(workspace, cancel_event=None):
+                    cleanup_errors.append("远端工作目录：设备拒绝删除或命令执行失败")
+            except Exception as exc:
+                cleanup_errors.append(f"远端工作目录：{exc}")
         from modules.capture_services.local_cache_cleanup import acknowledge_session
         safe_local_cleanup = not cleanup_errors and not self.process_manager.handles()
         try:
@@ -1634,6 +1896,20 @@ class OpenWrtCaptureBackend(CaptureBackend):
                 "仅使用空闲网卡已开启，但无法读取无线硬件/接口清单，已拒绝使用。"
                 "请检查设备连接并刷新无线信息后再试。"
             ) from exc
+
+        return self._select_scan_radio(
+            phy_interfaces, phy_channels, diag, band, cancel_event,
+            idle_radio_only, message_callback, target_channel,
+        )
+
+    def _select_scan_radio(self, phy_interfaces, phy_channels, diag, band, cancel_event,
+                           idle_radio_only=False, message_callback=None, target_channel=0):
+        """在已读取的无线快照上执行选卡决策，与执行期同口径。
+
+        参数与 _find_scan_radio 一致，只是 `iw dev` 快照由调用方一次读好（只读
+        普查多目标共用），本方法不再发起新的 dump 读取，频段能力等只读核验除外。
+        返回值：单个 phy。严格空闲无可用、无承载 radio 时抛异常，调用方按失败处理。
+        """
 
         def chosen(phy, reason):
             if message_callback is not None:
@@ -1698,11 +1974,11 @@ class OpenWrtCaptureBackend(CaptureBackend):
             for phy, ifaces in phy_interfaces.items()
             if ifaces and _channel_matches_band(phy_channels.get(phy), band)
         )
-        # 与页面的同信道免接管判断一致，不能仅按 phy 名称选中另一块跨信道电台。
+        # 同信道只作为选卡优先级；业务接口仍必须经过授权接管并核实停用。
         if target_channel:
             same_channel = [phy for phy in candidates if phy_channels.get(phy) == target_channel]
             if same_channel:
-                return chosen(same_channel[0], f"存在业务接口，但与目标同信道 {target_channel}，无需接管")
+                return chosen(same_channel[0], f"存在业务接口，与目标同信道 {target_channel}，仍需授权临时接管")
         if candidates:
             return chosen(candidates[0], "存在业务接口，按业务频段回退；保留原任务的复用/接管授权规则")
         # `iw dev` 在无线重载或 STA 未关联时可能只缺信道，接口和 phy 本身仍完整。
@@ -1733,8 +2009,57 @@ class OpenWrtCaptureBackend(CaptureBackend):
         raise RuntimeError(
             f"未找到承载 {name} 业务的无线接口，且没有空闲无线网卡可接管。"
             f"当前无线状态：{seen}。{diag['note']}"
-            "若该频段没有空闲 radio，请更换抓包频段，或先停用路由器上对应的无线业务后再试。"
-        )
+                "若该频段没有空闲 radio，请更换抓包频段，或先停用路由器上对应的无线业务后再试。"
+            )
+
+    def probe_handshake_takeover(self, targets, settings, cancel_event=None):
+        """只读普查多目标的射频占用，供主线程按新鲜结果确认接管。
+
+        单次 `iw dev` 读取由全部目标共用；逐个目标复用与执行期完全一致的选卡
+        决策（含严格空闲与各类回退），选中 phy 仍有接口即需接管授权（与接管
+        执行入口的空闲判定同口径）。不创建接口、不修改配置、不弹窗、不写快照。
+        返回与 targets 一一对应的 TakeoverProbeEntry 元组；选卡失败记入
+        entry.error，调用方展示后中止启动。取消直接抛异常，由任务槽按取消处理。
+        """
+
+        options = settings or {}
+        idle_radio_only = bool(options.get("idle_radio_only", False))
+        try:
+            phy_interfaces, phy_channels, diag = read_iwdev_complete(
+                self.command_runner, "probe_takeover_needs", cancel_event
+            )
+        except Exception as exc:
+            message = str(exc).strip() or type(exc).__name__
+            return tuple(
+                TakeoverProbeEntry(
+                    target.bssid, target.ssid, target.band,
+                    int(target.channel or 0), error=message,
+                )
+                for target in targets or ()
+            )
+        expected = set(diag.get("expected") or ())
+        entries = []
+        for target in targets or ():
+            channel = int(target.channel or 0)
+            try:
+                phy = self._select_scan_radio(
+                    phy_interfaces, phy_channels, diag, target.band,
+                    cancel_event, idle_radio_only, None, channel,
+                )
+            except Exception as exc:
+                entries.append(TakeoverProbeEntry(
+                    target.bssid, target.ssid, target.band, channel,
+                    error=str(exc).strip() or type(exc).__name__,
+                ))
+                continue
+            # 与接管执行入口同口径：已知且为空的 phy 才算空闲，其余一律需授权。
+            known_empty = (not phy_interfaces.get(phy)) and (phy in phy_interfaces or phy in expected)
+            entries.append(TakeoverProbeEntry(
+                target.bssid, target.ssid, target.band, channel,
+                phy=phy, phy_channel=int(phy_channels.get(phy) or 0),
+                busy=not known_empty, need_takeover=not known_empty and not idle_radio_only,
+            ))
+        return tuple(entries)
 
     def _phy_supports_band(self, phy, band, cancel_event):
         """只读探测单个 phy 的频段能力，无法判断时返回 True 让切信道步骤验证。"""

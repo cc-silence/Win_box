@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, Signal
 from PySide6.QtGui import QDrag, QIcon
 from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from modules.ui_scale_manager import UiScaleManager
 
 
 GRID_ITEM_WIDTH = 132
@@ -46,7 +47,11 @@ class GroupedLauncherTile(QFrame):
         super().__init__(parent)
         self.node = node
         self._drag_start = QPoint()
+        self._icon_labels = []
+        self._name_label = None
+        self._preview = None
         self._setup_ui()
+        self.refresh_scale()
 
     def _setup_ui(self):
         """绘制项目图标或分组四图预览，以及固定高度名称。"""
@@ -68,6 +73,7 @@ class GroupedLauncherTile(QFrame):
         layout.addStretch(1)
         if is_group:
             preview = QFrame(self)
+            self._preview = preview
             preview.setObjectName(self.node.get("preview_object_name", "groupedLauncherGroupPreview"))
             preview.setFixedSize(icon_size + 8, icon_size + 8)
             preview.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -80,6 +86,7 @@ class GroupedLauncherTile(QFrame):
                 preview_size = max(12, (icon_size - 6) // 2)
                 label.setFixedSize(preview_size, preview_size)
                 label.setPixmap(icon.pixmap(max(10, preview_size - 2), max(10, preview_size - 2)))
+                self._icon_labels.append((label, icon, preview_size, max(10, preview_size - 2)))
                 label.setAttribute(Qt.WA_TransparentForMouseEvents)
                 preview_layout.addWidget(label, index // 2, index % 2)
             layout.addWidget(preview, 0, Qt.AlignHCenter)
@@ -89,10 +96,12 @@ class GroupedLauncherTile(QFrame):
             label.setAlignment(Qt.AlignCenter)
             label.setFixedSize(icon_size, icon_size)
             label.setPixmap(self.node.get("icon", QIcon()).pixmap(icon_size, icon_size))
+            self._icon_labels.append((label, self.node.get("icon", QIcon()), icon_size, icon_size))
             label.setAttribute(Qt.WA_TransparentForMouseEvents)
             layout.addWidget(label, 0, Qt.AlignHCenter)
         if self.node.get("show_label", True):
             name = QLabel(self.node["name"], self)
+            self._name_label = name
             name.setObjectName(self.node.get("label_object_name", "groupedLauncherItemName"))
             name.setAlignment(Qt.AlignCenter)
             name.setWordWrap(True)
@@ -100,6 +109,32 @@ class GroupedLauncherTile(QFrame):
             name.setAttribute(Qt.WA_TransparentForMouseEvents)
             layout.addWidget(name, 0, Qt.AlignHCenter)
         layout.addStretch(1)
+
+    def refresh_scale(self):
+        """从原始卡片档位同步缩放图标、两行文字和留白，不改变节点或拖拽语义。"""
+        scale = UiScaleManager.for_widget(self)
+        metrics = self.node.get("metrics", launcher_tile_metrics())
+        label_height = scale.px(metrics["label_height"])
+        if self._name_label is not None:
+            label_height = max(label_height, 2 * self._name_label.fontMetrics().lineSpacing())
+            self._name_label.setFixedHeight(label_height)
+        extra = max(0, label_height - scale.px(metrics["label_height"]))
+        self.setFixedSize(scale.px(metrics["width"]), scale.px(metrics["height"]) + extra)
+        self.layout().setContentsMargins(*([scale.px(4)] * 4))
+        self.layout().setSpacing(scale.px(2))
+        if self._preview is not None:
+            side = scale.px(metrics["icon_size"] + 8)
+            self._preview.setFixedSize(side, side)
+            self._preview.layout().setContentsMargins(*([scale.px(3)] * 4))
+            self._preview.layout().setSpacing(scale.px(1))
+        for label, icon, box, image in self._icon_labels:
+            label.setFixedSize(scale.px(box), scale.px(box))
+            label.setPixmap(icon.pixmap(scale.px(image), scale.px(image)))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange) and self.layout() is not None and hasattr(self, "_icon_labels"):
+            self.refresh_scale()
 
     def mousePressEvent(self, event):
         """记录起点并通知页面项目被点击。"""
@@ -139,7 +174,7 @@ class GroupedLauncherSeparator(QFrame):
         """创建左侧标题和右侧横线；不参与拖拽或点击。"""
         super().__init__(parent)
         self.setObjectName("groupedLauncherSeparator")
-        self.setFixedHeight(30)
+        self.setMinimumHeight(UiScaleManager.for_widget(self).px(30))
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 3, 4, 3)
         layout.setSpacing(8)
@@ -189,6 +224,7 @@ class GroupedLauncherGrid(QWidget):
         self._drop_target = QFrame(self)
         self._drop_target.setObjectName("groupedLauncherDropTarget")
         self._drop_target.hide()
+        self.refresh_scale()
 
     def set_nodes(self, nodes):
         """设置当前视口的节点字典并重建网格。"""
@@ -257,10 +293,27 @@ class GroupedLauncherGrid(QWidget):
         return event.mimeData().hasFormat("application/x-winbox-shortcut-file-id")
 
     def _update_columns(self, width):
-        columns = max(1, (max(1, width) + 8) // (self._tile_metrics["width"] + 8))
+        scale = UiScaleManager.for_widget(self)
+        columns = max(1, (max(1, width) + scale.px(8)) // (scale.px(self._tile_metrics["width"]) + scale.px(8)))
         if columns != self._columns:
             self._columns = columns
             self._refresh()
+
+    def refresh_scale(self):
+        """切档后同步网格间距和列数；尺寸改变不修改节点清单。"""
+        scale = UiScaleManager.for_widget(self)
+        self._layout.setSpacing(scale.px(8))
+        self._layout.setContentsMargins(0, 0, 0, scale.px(12))
+        self._update_columns(self.width())
+        for tile in self.findChildren(GroupedLauncherTile):
+            tile.refresh_scale()
+        for separator in self.findChildren(GroupedLauncherSeparator):
+            separator.setMinimumHeight(scale.px(30))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange) and hasattr(self, "_layout"):
+            self.refresh_scale()
 
     def _refresh(self):
         while self._layout.count():

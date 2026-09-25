@@ -117,6 +117,74 @@ class BatchContractTests(unittest.TestCase):
         self.assertEqual(result.status, "disconnected")
         self.assertFalse(result.cancelled)
         self.assertEqual(result.results, (saved(),))
+        self.assertEqual(result.planned_total, 2)
+
+    def test_first_target_disconnect_keeps_plan_and_deduplicates_cleanup(self):
+        from modules.capture_services.backends.openwrt_backend import _BatchInterrupted
+        self.backend._capture_single_handshake.side_effect = _BatchInterrupted(
+            "original channel timeout", "disconnected", ("stop pending", "interface pending"),
+        )
+        self.backend._finish_capture_task.side_effect = CaptureCleanupError(
+            "finish failed", ("stop pending", "interface pending", "directory pending"),
+        )
+        batch = self.run_batch()
+        self.assertEqual(batch.planned_total, 2)
+        self.assertEqual(batch.results, ())
+        self.assertEqual(batch.status, "disconnected")
+        self.assertEqual(batch.note, "original channel timeout")
+        self.assertEqual(batch.cleanup_errors, ("stop pending", "interface pending", "directory pending"))
+
+    def test_real_target_separates_primary_error_from_stop_failure(self):
+        self.backend._capture_single_handshake = OpenWrtCaptureBackend._capture_single_handshake.__get__(self.backend)
+        self.backend._find_scan_radio = Mock(return_value="phy0")
+        self.backend._maybe_takeover = Mock(return_value=None)
+        self.backend.radio_session = Mock()
+        self.backend._restore_task_wireless = Mock(return_value=["interface pending"])
+
+        def capture(*args):
+            self.backend.ssh_client.connected = False
+            raise CaptureCleanupError("original timeout; stop pending", ("stop pending",),
+                                      primary_error="original timeout")
+
+        self.backend.handshake_capture = Mock()
+        self.backend.handshake_capture.capture_passive.side_effect = capture
+        batch = self.run_batch()
+        self.assertEqual(batch.status, "disconnected")
+        self.assertIn("original timeout", batch.note)
+        self.assertNotIn("stop pending", batch.note)
+        self.assertEqual(batch.cleanup_errors, ("stop pending", "interface pending"))
+        self.assertEqual(batch.planned_total, 2)
+
+    def test_execution_timeout_stops_batch_without_invalidating_login(self):
+        from modules.capture_services.openwrt.command_runner import CommandExecutionTimeout, RemoteCommandResult
+        self.backend._capture_single_handshake = OpenWrtCaptureBackend._capture_single_handshake.__get__(self.backend)
+        self.backend._find_scan_radio = Mock(return_value="phy0")
+        self.backend._maybe_takeover = Mock(return_value=None)
+        self.backend.radio_session = Mock()
+        self.backend._restore_task_wireless = Mock(return_value=[])
+        self.backend.handshake_capture = Mock()
+        error = CommandExecutionTimeout(RemoteCommandResult("deauth_client", -1, timed_out=True))
+        self.backend.handshake_capture.capture_passive.side_effect = CaptureCleanupError(
+            "timeout; stop pending", ("stop pending",), primary_error=error)
+        with patch("modules.capture_services.capture_logging.save_ssh_failure", return_value=""):
+            batch = self.run_batch()
+        self.assertEqual(batch.status, "command_timeout")
+        self.assertEqual(batch.planned_total, 2)
+        self.assertEqual(batch.results, ())
+        self.assertEqual(batch.cleanup_errors, ("stop pending",))
+        self.assertTrue(self.backend.ssh_client.connected)
+        self.backend.handshake_capture.capture_passive.assert_called_once()
+
+    def test_later_execution_timeout_preserves_saved_result(self):
+        from modules.capture_services.backends.openwrt_backend import _BatchInterrupted
+        self.backend._capture_single_handshake.side_effect = [
+            (saved(), False), _BatchInterrupted("execution timeout", "command_timeout", ()),
+        ]
+        batch = self.run_batch((point(), point(2), point(3)))
+        self.assertEqual(batch.status, "command_timeout")
+        self.assertEqual(batch.results, (saved(),))
+        self.assertEqual(batch.planned_total, 3)
+        self.assertEqual(self.backend._capture_single_handshake.call_count, 2)
 
 
 class ManualTerminalTests(unittest.TestCase):
@@ -166,6 +234,22 @@ class ManualTerminalTests(unittest.TestCase):
         self.service._on_openwrt_handshakes_succeeded(HandshakeBatchResult(False, (saved(),)))
         self.service._maybe_auto_open_dir.assert_called_once_with(True)
         self.assertEqual(self.messages[-1][1], "success")
+
+    def test_interrupted_summary_uses_plan_and_reports_each_error_once(self):
+        for entries, expected in (((), "0/3"), ((saved(),), "1/3")):
+            self.service.task_controller.begin("handshake", "summary")
+            self.service._on_openwrt_handshakes_succeeded(HandshakeBatchResult(
+                False, entries, note="original timeout", status="disconnected",
+                cleanup_errors=("stop pending", "stop pending", "interface pending"),
+                planned_total=3,
+            ))
+            text = self.messages[-1][0]
+            self.assertIn(expected, text)
+            self.assertEqual(text.count("original timeout"), 1)
+            self.assertEqual(text.count("stop pending"), 1)
+            self.assertEqual(text.count("interface pending"), 1)
+        self.assertEqual(self.service.openwrt_snapshot.artifacts[0].path, "saved.cap")
+        self.service._maybe_auto_open_dir.assert_not_called()
 
 
 if __name__ == "__main__":

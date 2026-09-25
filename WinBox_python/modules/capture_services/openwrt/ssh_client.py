@@ -7,6 +7,39 @@ import hashlib
 import threading
 import time
 
+from modules.capture_services.capture_logging import LOGGER
+
+
+class ChannelOpenCancelled(InterruptedError, RuntimeError):
+    """开通道取消；兼容既有 RuntimeError 调用方，不代表连接故障。"""
+
+
+class SshChannelTimeout(TimeoutError):
+    """带阶段的通道超时，用于区分连接建立与已建立通道内的失败。"""
+
+    def __init__(self, kind, stage, timeout):
+        labels = {"channel_open": "建立通道", "exec_request": "等待命令确认",
+                  "sftp_subsystem": "启动文件传输子系统", "sftp_negotiation": "协商文件传输协议"}
+        super().__init__(f"OpenWrt {labels[stage]}超时（{timeout} 秒）。")
+        self.ssh_stage = stage
+        self.ssh_kind = kind
+
+
+def _close_resource(resource):
+    """回收所属资源；关闭异常记录类型，不掩盖原始故障。"""
+    if resource is not None:
+        try:
+            resource.close()
+        except Exception as exc:
+            LOGGER.warning("SSH resource close failed type=%s", type(exc).__name__)
+
+
+def _close_streams(streams):
+    """先关闭通道，再关闭包装流，避免输入流等待发送。"""
+    _close_resource(streams[1].channel)
+    for stream in streams:
+        _close_resource(stream)
+
 
 class HostKeyConfirmationRequired(RuntimeError):
     """首次遇到未知主机指纹，需要主线程确认后才能继续连接。"""
@@ -84,6 +117,7 @@ class OpenWrtSshClient:
         self._user = ""
         self._lock = threading.RLock()
         self._transfer_lock = threading.Lock()
+        self._failure_detail = ""
 
     @contextmanager
     def transfer(self, cancel_event=None, timeout=120):
@@ -110,6 +144,14 @@ class OpenWrtSshClient:
         with self._lock:
             transport = self._client.get_transport() if self._client is not None else None
             return bool(transport is not None and transport.is_active())
+
+    @property
+    def host_fingerprint(self):
+        """读取当前已认证连接的主机身份；没有活动连接时不返回旧身份。"""
+        with self._lock:
+            if not self.connected:
+                return ""
+            return self.fingerprint_for_key(self._client.get_transport().get_remote_server_key())
 
     @staticmethod
     def fingerprint_for_key(key):
@@ -185,6 +227,7 @@ class OpenWrtSshClient:
                     self._connecting_client = None
         with self._lock:
             self._client = client
+            self._failure_detail = ""
             transport = client.get_transport()
             try:
                 # 长扫描/抓包期间控制连接可能长时间只有零星流量，中间设备会掐
@@ -197,41 +240,33 @@ class OpenWrtSshClient:
             return HostKeyInfo(self.fingerprint_for_key(key), key.get_name())
 
     def open_sftp(self, timeout=10, cancel_event=None):
-        """限时打开 SFTP；超时或取消时关闭 SSH 以中断子系统请求。"""
+        """限时打开并缓存 SFTP；仅建立通道超时淘汰连接，协商失败只回收通道。"""
 
         with self._lock:
             if not self.connected:
-                raise RuntimeError("OpenWrt SSH 尚未连接，不能打开 SFTP。")
+                raise RuntimeError("OpenWrt SSH 尚未连接，不能打开 SFTP。" + self._failure_detail)
             if self._sftp is not None:
                 return self._sftp
             client = self._client
-        result = {}
-        finished = threading.Event()
+        def open_transfer(register):
+            from paramiko import SFTPClient
+            channel = client.get_transport().open_session(timeout=timeout)
+            register(channel, "sftp_subsystem")
+            channel.settimeout(timeout)
+            channel.invoke_subsystem("sftp")
+            register(channel, "sftp_negotiation")
+            return SFTPClient(channel)
 
-        def open_session():
-            try:
-                result["sftp"] = client.open_sftp()
-            except Exception as exc:
-                result["error"] = exc
-            finally:
-                finished.set()
-
-        thread = threading.Thread(target=open_session, daemon=True, name="WinBoxOpenWrtSftp")
-        thread.start()
-        while not finished.wait(0.05):
-            if cancel_event is not None and cancel_event.is_set():
-                client.close()
-                thread.join(timeout=1)
-                raise RuntimeError("OpenWrt SFTP 探测已取消。")
-            timeout -= 0.05
-            if timeout <= 0:
-                client.close()
-                thread.join(timeout=1)
-                raise TimeoutError("OpenWrt SFTP 子系统响应超时。")
-        if "error" in result:
-            raise result["error"]
+        resource = self._open_owned(client, open_transfer, _close_resource,
+                                    timeout, cancel_event, "sftp")
         with self._lock:
-            self._sftp = result["sftp"]
+            if self._client is not client or not self.connected:
+                _close_resource(resource)
+                raise RuntimeError("OpenWrt SSH 连接已更换或中断。")
+            if self._sftp is not None:
+                _close_resource(resource)
+            else:
+                self._sftp = resource
             return self._sftp
 
     def drop_sftp(self):
@@ -242,18 +277,151 @@ class OpenWrtSshClient:
         """
 
         with self._lock:
+            resource = self._sftp
             self._sftp = None
+        _close_resource(resource)
 
-    def exec_command(self, command, timeout=15):
-        """返回 Paramiko command channel；具体读取和取消由 command_runner 负责。"""
+    def exec_command(self, command, timeout=15, cancel_event=None):
+        """返回 Paramiko command channel；具体读取和取消由 command_runner 负责。
 
+        通道打开本身可能阻塞（路由器忙或传输半死时），因此放在守护线程里开，
+        主线程按 0.05 秒切片检查取消与超时；取消或超时直接抛错，不再傻等多秒。
+        """
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("OpenWrt 命令已取消。")
         with self._lock:
             if not self.connected:
-                raise RuntimeError("OpenWrt SSH 未连接。")
-            stdin, stdout, stderr = self._client.exec_command(command, timeout=timeout)
-            channel = stdout.channel
+                raise RuntimeError("OpenWrt SSH 未连接。" + self._failure_detail)
+            client = self._client
+        def open_command(register):
+            channel = client.get_transport().open_session(timeout=timeout)
+            register(channel, "exec_request")
+            channel.settimeout(timeout)
+            channel.exec_command(command)
+            return (channel.makefile_stdin("wb", -1), channel.makefile("r", -1),
+                    channel.makefile_stderr("r", -1))
+
+        streams = self._open_owned(
+            client, open_command,
+            _close_streams, timeout, cancel_event, "command",
+        )
+        stdin, stdout, stderr = streams
+        channel = stdout.channel
+        try:
             channel.settimeout(0.2)
-            return stdin, stdout, stderr, channel
+        except Exception:
+            _close_streams(streams)
+            raise
+        return stdin, stdout, stderr, channel
+
+    def _invalidate(self, client, detail=""):
+        """淘汰发生故障的确切连接；旧线程不能关闭后来建立的连接。"""
+        with self._lock:
+            if self._client is not client:
+                return
+            self._failure_detail = str(detail)
+            self._client = None
+            resource, self._sftp = self._sftp, None
+        _close_resource(resource)
+        _close_resource(client)
+
+    def _open_owned(self, client, opener, dispose, timeout, cancel_event, kind):
+        """有界等待资源并原子移交所有权；放弃后的资源由打开线程回收。"""
+        if timeout <= 0:
+            raise ValueError("SSH 通道打开期限必须大于零。")
+        deadline = time.monotonic() + timeout
+        lock, finished = threading.Lock(), threading.Event()
+        state = {"abandoned": False, "stage": "channel_open"}
+
+        def register(channel, stage):
+            with lock:
+                abandoned = state["abandoned"]
+                if not abandoned:
+                    state["pending"] = channel
+                    state["stage"] = stage
+            if abandoned:
+                _close_resource(channel)
+                raise ChannelOpenCancelled("OpenWrt 通道打开已取消。")
+
+        def open_resource():
+            resource = None
+            try:
+                resource = opener(register)
+                with lock:
+                    state.pop("pending", None)
+                    if not state["abandoned"]:
+                        state["resource"] = resource
+                        resource = None
+            except Exception as exc:
+                with lock:
+                    state["error"] = exc
+            finally:
+                with lock:
+                    pending = state.pop("pending", None)
+                _close_resource(pending)
+                if resource is not None:
+                    dispose(resource)
+                finished.set()
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise ChannelOpenCancelled("OpenWrt 通道打开已取消。")
+        threading.Thread(target=open_resource, daemon=True,
+                         name="WinBoxOpenWrtOpen-" + kind).start()
+        try:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise ChannelOpenCancelled("OpenWrt 通道打开已取消。")
+                with self._lock:
+                    if self._client is not client:
+                        raise RuntimeError("OpenWrt SSH 连接已更换或中断。")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    with lock:
+                        stage = state["stage"]
+                    raise SshChannelTimeout(kind, stage, timeout)
+                if finished.wait(min(0.05, remaining)):
+                    with lock:
+                        if "error" in state:
+                            raise state["error"]
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ChannelOpenCancelled("OpenWrt 通道打开已取消。")
+                    with self._lock:
+                        if self._client is not client or not self.connected:
+                            raise RuntimeError("OpenWrt SSH 连接已更换或中断。")
+                        with lock:
+                            return state.pop("resource")
+        except Exception as exc:
+            with lock:
+                stage = state["stage"]
+                state["abandoned"] = True
+                resource = state.pop("resource", None)
+                pending = state.pop("pending", None)
+            _close_resource(pending)
+            if resource is not None:
+                dispose(resource)
+            # 建立后的确认/子系统超时只属于该通道，不能据此关闭登录连接。
+            from paramiko.ssh_exception import ChannelException, SSHException
+            fatal = not isinstance(exc, (InterruptedError, ChannelException)) and (
+                stage == "channel_open" and (
+                    isinstance(exc, (TimeoutError, ConnectionError, EOFError))
+                    or isinstance(exc, SSHException) and "timeout opening channel" in str(exc).lower()
+                )
+            )
+            if isinstance(exc, TimeoutError) and not isinstance(exc, SshChannelTimeout):
+                reported = SshChannelTimeout(kind, stage, timeout)
+            else:
+                reported = exc
+            reported.ssh_stage = stage
+            reported.ssh_kind = kind
+            reported.ssh_elapsed = max(0.0, time.monotonic() - (deadline - timeout))
+            LOGGER.warning("SSH operation failed kind=%s stage=%s type=%s invalidated=%s",
+                           kind, stage, type(exc).__name__, fatal)
+            if fatal:
+                self._invalidate(client, f"首次连接故障：{reported}")
+            if reported is not exc:
+                raise reported from exc
+            raise
 
     def close(self):
         """幂等关闭 SFTP 和 SSH；底层对象不存在时不做任何操作。"""
@@ -261,12 +429,7 @@ class OpenWrtSshClient:
         with self._lock:
             connecting = self._connecting_client
             self._connecting_client = None
-            if connecting is not None:
-                connecting.close()
-            for resource_name in ("_sftp", "_client"):
-                resource = getattr(self, resource_name)
-                if resource is not None:
-                    try:
-                        resource.close()
-                    finally:
-                        setattr(self, resource_name, None)
+            sftp, client = self._sftp, self._client
+            self._sftp = self._client = None
+        for resource in (connecting, sftp, client):
+            _close_resource(resource)

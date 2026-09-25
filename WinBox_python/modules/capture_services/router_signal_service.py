@@ -1,6 +1,7 @@
 """独立信号管理服务，借用常驻抓包服务的任务槽和 worker 所有权。"""
 
 from dataclasses import replace
+from threading import Event
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
@@ -84,10 +85,11 @@ class RouterSignalService(QObject):
                 self.snapshotChanged.emit(self.snapshot)
             return
         if state not in ("idle", "failed"):
-            detail = f"{_BUSY_COPY.get(task_type, '抓包中')}，当前功能不可用；结束自动恢复。"
+            label = _BUSY_COPY.get(task_type, "抓包中")
+            detail = f"{label}，当前功能不可用；结束自动恢复。"
             changed = self._sync_transient()
-            if self.snapshot.detail != detail:
-                self.snapshot = replace(self.snapshot, detail=detail)
+            if self.snapshot.detail != detail or self.snapshot.busy_label != label:
+                self.snapshot = replace(self.snapshot, detail=detail, busy_label=label)
                 changed = True
             if changed:
                 self.snapshotChanged.emit(self.snapshot)
@@ -96,6 +98,9 @@ class RouterSignalService(QObject):
             self._verified = False
         was_busy = bool(self.snapshot.busy)
         if self._sync_transient():
+            self.snapshotChanged.emit(self.snapshot)
+        if self.snapshot.busy_label:
+            self.snapshot = replace(self.snapshot, busy_label="")
             self.snapshotChanged.emit(self.snapshot)
         if was_busy:
             QTimer.singleShot(0, self._try_auto_refresh)
@@ -139,6 +144,19 @@ class RouterSignalService(QObject):
             return False
         return self._start((section, enabled))
 
+    def repair(self, section, confirmed=False):
+        """主线程确认后申请运行态修复；只收“已启用但未运行”的行。
+
+        不修改 UCI，只重载该 radio 并核实接口回来，专治半残信号；其他状态、
+        过期快照或未确认一律拒绝，不抢启用/禁用入口。
+        """
+        row = next((r for r in self.snapshot.inventory.rows if r.section == section), None)
+        if not confirmed or self.snapshot.stale or row is None or row.reason:
+            return False
+        if row.radio_disabled or row.disabled or row.running == "active":
+            return False
+        return self._start(("__repair__", section))
+
     def cancel(self):
         """仅取消本模块任务；返回是否发出请求，不阻塞或强制杀线程。"""
         return self.owner.cancel_openwrt_task() if self._active else False
@@ -146,23 +164,46 @@ class RouterSignalService(QObject):
     def refresh_from_worker(self, cancel_event):
         """供抓包 worker 在接管/恢复后调用；在后台读一次并回主线程发布。
 
-        任何异常都静默吞掉：这只是顺手的新鲜度推送，绝不能把抓包主体搞崩。
+        读失败不再静默：报一条警告指引用户等任务结束自动刷新，绝不能把抓包
+        主体搞崩。任务已取消时不打扰（结束后本来就会自动刷新一次）。
         跨线程发 signalRefreshed，主线程槽里落快照。
         """
         try:
             inventory = self.manager.read(cancel_event)
         except Exception:
-            return
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            try:
+                self.messageGenerated.emit(
+                    "接管后信号同步失败（不影响抓包），任务结束后会自动刷新一次。", "warning")
+            except Exception:
+                pass
+            return False
+        acknowledged = Event()
         try:
-            self.signalRefreshed.emit(inventory)
+            self.signalRefreshed.emit((inventory, acknowledged))
         except Exception:
-            pass
+            return False
+        if not acknowledged.wait(3):
+            try:
+                self.messageGenerated.emit(
+                    "接管后信号列表未能及时显示，已停止启动抓包并准备恢复。", "warning")
+            except Exception:
+                pass
+            return False
+        return True
 
     @Slot(object)
-    def _apply_external_inventory(self, inventory):
+    def _apply_external_inventory(self, payload):
         """落实外部推送的清单：只换数据不动状态，忙闲与按钮由任务槽决定。"""
-        self.snapshot = replace(self.snapshot, inventory=inventory)
-        self.snapshotChanged.emit(self.snapshot)
+        inventory, acknowledged = payload if isinstance(payload, tuple) else (payload, None)
+        try:
+            self.snapshot = replace(self.snapshot, inventory=inventory)
+            self.snapshotChanged.emit(self.snapshot)
+            self._message("信号列表已同步最新状态。", "info")
+        finally:
+            if acknowledged is not None:
+                acknowledged.set()
 
     def install_dependencies(self):
         """主线程确认后安装信号依赖；装完自动重读，按钮只由快照回放变化。"""
@@ -172,8 +213,8 @@ class RouterSignalService(QObject):
         """借用现有 worker 生命周期；页面销毁后仍由常驻服务持有任务。
 
         request 为 None=只读刷新，("__install__",)=安装依赖，
-        (section, enabled)=单行启停。SignalError 转结构化结果，
-        错误码才能穿过 worker 的字符串通道回到主线程。
+        (section, enabled)=单行启停，("__repair__", section)=运行态修复。
+        SignalError 转结构化结果，错误码才能穿过 worker 的字符串通道回到主线程。
         """
         if self.owner._shutting_down or not self.snapshot.connected or self.owner.task_controller.busy:
             return False
@@ -200,6 +241,13 @@ class RouterSignalService(QObject):
             )
             success_slot = self._install_succeeded
             detail = "正在安装信号依赖；路由器没网时自动使用 WinBox 下载安装（需要本机联网），完成后自动重新读取。"
+        elif len(request) == 2 and request[0] == "__repair__" and isinstance(request[1], str):
+            operation = self._guarded(
+                lambda cancel, message=None: self.manager.repair(
+                    inventory, request[1], cancel)
+            )
+            success_slot = self._succeeded
+            detail = "正在重新启用该信号所在无线网卡并核实接口回来，不修改名称密码等配置。"
         else:
             operation = self._guarded(
                 lambda cancel, message=None: self.manager.change(

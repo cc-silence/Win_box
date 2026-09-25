@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QHBoxLayout, QWidget
 from modules.common_widgets.discrete_tick_slider import DiscreteTickSlider
 from modules.common_widgets.icon_button import create_themed_icon_button
 from modules.icon_utils import get_theme_icon
+from modules.ui_scale_manager import UiScaleManager
 
 
 class IconSizeSelector(QWidget):
@@ -34,7 +35,7 @@ class IconSizeSelector(QWidget):
         )
         self.toggle_button.setCheckable(True)
         self.toggle_button.setAutoExclusive(False)
-        self.toggle_button.setFixedSize(32, 30)
+        UiScaleManager.for_widget(self).bind_metrics(self.toggle_button, fixed_size=(32, 30))
 
         self.slider = DiscreteTickSlider(Qt.Horizontal, self)
         self.slider.setObjectName("quickSettingsIconSizeSlider")
@@ -42,13 +43,12 @@ class IconSizeSelector(QWidget):
         self.slider.setSingleStep(1)
         self.slider.set_tick_configuration(self.steps)
         self.slider.setValue(self.current_size)
-        self.slider.setFixedWidth(250)
+        UiScaleManager.for_widget(self).bind_metrics(self.slider, fixed_width=250)
         self.slider.setToolTip("拖动刻度调整常用设置按钮和图标大小")
         self.slider.hide()
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        UiScaleManager.for_widget(self).bind_layout(layout, margins=(0, 0, 0, 0), spacing=8)
         layout.addWidget(self.toggle_button, 0, Qt.AlignLeft | Qt.AlignBottom)
         layout.addWidget(self.slider, 0, Qt.AlignLeft | Qt.AlignBottom)
 
@@ -59,6 +59,7 @@ class IconSizeSelector(QWidget):
     def set_light_theme(self, enabled):
         """切换尺寸按钮图标颜色。"""
         self._light_theme = bool(enabled)
+        UiScaleManager.for_widget(self).apply_bound_metrics(self)
         self._refresh_icon()
 
     def set_current_size(self, size):

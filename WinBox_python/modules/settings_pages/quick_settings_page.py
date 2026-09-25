@@ -1,4 +1,5 @@
 import copy
+import math
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -47,6 +48,7 @@ from modules.settings_pages.settings_widgets import (
     setup_name_input,
 )
 from modules.settings_pages.launcher_list_workspace import build_launcher_list_workspace
+from modules.ui_scale_manager import UiScaleManager
 
 
 # 图标目录（与软件配置列表相同）
@@ -69,7 +71,7 @@ def _icon_from_path(icon_path):
     return QIcon(str(path))
 
 
-def _icon_pixmap_from_path(icon_path, size=44):
+def _icon_pixmap_from_path(icon_path, size=44, dpr=1.0):
     """读取图标并统一为指定显示尺寸，避免不同源图片的画布比例影响视觉大小。
 
     参数：icon_path 是可移植图标路径，size 是卡片内图标的最大边长。
@@ -77,7 +79,7 @@ def _icon_pixmap_from_path(icon_path, size=44):
     副作用：只读取图片，不修改原始图标文件或配置。
     """
     path = resolve_portable_path(icon_path)
-    cache_key = (str(path), int(size))
+    cache_key = (str(path), int(size), float(dpr))
     cached = _ICON_PIXMAP_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -90,8 +92,8 @@ def _icon_pixmap_from_path(icon_path, size=44):
     # 很多 PNG 使用透明画布留白；先裁掉透明边界，再统一缩放，避免同样的 44px 显示出不同大小。
     # 先缩小再扫描透明边界，避免用户选择壁纸或截图后在主线程处理百万级像素。
     if image.hasAlphaChannel():
-        scan_image = image.scaled(64, 64, Qt.KeepAspectRatio, Qt.FastTransformation)
-        left, top = image.width(), image.height()
+        scan_image = image.scaled(64, 64, Qt.KeepAspectRatio, Qt.FastTransformation) if max(image.width(), image.height()) > 64 else image
+        left, top = scan_image.width(), scan_image.height()
         right = bottom = -1
         for y in range(scan_image.height()):
             for x in range(scan_image.width()):
@@ -99,14 +101,19 @@ def _icon_pixmap_from_path(icon_path, size=44):
                     left, top = min(left, x), min(top, y)
                     right, bottom = max(right, x), max(bottom, y)
         if right >= left and bottom >= top:
-            image = scan_image.copy(left, top, right - left + 1, bottom - top + 1)
+            sx, sy = image.width() / scan_image.width(), image.height() / scan_image.height()
+            x, y = math.floor(left * sx), math.floor(top * sy)
+            image = image.copy(x, y, math.ceil((right + 1) * sx) - x, math.ceil((bottom + 1) * sy) - y)
 
     pixmap = QPixmap.fromImage(image).scaled(
-        size,
-        size,
+        min(round(size * dpr), max(image.width(), image.height())),
+        min(round(size * dpr), max(image.width(), image.height())),
         Qt.KeepAspectRatio,
         Qt.SmoothTransformation,
     )
+    pixmap.setDevicePixelRatio(dpr)
+    if len(_ICON_PIXMAP_CACHE) >= 256:
+        _ICON_PIXMAP_CACHE.clear()
     _ICON_PIXMAP_CACHE[cache_key] = pixmap
     return pixmap
 
@@ -132,8 +139,7 @@ class QuickSettingsEditDialog(FramelessDialog):
         self.setWindowTitle("编辑常用设置" if self.item else "添加常用设置")
         # 备注输入框本身较高，330px 会让默认窗口几乎只显示一项表单。提高默认高度，
         # 仍保留滚动区域供“启动选项”等低频内容按需查看。
-        self.setMinimumSize(700, 500)
-        self.resize(780, 620)
+        self.set_scaled_size((700, 500), (780, 620))
 
         # FramelessDialog 已经创建了窗口外壳，内容必须放入 content_layout，
         # 否则控件会落到外壳之外，表现为弹窗只有标题栏而没有表单。
@@ -378,8 +384,7 @@ class QuickSettingsGridItem(QFrame):
         self.setToolTip(tooltip)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(2)
+        UiScaleManager.for_widget(self).bind_layout(layout, margins=(4, 4, 4, 4), spacing=2)
         layout.addStretch(1)
 
         # 图标
@@ -391,7 +396,7 @@ class QuickSettingsGridItem(QFrame):
         self.icon_label.setAttribute(Qt.WA_TransparentForMouseEvents)
         icon_path = self.item.icon_path
         display_path = icon_path or str(DEFAULT_QUICK_SETTINGS_ICON_PATH)
-        pixmap = _icon_pixmap_from_path(display_path, self.metrics["icon_size"])
+        pixmap = _icon_pixmap_from_path(display_path, self.metrics["icon_size"], self.devicePixelRatioF())
         if not pixmap.isNull():
             self.icon_label.setPixmap(pixmap)
         else:
@@ -412,7 +417,7 @@ class QuickSettingsGridItem(QFrame):
     def _setup_separator_ui(self):
         """构建设置页中的整行分隔符预览卡片。"""
         self.setObjectName("quickSettingsSeparatorGridItem")
-        self.setFixedHeight(44)
+        self.setFixedHeight(UiScaleManager.for_widget(self).px(44))
         self.setMinimumWidth(self.metrics["width"])
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
@@ -496,6 +501,33 @@ class QuickSettingsGridWidget(QWidget):
         self._drop_indicator.setObjectName("quickSettingsDropIndicator")
         self._drop_indicator.setFixedWidth(3)
         self._drop_indicator.hide()
+        self._base_metrics = dict(self.metrics)
+        self._scale_signature = None
+        self._refresh_scaled_metrics()
+
+    def _refresh_scaled_metrics(self):
+        """从基准计算卡片及两行文字空间，列数与加号入口共用同一尺寸。"""
+        scale = UiScaleManager.for_widget(self)
+        signature = (scale.global_scale, self.font().toString(), self.fontMetrics().lineSpacing())
+        if signature == self._scale_signature:
+            return False
+        self._scale_signature = signature
+        self.metrics = {key: scale.px(value) for key, value in self._base_metrics.items()}
+        self.metrics["label_height"] = max(self.metrics["label_height"], self.fontMetrics().lineSpacing() * 2 + scale.px(2))
+        self.metrics["height"] = max(self.metrics["height"], self.metrics["icon_size"] + self.metrics["label_height"] + scale.px(10))
+        scale.bind_layout(self._grid_layout, spacing=8, margins=(0, 0, 0, 12))
+        self._columns = self._column_count(self.width())
+        return True
+
+    def _column_count(self, width):
+        spacing = self._grid_layout.spacing()
+        return max(1, (width + spacing) // (self.metrics["width"] + spacing))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange) and hasattr(self, "_base_metrics"):
+            if self._refresh_scaled_metrics():
+                self._queue_grid_refresh()
 
     def set_items(self, items: List[QuickSettingsItem]):
         """设置项目列表，并在布局稳定后合并刷新网格。
@@ -524,12 +556,13 @@ class QuickSettingsGridWidget(QWidget):
     def _refresh_after_layout(self):
         """在 Qt 完成布局后按最终列数创建一次网格。"""
         self._refresh_pending = False
-        self._columns = max(1, (self.width() + 8) // (self.metrics["width"] + 8))
+        self._refresh_scaled_metrics()
+        self._columns = self._column_count(self.width())
         self._refresh_grid()
 
     def resizeEvent(self, event):
         """根据网格可用宽度重新计算列数，窗口缩放时保持卡片自然排列。"""
-        columns = max(1, (self.width() + 8) // (self.metrics["width"] + 8))
+        columns = self._column_count(self.width())
         if columns != self._columns:
             self._columns = columns
             self._queue_grid_refresh()
@@ -541,7 +574,7 @@ class QuickSettingsGridWidget(QWidget):
             viewport_width = max(1, watched.width())
             if self.width() != viewport_width:
                 self.setFixedWidth(viewport_width)
-            columns = max(1, (viewport_width + 8) // (self.metrics["width"] + 8))
+            columns = self._column_count(viewport_width)
             if columns != self._columns:
                 self._columns = columns
                 self._queue_grid_refresh()
@@ -714,7 +747,7 @@ class QuickSettingsGridWidget(QWidget):
         """创建网格中的加号空白格，并绑定对应分组的添加回调。"""
         add_btn = QPushButton("+", self)
         add_btn.setObjectName("quickSettingsAddButton")
-        add_btn.setFixedSize(QUICK_SETTINGS_GRID_WIDTH, QUICK_SETTINGS_GRID_HEIGHT)
+        add_btn.setFixedSize(self.metrics["width"], self.metrics["height"])
         add_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         add_btn.setCursor(Qt.PointingHandCursor)
         add_btn.setToolTip(tooltip)
@@ -867,7 +900,10 @@ def _restore_parent_window(window):
         target = window.window_frame.window()
     else:
         target = window
-    target.showNormal()
+    if target.isMinimized():
+        target.setWindowState(target.windowState() & ~Qt.WindowMinimized)
+    if not target.isVisible():
+        target.show()
     target.raise_()
     target.activateWindow()
 

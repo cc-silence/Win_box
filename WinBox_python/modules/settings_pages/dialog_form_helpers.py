@@ -7,7 +7,7 @@
 这些函数创建的是纯 Qt 控件和布局，不保存状态，每次调用新建。
 """
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QEvent
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
@@ -17,7 +17,45 @@ from PySide6.QtWidgets import (
 )
 
 from ..common_widgets.path_list_editor import PathListEditor
+from modules.ui_scale_manager import UiScaleManager
 from .settings_widgets import create_separator, create_settings_button, setup_path_input
+
+
+class _FormLabel(QLabel):
+    """同一表单按实际字体共享标签列宽；字体变化后重算，避免短字段名被截断。"""
+
+    def __init__(self, text, parent, base_width, wrap=False):
+        super().__init__(text, parent)
+        self._base_width = base_width
+        self.setWordWrap(wrap)
+        self._sync_column()
+
+    def _sync_column(self):
+        parent = self.parentWidget()
+        if parent is None or getattr(parent, "_syncing_form_labels", False):
+            return
+        parent._syncing_form_labels = True
+        try:
+            labels = parent.findChildren(_FormLabel, "", Qt.FindDirectChildrenOnly)
+            scale = UiScaleManager.for_widget(parent)
+            width = 0
+            for label in labels:
+                if not hasattr(label, "_base_width"):
+                    continue
+                label.ensurePolished()
+                width = max(width, scale.px(label._base_width))
+                if not label.wordWrap():
+                    width = max(width, label.fontMetrics().horizontalAdvance(label.text()) + scale.px(4))
+            for label in labels:
+                label.setFixedWidth(width)
+        finally:
+            parent._syncing_form_labels = False
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange, QEvent.Show) and hasattr(self, "_base_width"):
+            self._sync_column()
+        return result
 
 
 def form_row(parent, label_text, widget, label_width=68, wrap_label=False):
@@ -32,9 +70,8 @@ def form_row(parent, label_text, widget, label_width=68, wrap_label=False):
     """
     row = QHBoxLayout()
     row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(8)
-    label = QLabel(label_text, parent)
-    label.setFixedWidth(label_width)
+    UiScaleManager.for_widget(parent).bind_layout(row, spacing=8, margins=(0, 0, 0, 0))
+    label = _FormLabel(label_text, parent, label_width, wrap_label)
     if wrap_label:
         # 保持所有输入框左边缘一致，长标签在自己的固定列内折成多行而不挤压输入区。
         label.setWordWrap(True)
@@ -64,9 +101,8 @@ def path_row(parent, label_text, line_edit, button, label_width=68):
     """
     row = QHBoxLayout()
     row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(8)
-    label = QLabel(label_text, parent)
-    label.setFixedWidth(label_width)
+    UiScaleManager.for_widget(parent).bind_layout(row, spacing=8, margins=(0, 0, 0, 0))
+    label = _FormLabel(label_text, parent, label_width)
     label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     row.addWidget(label)
     # 标记为路径语义输入框，让全局拖拽过滤器能把拖入的路径写入输入框。
@@ -117,7 +153,7 @@ def create_path_button(parent, text):
     副作用：只创建按钮，不连接信号，不读写配置。
     """
     button = create_settings_button(text, parent, "toolbar")
-    button.setMinimumSize(82, 28)
+    UiScaleManager.for_widget(parent).bind_metrics(button, min_width=82, min_height=28)
     return button
 
 

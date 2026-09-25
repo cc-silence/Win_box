@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (
 
 from modules.update_services.update_settings_manager import DEFAULT_PACKAGE_EXTENSIONS
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
+from modules.common_widgets.combo_box import ComboPopupDelegate
+from modules.ui_scale_manager import UiScaleManager
 from .settings_widgets import (
     create_hint_label,
     create_separator,
@@ -44,7 +46,7 @@ def build_update_page(window):
     window.update_custom_ext_input = QTextEdit(container)
     setup_code_input(window.update_custom_ext_input)
     window.update_custom_ext_input.setPlaceholderText("一行一个扩展名，例如 .msix")
-    window.update_custom_ext_input.setFixedHeight(90)
+    UiScaleManager.for_widget(container).bind_metrics(window.update_custom_ext_input, fixed_height=120)
     window.update_custom_ext_input.setVerticalScrollBar(
         AutoHideScrollBar(Qt.Vertical, window.update_custom_ext_input)
     )
@@ -75,6 +77,7 @@ def build_update_page(window):
     window.update_positions_list = QTreeWidget(container)
     window.update_positions_list.setObjectName("settingsListPanel")
     window.update_positions_list.setColumnCount(2)
+    window.update_positions_list.setItemDelegateForColumn(1, ComboPopupDelegate(window.update_positions_list))
     window.update_positions_list.setHeaderLabels(["显示位置", "主机模式专用"])
     window.update_positions_list.header().setSectionResizeMode(0, QHeaderView.Stretch)
     window.update_positions_list.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)

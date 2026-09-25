@@ -1,4 +1,4 @@
-from PySide6.QtCore import Qt, QRect
+from PySide6.QtCore import Qt, QRect, QSize
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
 )
 
 from modules.widgets import CustomGrip
+from modules.ui_scale_manager import UiScaleManager
+from .icon_button import WindowCloseButton
 
 
 class CornerGrip(QFrame):
@@ -90,6 +92,7 @@ class FramelessDialog(QDialog):
         super().__init__(parent)
         self.drag_pos = None
         self.grip_size = 16
+        self._dialog_position_prepared = False
         self.setWindowTitle(title)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
         if translucent_background:
@@ -99,6 +102,62 @@ class FramelessDialog(QDialog):
         self._setup_frameless_ui(title)
         self._setup_grips()
         self._connect_frameless_signals()
+        scale = UiScaleManager.for_widget(self)
+        scale.bind_metrics(self.title_bar, fixed_height=44)
+        scale.bind_metrics(self.close_btn, fixed_size=(28, 28))
+        for layout, margins, spacing in (
+            (self.root_layout, (10, 10, 10, 10), 0),
+            (self.title_bar_layout, (14, 0, 8, 0), 0),
+            (self.content_layout, (16, 0, 16, 12), 14),
+            (self.button_layout, (16, 4, 20, 12), 6),
+        ):
+            scale.bind_layout(layout, margins=margins, spacing=spacing)
+
+    def set_scaled_size(self, minimum, preferred=None):
+        """登记基准尺寸；首次显示按缩放及屏幕可用区域计算，不改用户拖动后的尺寸。"""
+        self._dialog_base_size = (minimum, preferred or minimum)
+        scale = UiScaleManager.for_widget(self)
+        self.setMinimumSize(*(scale.px(v) for v in minimum))
+        self.resize(*(scale.px(v) for v in (preferred or minimum)))
+        self._dialog_size_prepared = False
+
+    def showEvent(self, event):
+        """内容构建完成后一次性布局；系统 DPI 已由 Qt 处理，只叠加应用缩放。"""
+        if hasattr(self, "_dialog_base_size") and not self._dialog_size_prepared:
+            scale = UiScaleManager.for_widget(self)
+            scale.register_layout_tree(self)
+            scale.apply_bound_metrics(self)
+            self.ensurePolished()
+            owner = self._visible_owner()
+            screen = owner.screen() if owner else self.screen()
+            available = screen.availableGeometry()
+            limit = QSize(max(1, available.width() - 24), max(1, available.height() - 24))
+            minimum, preferred = self._dialog_base_size
+            self.setMinimumSize(QSize(*(scale.px(v) for v in minimum)).boundedTo(limit))
+            desired = QSize(*(scale.px(v) for v in preferred)).expandedTo(self.sizeHint())
+            self.resize(desired.boundedTo(limit))
+            self._dialog_size_prepared = True
+        if self.isWindow() and not self._dialog_position_prepared:
+            owner = self._visible_owner()
+            available = (owner.screen() if owner else self.screen()).availableGeometry()
+            center = owner.frameGeometry().center() if owner else available.center()
+            self.move(max(available.left(), min(center.x() - self.width() // 2, available.right() - self.width() + 1)),
+                      max(available.top(), min(center.y() - self.height() // 2, available.bottom() - self.height() + 1)))
+            self._dialog_position_prepared = True
+        super().showEvent(event)
+
+    def _visible_owner(self):
+        """沿父链定位实际可见窗口，兼容内容已重新挂载的隐藏设置宿主。"""
+        parent = self.parentWidget()
+        while parent is not None:
+            frame = getattr(parent, "window_frame", None)
+            if frame is not None and frame.window().isVisible():
+                return frame.window()
+            owner = parent.window()
+            if owner.isVisible():
+                return owner
+            parent = parent.parentWidget()
+        return None
 
     def _inherit_parent_stylesheet(self, parent):
         """从父窗口继承 QSS，避免统一弹窗退回系统默认样式。
@@ -113,7 +172,17 @@ class FramelessDialog(QDialog):
 
         if parent is None or not hasattr(parent, "styleSheet"):
             return
-        stylesheet = parent.styleSheet() or getattr(parent, "_active_settings_stylesheet", "")
+        stylesheet = ""
+        while parent is not None:
+            complete = (getattr(parent, "_winbox_dialog_stylesheet", "") or
+                        getattr(parent, "_active_settings_stylesheet", ""))
+            if complete:
+                stylesheet = complete
+                break
+            candidate = parent.styleSheet()
+            if not stylesheet and "#settingsWindowFrame" in candidate:
+                stylesheet = candidate
+            parent = parent.parentWidget()
         if stylesheet:
             self.setStyleSheet(stylesheet)
 
@@ -148,7 +217,7 @@ class FramelessDialog(QDialog):
         self.title_button_box_layout.setContentsMargins(0, 0, 0, 0)
         self.title_button_box_layout.setSpacing(0)
 
-        self.close_btn = QPushButton(self.title_button_box)
+        self.close_btn = WindowCloseButton(self.title_button_box)
         self.close_btn.setObjectName("settingsCloseBtn")
         self.close_btn.setFixedSize(28, 28)
         self.close_btn.setCursor(Qt.PointingHandCursor)

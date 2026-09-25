@@ -4,6 +4,8 @@
 调用限制：所有页面根布局、对话框内容区和按钮栏边距都应引用这里的常量。
 """
 
+from modules.ui_scale_manager import UiScaleManager
+
 # ── 页面内容边距 ──────────────────────────────────────────────
 # 下载页、更新页、常用设置页、设置子页面共用。
 PAGE_CONTENT_MARGINS = (4, 4, 4, 4)
@@ -23,7 +25,7 @@ def apply_page_content_margins(layout):
     返回值：无。
     副作用：修改页面内容区到父窗口四边的留白，不改变布局内部控件间距。
     """
-    layout.setContentsMargins(*PAGE_CONTENT_MARGINS)
+    UiScaleManager.for_widget(layout.parentWidget()).bind_layout(layout, margins=PAGE_CONTENT_MARGINS)
 
 
 def apply_dialog_content_margins(layout):
@@ -33,7 +35,7 @@ def apply_dialog_content_margins(layout):
     返回值：无。
     副作用：修改对话框内容区到边框的留白。
     """
-    layout.setContentsMargins(*DIALOG_CONTENT_MARGINS)
+    UiScaleManager.for_widget(layout.parentWidget()).bind_layout(layout, margins=DIALOG_CONTENT_MARGINS)
 
 
 def apply_dialog_button_margins(layout):
@@ -43,4 +45,4 @@ def apply_dialog_button_margins(layout):
     返回值：无。
     副作用：修改按钮栏到边框的留白。
     """
-    layout.setContentsMargins(*DIALOG_BUTTON_MARGINS)
+    UiScaleManager.for_widget(layout.parentWidget()).bind_layout(layout, margins=DIALOG_BUTTON_MARGINS)

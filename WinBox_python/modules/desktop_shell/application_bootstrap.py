@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 from modules.config_manager import BASE_DIR
 from modules.config_services.config_portability_migration import migrate_portable_config_paths
 from modules.common_widgets.path_drop import install_path_drop_support
+from modules.common_widgets.input_appearance import install_input_appearance
 from modules.desktop_shell.resident_runtime import ResidentRuntime
 from modules.desktop_shell.single_instance import SingleInstanceController
 from modules.interaction_guards import install_interaction_guards
@@ -75,6 +76,7 @@ def run_desktop_application(main_window_factory, argv=None, background=False):
     app = QApplication(argv)
     install_interaction_guards(app)
     install_path_drop_support(app)
+    install_input_appearance(app)
     app.setWindowIcon(QIcon(str(app_icon_path())))
 
     if SMOKE_TEST_ARG in argv:
