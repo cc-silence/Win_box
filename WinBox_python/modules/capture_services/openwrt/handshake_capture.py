@@ -33,10 +33,10 @@ class HandshakeCaptureResult:
 
     verdict 是本地 EAPOL 结构分析结论：complete/m1m2/pmkid（可跑包）、partial
     （零散 EAPOL）、none（确认没有）、unknown（无法判断）；verdict_detail 是一句
-    话说明。has_usable_frames 表示解析出至少一组可用帧详情（unknown 但有零散帧
-    会保留文件，全空则不保留）。结构匹配不验证 MIC，最终以跑包为准。deauth_rounds
-    是本次发送去认证的轮数（未开启为 0）。hc22000_path 是已生成的 22000 文件
-    （未生成为空），hc22000_note 说明未生成原因。
+    话说明。结构匹配不验证 MIC，最终以跑包为准。deauth_rounds 是本次发送去认证
+    的轮数（未开启为 0）。has_usable_frames 表示解析出至少一组可用帧详情
+    （unknown 但有零散帧会保留文件，全空则不保留）。hc22000_path 是已生成的
+    22000 文件（未生成为空），hc22000_note 说明未生成原因。
     """
 
     cap_path: str
@@ -44,13 +44,13 @@ class HandshakeCaptureResult:
     ssid: str
     verdict: str = "unknown"
     verdict_detail: str = ""
-    has_usable_frames: bool = False
     deauth_rounds: int = 0
     hc22000_path: str = ""
     hc22000_note: str = ""
     hccapx_path: str = ""
     hccapx_note: str = ""
     content_fingerprint: str = ""
+    has_usable_frames: bool = False
 
 
 @dataclass(frozen=True)

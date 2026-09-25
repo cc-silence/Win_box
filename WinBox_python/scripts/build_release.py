@@ -65,9 +65,6 @@ REQUIRED_PATHS = [
     PACKAGE_DIR / "config" / "capture" / "openwrt_settings.json",
     PACKAGE_DIR / "config" / "capture" / "openwrt_state.json",
     PACKAGE_DIR / "config" / "capture" / "openwrt_ui.json",
-    PACKAGE_DIR / "config" / "capture" / "crack_settings.json",
-    PACKAGE_DIR / "config" / "capture" / "crack_state.json",
-    PACKAGE_DIR / "config" / "capture" / "crack_ui.json",
     PACKAGE_DIR / "themes" / "dark.qss",
     PACKAGE_DIR / "themes" / "light.qss",
     PACKAGE_DIR / "themes" / "page_partials" / "packet_capture_dark.qss",
@@ -78,15 +75,6 @@ REQUIRED_PATHS = [
     PACKAGE_DIR / "bin" / "curl" / "curl.exe",
     PACKAGE_DIR / "bin" / "7zip" / "7z.exe",
     PACKAGE_DIR / "bin" / "7zip" / "7z.dll",
-    PACKAGE_DIR / "bin" / "hashcat" / "hashcat.exe",
-    PACKAGE_DIR / "bin" / "hashcat" / "hashcat.hcstat2",
-    PACKAGE_DIR / "bin" / "hashcat" / "modules" / "module_00000.dll",
-    PACKAGE_DIR / "bin" / "hashcat" / "modules" / "module_02500.dll",
-    PACKAGE_DIR / "bin" / "hashcat" / "modules" / "module_22000.dll",
-    PACKAGE_DIR / "bin" / "hashcat" / "OpenCL" / "m02500-pure.cl",
-    PACKAGE_DIR / "bin" / "hashcat" / "OpenCL" / "m22000-pure.cl",
-    PACKAGE_DIR / "bin" / "hashcat" / "docs" / "license.txt",
-    PACKAGE_DIR / "bin" / "hashcat" / "docs" / "license_libs",
     PACKAGE_DIR / "user_scripts" / "update" / "VMware_17_zh_CN_补丁包.7z",
 ]
 
@@ -283,17 +271,12 @@ def _seed_package_capture_configs() -> None:
     capture_dir = PACKAGE_DIR / "config" / "capture"
     capture_dir.mkdir(parents=True, exist_ok=True)
     seed = CaptureSettingsManager(capture_dir / ".seed.json")
-    payload = seed.normalize({"crack": {}, "openwrt": {}})
-    crack_settings, crack_ui = CaptureSettingsManager._split_crack_section(payload["crack"])
+    payload = seed.normalize({"openwrt": {}})
     openwrt_settings, openwrt_ui = CaptureSettingsManager._split_openwrt_section(payload["openwrt"])
     defaults = {
         "openwrt_settings": openwrt_settings,
         "openwrt_state": {"verified_bssids": {}},
         "openwrt_ui": openwrt_ui,
-        "crack_settings": crack_settings,
-        "crack_state": {"version": 2, "grouping_version": 2, "targets": [], "groups": [],
-                        "root_order": []},
-        "crack_ui": crack_ui,
     }
     for name, content in defaults.items():
         path = capture_dir / f"{name}.json"
@@ -317,7 +300,6 @@ def clean_package_runtime_state() -> None:
     )
     first_launch_marker = PACKAGE_DIR / "config" / ".first_launch_done"
     first_launch_marker.unlink(missing_ok=True)
-    crack_state_path = PACKAGE_DIR / "config" / "capture" / "crack_state.json"
     # 作废的老单文件不得随包发布（源码树里留着不管，只清发布副本）。
     for orphan in ("capture_settings.json", "capture_settings.crack-state.json"):
         (PACKAGE_DIR / "config" / orphan).unlink(missing_ok=True)
@@ -325,15 +307,10 @@ def clean_package_runtime_state() -> None:
     capture_dir = PACKAGE_DIR / "config" / "capture"
     if capture_dir.is_dir():
         for path in capture_dir.iterdir():
-            if (path.name.startswith("crack_state.") and path.name != "crack_state.json") \
+            if path.name.startswith("crack_") \
                     or path.suffix == ".tmp" or path.name.endswith(".recovery.json"):
                 path.unlink()
     _seed_package_capture_configs()
-    crack_state_path.write_text(
-        json.dumps({"version": 2, "grouping_version": 2, "targets": [], "groups": [],
-                    "root_order": []}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
     (capture_dir / "openwrt_state.json").write_text(
         json.dumps({"verified_bssids": {}}, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -355,54 +332,6 @@ def clean_package_runtime_state() -> None:
             json.dumps(settings, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-    # 独立状态缺失时会回退到旧字段，因此破解目标账本只由状态文件承载；
-    # 设置文件里绝不能出现目标分组键。
-    crack_settings_path = capture_dir / "crack_settings.json"
-    if crack_settings_path.is_file():
-        crack = json.loads(crack_settings_path.read_text(encoding="utf-8"))
-        if isinstance(crack, dict):
-            for key in ("targets", "groups", "root_order", "grouping_version"):
-                crack.pop(key, None)
-            presets = crack.get("dictionary_presets")
-            default = next((item for item in presets if isinstance(item, dict) and item.get("id") == "default"), {}) if isinstance(presets, list) and presets else {}
-            dictionaries = default.get("dictionaries", []) if presets else crack.get("dictionaries", [])
-            dictionaries = dictionaries if isinstance(dictionaries, list) else []
-            crack["dictionaries"] = dictionaries
-            # 最近选择目录属于本机状态；固定默认值避免坏令牌反复进入发布包。
-            crack["dictionary_dir"] = ""
-            crack["import_dir"] = ""
-            crack["import_folder_dir"] = ""
-            for section in ("handshake_conversion", "wordlist_tools"):
-                if isinstance(crack.get(section), dict):
-                    crack[section]["inputs"] = []
-                    if section == "wordlist_tools":
-                        crack[section]["target"] = ""
-                        # 发布副本不继承开发机任务方式或恢复引用，首次启动采用统一默认值。
-                        for field in ("operation", "resume_dir", "targets", "min_length", "max_length"):
-                            crack[section].pop(field, None)
-            crack["dictionary_presets"] = [{"id": "default", "name": default.get("name", "默认"), "dictionaries": dictionaries}]
-            crack["selected_dictionary_presets"] = ["default"]
-            crack["editing_dictionary_preset"] = "default"
-            crack["compute_mode"] = "gpu"
-            crack["try_ssid_password"] = True
-            crack["gpu_device"] = ""
-            crack_settings_path.write_text(
-                json.dumps(crack, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        # 开发机残留的分割尺寸合计可能只有几十像素；发布包删掉这些键，
-        # 首次启动走代码默认比例，避免信息面板吞掉设置区。
-        ui_path = capture_dir / "crack_ui.json"
-        if ui_path.is_file():
-            ui = json.loads(ui_path.read_text(encoding="utf-8"))
-            if isinstance(ui, dict):
-                ui.pop("settings_splitter_sizes", None)
-                ui.pop("info_splitter_sizes", None)
-                ui_path.write_text(
-                    json.dumps(ui, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
-                )
-
     scripts_dir = PACKAGE_DIR / "user_scripts"
     # 仅规范发布副本的 BAT 行尾，保留原始编码和源码工作树。
     for script in scripts_dir.rglob("*.bat"):
@@ -487,20 +416,12 @@ def verify_capture_history(config_dir: Path | zipfile.Path) -> None:
     # 未提交快照和临时文件不得进包（只用 name 判断，兼容 ZIP 路径）。
     for path in capture_dir.iterdir():
         name = path.name
-        if (name.startswith("crack_state.") and name != "crack_state.json") \
+        if name.startswith("crack_") \
                 or name.endswith(".tmp") or name.endswith(".recovery.json"):
             raise BuildError(f"Release contains runtime snapshot: {path}")
     # 状态必须为空。
     if read_json(capture_dir / "openwrt_state.json").get("verified_bssids", {}) != {}:
         raise BuildError("Release contains runtime history: openwrt_state.verified_bssids")
-    if read_json(capture_dir / "crack_state.json") != {
-            "version": 2, "grouping_version": 2, "targets": [], "groups": [], "root_order": []}:
-        raise BuildError("Invalid or nonempty release target state: crack_state.json")
-    # 设置文件里不得出现目标账本与密码键。
-    crack_settings = read_json(capture_dir / "crack_settings.json")
-    for key in ("targets", "groups", "root_order", "grouping_version"):
-        if key in crack_settings:
-            raise BuildError(f"Release contains runtime history: crack_settings.{key}")
     openwrt_settings = read_json(capture_dir / "openwrt_settings.json")
     for key in ("password", "private_key", "passphrase"):
         if key in openwrt_settings:
@@ -716,56 +637,8 @@ def verify_gui_smoke_test(full=False) -> None:
         raise BuildError(f"发布包 GUI 冒烟测试失败（退出码：{result.returncode}）：\n{detail}")
 
 
-def verify_hashcat_arguments(root: Path) -> None:
-    """用真实 EXE 解析实际后端参数；帮助宣称支持不等于 Windows 实际接受。"""
-    from modules.crack_services.gpu_backend import backend_arguments
-    for use_cuda, cpu_only in ((False, False), (True, False), (False, True)):
-        result = subprocess.run([str(root / "hashcat.exe"), *backend_arguments(use_cuda, cpu_only=cpu_only), "--help"],
-            cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
-            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0)
-        if result.returncode:
-            raise BuildError(f"Hashcat argument validation failed: {root}; CUDA={use_cuda}, CPU={cpu_only}\n"
-                             f"{result.stderr or result.stdout}")
-    log("Hashcat actual backend arguments accepted: OpenCL, CUDA and CPU policy")
 
 
-def verify_packaged_hashcat(strict=False) -> None:
-    """核验随包 hashcat 资源完整性和版本；只读文件，不执行 GPU 计算。"""
-
-    source = ROOT_DIR / "bin" / "hashcat"
-    packaged = PACKAGE_DIR / "bin" / "hashcat"
-    verify_no_hashcat_cache(path.relative_to(PACKAGE_DIR) for path in PACKAGE_DIR.rglob("*"))
-    checked = 0
-    expected = set()
-    for path in source.rglob("*"):
-        if not path.is_file() or is_hashcat_runtime_cache(path.relative_to(ROOT_DIR)):
-            continue
-        target = packaged / path.relative_to(source)
-        expected.add(path.relative_to(source))
-        if not target.is_file() or path.stat().st_size != target.stat().st_size:
-            raise BuildError(f"Hashcat package resource missing or changed: {target}")
-        if strict and hashlib.sha256(path.read_bytes()).digest() != hashlib.sha256(target.read_bytes()).digest():
-            raise BuildError(f"Hashcat package resource missing or changed: {target}")
-        checked += 1
-    if expected != {path.relative_to(packaged) for path in packaged.rglob("*") if path.is_file()}:
-        raise BuildError("Hashcat package inventory differs from source.")
-    for root in (source, packaged):
-        try:
-            result = subprocess.run(
-                [str(root / "hashcat.exe"), "--version"], cwd=root,
-                capture_output=True, text=True, encoding="utf-8", timeout=15,
-                creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise BuildError(f"Cannot verify hashcat version: {root}: {exc}") from exc
-        if result.returncode or not re.fullmatch(r"v\d+\.\d+\.\d+\S*", result.stdout.strip()):
-            raise BuildError(f"Invalid hashcat version: {root}: {result.stdout} {result.stderr}")
-        if root == source:
-            version = result.stdout.strip()
-        elif result.stdout.strip() != version:
-            raise BuildError("Packaged hashcat version differs from source.")
-    verify_hashcat_arguments(packaged)
-    log(f"hashcat {version}: {checked} resource files verified ({'SHA256' if strict else 'inventory/size'})")
 
 
 def verify_no_hashcat_cache(paths) -> None:
@@ -775,13 +648,6 @@ def verify_no_hashcat_cache(paths) -> None:
             raise BuildError(f"Forbidden Hashcat runtime cache: {path}")
 
 
-def remove_packaged_hashcat_cache() -> None:
-    """仅移除发布副本中的已知缓存；源 bin 目录保持不变。"""
-    for prefix in (PACKAGE_DIR, RESOURCES_DIR, PACKAGE_DIR / "_internal"):
-        for relative in ("bin/hashcat/hashcat.dictstat2", "bin/hashcat/kernels"):
-            path = prefix / relative
-            if path.exists():
-                remove_path(path)
 
 
 def verify_packaged_ssh_dependencies() -> None:

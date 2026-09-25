@@ -13,4 +13,12 @@ def is_hashcat_runtime_cache(path):
 
 def filter_resource_toc(entries):
     """返回不含运行缓存的 PyInstaller TOC，不触碰来源内容。"""
-    return [entry for entry in entries if not is_hashcat_runtime_cache(entry[0])]
+    return [entry for entry in entries
+            if not is_hashcat_runtime_cache(entry[0]) and not is_removed_crack_resource(entry[0])]
+
+
+def is_removed_crack_resource(path):
+    """独立跑包工具的资源不再进入 WinBox 发布包。"""
+    parts = tuple(part.casefold() for part in str(path).replace("\\", "/").split("/") if part)
+    return any(parts[index:index + 2] == ("bin", "hashcat") for index in range(len(parts) - 1)) or (
+        len(parts) >= 3 and parts[-3:-1] == ("config", "capture") and parts[-1].startswith("crack_"))

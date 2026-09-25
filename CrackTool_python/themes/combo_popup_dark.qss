@@ -1,0 +1,8 @@
+/* Shared single/multiple choice popup colors. */
+QComboBox QAbstractItemView, QAbstractItemView[winboxComboPopup="true"] {
+    color: #f1f3f5;
+    background-color: #1d2126;
+    border: 1px solid #39414c;
+    selection-background-color: #354456;
+    selection-color: #f1f3f5;
+}

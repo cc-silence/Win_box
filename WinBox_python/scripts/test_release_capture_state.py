@@ -11,7 +11,6 @@ from unittest.mock import patch
 from scripts import build_release
 from modules.config_services import capture_settings_manager as manager_module
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
-from modules.crack_services.state_store import CrackStateStore
 
 
 def _write(path, payload):
@@ -55,14 +54,6 @@ class ReleaseCaptureStateTests(unittest.TestCase):
         with patch.object(build_release, "PACKAGE_DIR", self.root):
             build_release.clean_package_runtime_state()
 
-    def _manager(self):
-        env = patch.dict(os.environ, {"WINBOX_USER_CONFIG_DIR": str(self.root / "appdata")})
-        env.start()
-        self.addCleanup(env.stop)
-        mirror = patch.object(manager_module, "CAPTURE_MIRROR_DIR", self.capture)
-        mirror.start()
-        self.addCleanup(mirror.stop)
-        return CaptureSettingsManager()
 
     def _archive_config(self, name):
         with zipfile.ZipFile(self.root / name, "w") as archive:
@@ -71,54 +62,30 @@ class ReleaseCaptureStateTests(unittest.TestCase):
                     archive.write(path, str(path.relative_to(self.root)).replace("\\", "/"))
         return self.root / name
 
-    def test_clean_release_loads_and_accepts_first_new_target(self):
-        build_release.verify_capture_history(self.config)
-        self.assertFalse((self.config / "capture_settings.json").exists())
-        self.assertFalse((self.config / "capture_settings.crack-state.json").exists())
-        manager = self._manager()
-        store = CrackStateStore(manager)
-        state = store.load_state()
-        self.assertEqual(state, dict(version=2, grouping_version=2, targets=[], groups=[], root_order=[]))
-        archive = self._archive_config("clean.zip")
-        with zipfile.ZipFile(archive) as handle:
-            build_release.verify_capture_history(zipfile.Path(handle, "config/"))
-            for info in handle.infolist():
-                if not info.is_dir():
-                    content = handle.read(info)
-                    self.assertNotIn(b"fixture-final-secret", content)
-                    self.assertNotIn(b'"ssid": "private"', content)
-        cleaned_settings = json.loads((self.capture / "openwrt_settings.json").read_text(encoding="utf-8"))
-        self.assertEqual(cleaned_settings["trusted_host_fingerprints"], {})
-        self.assertNotIn("password", cleaned_settings)
-        settings = json.loads((self.capture / "crack_settings.json").read_text(encoding="utf-8"))
-        self.assertEqual(settings["compute_mode"], "gpu")
-        self.assertEqual(settings["gpu_device"], "")
-        self.assertEqual(settings["dictionary_presets"], [{"id": "default", "name": "默认", "dictionaries": []}])
-        self.assertNotIn("targets", settings)
-        ui = json.loads((self.capture / "crack_ui.json").read_text(encoding="utf-8"))
-        self.assertNotIn("settings_splitter_sizes", ui)
-        target = dict(target_id="new", group_id="", hash_file="new.22000")
-        store.save([target], [], ["new"])
-        self.assertEqual(store.load_state()["targets"], [target])
 
-    def test_directory_and_zip_reject_stale_state(self):
-        state_path = self.capture / "crack_state.json"
-        clean = json.loads(state_path.read_text(encoding="utf-8"))
-        for state in (dict(version=1, targets=[]), dict(version=2, targets=[]),
-                      dict(clean, groups=[dict(group_id="old", name="private")]),
-                      dict(clean, root_order=["old"]), None):
-            with self.subTest(state=state):
-                if state is None:
-                    state_path.unlink()
-                else:
-                    state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    def test_clean_release_keeps_router_only(self):
+        build_release.verify_capture_history(self.config)
+        self.assertEqual({p.name for p in self.capture.iterdir()},
+                         {"openwrt_settings.json", "openwrt_state.json", "openwrt_ui.json"})
+        router = json.loads((self.capture / "openwrt_settings.json").read_text(encoding="utf-8"))
+        self.assertNotIn("password", router)
+        self.assertEqual(router["trusted_host_fingerprints"], {})
+        with zipfile.ZipFile(self._archive_config("clean.zip")) as archive:
+            build_release.verify_capture_history(zipfile.Path(archive, "config/"))
+            self.assertFalse(any("crack" in n for n in archive.namelist()))
+
+    def test_directory_and_zip_reject_any_removed_task_file(self):
+        for name in ("crack_settings.json", "crack_state.json", "crack_ui.json"):
+            with self.subTest(name=name):
+                path = self.capture / name
+                _write(path, {})
                 with self.assertRaises(build_release.BuildError):
                     build_release.verify_capture_history(self.config)
-                archive = self._archive_config("fixture.zip")
-                with zipfile.ZipFile(archive) as handle:
+                with zipfile.ZipFile(self._archive_config("dirty.zip")) as archive:
                     with self.assertRaises(build_release.BuildError):
-                        build_release.verify_capture_history(zipfile.Path(handle, "config/"))
-                _write(state_path, clean)
+                        build_release.verify_capture_history(zipfile.Path(archive, "config/"))
+                path.unlink()
 
     def test_directory_and_zip_reject_recovery_snapshots_and_legacy_orphans(self):
         """备用快照、未提交文件与作废老文件同样不能随包发布。"""
@@ -135,28 +102,7 @@ class ReleaseCaptureStateTests(unittest.TestCase):
             (self.capture / "crack_state.recovery.json").unlink()
             (self.config / "capture_settings.json").unlink()
 
-    def test_settings_groups_cannot_leak_without_targets(self):
-        settings = json.loads((self.capture / "crack_settings.json").read_text(encoding="utf-8"))
-        settings["groups"] = [{"group_id": "old", "name": "private"}]
-        (self.capture / "crack_settings.json").write_text(json.dumps(settings), encoding="utf-8")
-        with self.assertRaises(build_release.BuildError):
-            build_release.verify_capture_history(self.config)
 
-    def test_default_preset_dictionary_references_are_preserved(self):
-        defaults = [{"path": "{APP_DIR}\\bin\\dictionary.txt", "enabled": True},
-                    {"path": "D:\\wordlists", "enabled": False, "excluded_paths": ["D:\\wordlists\\skip.txt"]}]
-        settings = {"dictionary_presets": [
-            {"id": "default", "name": "默认", "dictionaries": defaults},
-            {"id": "other", "name": "Other", "dictionaries": [{"path": "private"}]}],
-            "targets": [{"final_password": "private"}]}
-        (self.capture / "crack_settings.json").write_text(json.dumps(settings), encoding="utf-8")
-        with patch.object(build_release, "PACKAGE_DIR", self.root):
-            build_release.clean_package_runtime_state()
-        saved = json.loads((self.capture / "crack_settings.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["dictionary_presets"], [{"id": "default", "name": "默认", "dictionaries": defaults}])
-        self.assertEqual(saved["dictionaries"], defaults)
-        self.assertNotIn("targets", saved)
-        build_release.verify_capture_history(self.config)
 
 
 if __name__ == "__main__":

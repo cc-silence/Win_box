@@ -21,10 +21,7 @@ from modules.dialog_theme import spin_box_stylesheet, fallback_settings_styleshe
 from modules.main_pages.base_page_styles import light_base_page_stylesheet, dark_base_page_stylesheet
 from modules.main_pages.packet_capture.capture_page_styles import CapturePageStyleManager
 from modules.main_pages.packet_capture.openwrt.capture_tool_panel import CaptureToolPanel
-from modules.main_pages.packet_capture.crack.crack_tool_panel import CrackToolPanel
 from modules.main_pages.packet_capture.openwrt.access_point_table import AccessPointTable
-from modules.main_pages.packet_capture.crack.crack_target_table import CrackTargetTable
-from modules.main_pages.packet_capture.crack.crack_settings_page import DictionaryTableWidget
 
 
 class CaptureControlScaleTests(unittest.TestCase):
@@ -124,37 +121,6 @@ class CaptureControlScaleTests(unittest.TestCase):
         root.close()
         root.deleteLater()
 
-    def test_target_columns_scale_without_drift(self):
-        root = QWidget()
-        layout = QVBoxLayout(root)
-        tree = CrackTargetTable(root)
-        layout.addWidget(tree)
-        QTreeWidgetItem(tree, ["123", "Pending", "Signal", "AA:BB:CC:DD:EE:FF"])
-        root.resize(1500, 400)
-        root.show()
-        for light in (True, False):
-            for level in (100, 125, 150, 175, 100, 175, 100):
-                scale = self.apply(root, level, light)
-                tree.refresh_scale()
-                self.app.processEvents()
-                for column, base in ((0, 52), (2, 150), (4, 150)):
-                    self.assertEqual(tree.columnWidth(column),
-                                     max(scale.px(base), tree.header().sectionSizeHint(column)),
-                                     (level, column))
-                self.assertGreaterEqual(tree.columnWidth(1), tree._status_minimum_width)
-                self.assertGreaterEqual(tree.columnWidth(0), tree.header().sectionSizeHint(0))
-                self.assertEqual(tree.indentation(), scale.px(12))
-            tree.setColumnWidth(2, 240)
-            self.apply(root, 175, light)
-            tree.refresh_scale()
-            self.app.processEvents()
-            self.assertEqual(tree.columnWidth(2), 420)
-            self.apply(root, 100, light)
-            tree.refresh_scale()
-            self.assertEqual(tree.columnWidth(2), 240)
-            tree.setColumnWidth(2, 150)
-        root.close()
-        root.deleteLater()
 
     def test_ap_focus_paint_preserves_selection_and_keyboard(self):
         from PySide6.QtGui import QImage, QPainter
@@ -206,9 +172,9 @@ class CaptureControlScaleTests(unittest.TestCase):
         root.deleteLater()
 
     def test_tool_panels_scroll_without_button_overlap(self):
-        for panel_type in (CaptureToolPanel, CrackToolPanel):
+        for panel_type in (CaptureToolPanel,):
             root = QWidget()
-            root.setObjectName("crackWorkPage" if panel_type is CrackToolPanel else "openwrtCaptureWorkPage")
+            root.setObjectName("openwrtCaptureWorkPage")
             layout = QHBoxLayout(root)
             layout.addWidget(QWidget(root), 1)
             panel = panel_type({}, root)
@@ -247,13 +213,9 @@ class CaptureControlScaleTests(unittest.TestCase):
         layout = QVBoxLayout(root)
         ap = AccessPointTable(root)
         ap.setRowCount(12)
-        targets = CrackTargetTable(root)
-        dictionaries = DictionaryTableWidget(root, lambda paths: True)
         for n in range(12):
             ap.setItem(n, 3, QTableWidgetItem("示例信号 " + str(n)))
-            QTreeWidgetItem(targets, [str(n), "待跑", "示例信号", "AA:BB:CC:DD:EE:FF"])
-            dictionaries.add_source("C:/example/示例字典.txt", metadata={"folder": False, "size": 1048576})
-        for view in (ap, targets, dictionaries):
+        for view in (ap,):
             layout.addWidget(view)
         root.resize(1300, 800)
         root.show()
@@ -262,11 +224,9 @@ class CaptureControlScaleTests(unittest.TestCase):
                 scale = self.apply(root, level, light)
                 ap.refresh_scale()
                 self.app.processEvents()
-                for view in (ap, targets, dictionaries):
+                for view in (ap,):
                     rect = view.visualRect(view.model().index(0, 0))
                     self.assertGreaterEqual(rect.height(), minimum_row_height(view), (type(view), level))
-                self.assertEqual(targets.iconSize().width(), scale.px(18))
-                self.assertEqual(dictionaries.iconSize().width(), scale.px(18))
                 root.grab()
         root.close()
         root.deleteLater()
@@ -288,30 +248,6 @@ class CaptureControlScaleTests(unittest.TestCase):
                 dialog.deleteLater()
         root.deleteLater()
 
-    def test_real_wordlist_modes_keep_numeric_text(self):
-        from modules.main_pages.packet_capture.crack.test_wordlist_tools_ui import WordlistToolsUiTests
-        fixture = WordlistToolsUiTests()
-        fixture.app = self.app
-        fixture.setUp()
-        try:
-            root = fixture.page()
-            tools = root.tools_page
-            UiScaleManager().register_layout_tree(root)
-            for light in (True, False):
-                for level in (100, 125, 150, 175, 100):
-                    self.apply(root, level, light)
-                    for mode in ("auto", "compare", "filter", "auto"):
-                        tools.operation.setCurrentIndex(tools.operation.findData(mode))
-                        self.app.processEvents()
-                        for spin in (tools.min_length, tools.max_length, tools.memory_mb):
-                            option = QStyleOptionSpinBox()
-                            spin.initStyleOption(option)
-                            rect = spin.style().subControlRect(QStyle.CC_SpinBox, option, QStyle.SC_SpinBoxEditField, spin)
-                            self.assertGreaterEqual(rect.width(), spin.fontMetrics().horizontalAdvance(spin.text()), (level, mode))
-                        if os.environ.get("WINBOX_CONTROLS_SCREENSHOT") and light and level == 175 and mode == "compare":
-                            root.grab().save(os.environ["WINBOX_CONTROLS_SCREENSHOT"])
-        finally:
-            fixture.tearDown()
 
 
 if __name__ == "__main__":

@@ -67,8 +67,6 @@ class ResidentRuntime(QObject):
         self._version_checker = None
         # 抓包页面可以被待机释放，但抓包会话必须继续存在，因此服务由运行时按需持有。
         self._capture_service = None
-        # 跑包同理：页面释放不能中断 hashcat 会话，服务由运行时按需持有。
-        self._crack_service = None
         from modules.cache_maintenance import CacheMaintenance
         self.cache_maintenance = CacheMaintenance(self)
         self.cache_maintenance.activityChanged.connect(self._cache_activity_changed)
@@ -107,27 +105,13 @@ class ResidentRuntime(QObject):
             self._capture_service = CaptureService(self)
             self._capture_service.activityChanged.connect(self.notify_activity_changed)
         return self._capture_service
-    @property
-    def crack_service(self):
-        """按需创建跑包常驻服务，页面销毁或托盘隐藏不会结束 hashcat 会话。"""
-        if self._crack_service is None:
-            from modules.crack_services.crack_service import CrackService
-            from modules.config_services.capture_settings_manager import CaptureSettingsManager
-            self._crack_service = CrackService(self)
-            self._crack_service.completion_action.set_window_owner(self.main_window)
-            # 启动清理仅是后台维护，不与跑包页面的可用性绑定；服务内删除清理仍保留。
-            self._crack_service.startup_maintenance = None
-            self._crack_service.configure_state(CaptureSettingsManager())
-            self._crack_service.activityChanged.connect(self.notify_activity_changed)
-        return self._crack_service
     def start(self, background=False):
         if not self._cache_startup_started:
-            from modules.config_services.capture_settings_manager import CAPTURE_SETTINGS_FILE
             from .startup_cache_cleanup import cleanup_startup_caches, startup_cache_roots
             self._cache_startup_started = True
-            crack_root, update_root = startup_cache_roots()
+            update_root = startup_cache_roots()
             self.cache_maintenance.start(lambda cancel: cleanup_startup_caches(
-                cancel, self.cache_maintenance.warning.emit, CAPTURE_SETTINGS_FILE, crack_root, update_root))
+                cancel, self.cache_maintenance.warning.emit, update_root))
         self._background_mode = background; self.apply_settings()
         if background and not self.has_features(): self.exit_application()
         elif not background: self.show_main_window()
@@ -223,11 +207,9 @@ class ResidentRuntime(QObject):
         else:
             self.quick_feature().hotkey.unregister()
     def attach_main_window(self, window):
-        """登记当前主窗口，并为常驻跑包通知更新原生所属窗口。"""
+        """登记当前主窗口并保持常驻运行时关联。"""
         self._timer.stop()
         self.main_window = window
-        if self._crack_service is not None:
-            self._crack_service.completion_action.set_window_owner(window)
     def show_main_window(self):
         if self._exiting: return
         self._timer.stop()
@@ -256,8 +238,7 @@ class ResidentRuntime(QObject):
             self._timer.stop()
             return
         capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
-        crack_busy = bool(self._crack_service is not None and self._crack_service.has_activity)
-        if not self.has_features() and not capture_busy and not crack_busy and not getattr(self, "_tray_resident_requested", False):
+        if not self.has_features() and not capture_busy and not getattr(self, "_tray_resident_requested", False):
             # 抓包是唯一临时后台活动时，任务结束后应恢复“无常驻功能则退出”的约定，
             # 不能留下用户无法从任务状态理解的空托盘进程。
             self.exit_application()
@@ -322,8 +303,6 @@ class ResidentRuntime(QObject):
             blockers.append("启动防火墙审计仍在运行")
         if self._capture_service is not None and self._capture_service.is_busy:
             blockers.append("抓包任务或环境检测仍在运行")
-        if self._crack_service is not None and self._crack_service.has_activity:
-            blockers.append("跑包、字典工具或格式转换任务仍在运行")
         if self.main_window is not None:
             detailed = getattr(self.main_window, "memory_cleanup_blockers", None)
             if callable(detailed):
@@ -365,18 +344,13 @@ class ResidentRuntime(QObject):
         if self._capture_service is not None:
             self._capture_service.activityChanged.connect(self._finish_exit)
             self._capture_service.shutdown()
-        if self._crack_service is not None:
-            self._crack_service.activityChanged.connect(self._finish_exit)
-            self._crack_service.shutdown()
         self._finish_exit()
 
     def _finish_exit(self):
-        """抓包及跑包任务完成取消清理后再结束事件循环。"""
+        """抓包任务完成取消清理后再结束事件循环。"""
         if self.cache_maintenance.active:
             return
         if self._capture_service is not None and self._capture_service.is_busy:
-            return
-        if self._crack_service is not None and self._crack_service.has_activity:
             return
         if not self._cache_exit_started:
             from modules.capture_services.local_cache_cleanup import capture_cache_roots, cleanup_capture_caches

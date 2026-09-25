@@ -79,14 +79,6 @@ class WindowsPowerWakeTests(unittest.TestCase):
                          [ctypes.POINTER(power.SystemPowerCapabilities)])
         self.assertEqual(self.dll.GetPwrCapabilities.restype, ctypes.wintypes.BOOLEAN)
 
-    def test_background_returns_sleep_diagnostic_without_changing_action(self):
-        from modules.crack_services.background_job import CrackBackgroundJob
-        job = CrackBackgroundJob("power", ("sleep",))
-        job._run()
-        self.assertEqual(job.error, "")
-        self.assertIn("requested=sleep; effective=sleep", job.result)
-        self.assertIn("bWakeupEventsDisabled=False", job.result)
-        self.dll.SetSuspendState.assert_called_once_with(False, False, False)
 
 
 _query_power_capabilities = power.query_power_capabilities

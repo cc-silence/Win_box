@@ -165,14 +165,6 @@ class WindowsPowerTests(unittest.TestCase):
         self.dll.SetSuspendState.assert_not_called()
         self.dll.CloseHandle.assert_called_once()
 
-    def test_background_result_and_cancel_protocol(self):
-        from modules.crack_services.background_job import CrackBackgroundJob
-        job = CrackBackgroundJob("power", ("hibernate",))
-        with patch.object(power, "perform_power_action", return_value="fallback notice") as invoke:
-            job._run()
-        invoke.assert_called_once_with("hibernate", cancel_event=job.cancel)
-        self.assertEqual(job.result, "fallback notice")
-        self.assertEqual(job.error, "")
 
 
 if __name__ == "__main__":

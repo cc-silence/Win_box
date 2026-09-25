@@ -1,4 +1,4 @@
-"""抓包跑包配置拆分回归：6 文件各归其位、双存仲裁、单写隔离。
+"""抓包跑包配置拆分回归：3 文件各归其位、双存仲裁、单写隔离。
 
 默认构造的管理器使用拆分模式（主副本走 WINBOX_USER_CONFIG_DIR，镜像走
 可 patch 的 CAPTURE_MIRROR_DIR）；显式传路径仍是老单文件行为，由既有
@@ -23,7 +23,7 @@ def _write(path, payload):
 
 
 class SplitModeTests(unittest.TestCase):
-    """拆分模式下 6 文件落点、仲裁与隔离。"""
+    """拆分模式下 3 文件落点、仲裁与隔离。"""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="capture-split-"))
@@ -51,12 +51,10 @@ class SplitModeTests(unittest.TestCase):
 
     def test_fresh_load_has_split_shape_without_legacy_keys(self):
         settings = self.manager.load()
-        self.assertEqual(set(settings), {"crack", "openwrt"})
-        self.assertNotIn("targets", settings["crack"])
+        self.assertEqual(set(settings), {"openwrt"})
         self.assertEqual(settings["openwrt"].get("verified_bssids"), {})
         self.assertNotIn("last_tab", settings["openwrt"])
         self.assertFalse(settings["openwrt"]["active_deauth"] is None)
-        self.assertEqual(settings["crack"]["last_tab"], "work")
 
     def test_save_switch_writes_only_settings_files_dual(self):
         settings = self.manager.load()
@@ -100,66 +98,10 @@ class SplitModeTests(unittest.TestCase):
         self.assertEqual((self.mirror / "openwrt_state.json").read_bytes(), before)
         self.assertIn("openwrt_settings.json", self._names(self.mirror))
 
-    def test_crack_targets_never_land_in_settings_files(self):
-        settings = self.manager.load()
-        settings["crack"]["targets"] = [{"hash_file": "x.22000"}]
-        saved = self.manager.save(settings)
-        self.assertNotIn("targets", saved["crack"])
-        for directory in (self.primary / "capture", self.mirror):
-            for name in self._names(directory):
-                content = (directory / name).read_text(encoding="utf-8")
-                self.assertNotIn("x.22000", content)
-
-    def test_navigation_goes_to_ui_file_only(self):
-        self.manager.save_crack_navigation("dictionary")
-        self.assertEqual(self._names(self.mirror), {"crack_ui.json"})
-        self.assertEqual(self.manager.load()["crack"]["last_tab"], "dictionary")
-
-    def test_crack_state_paths_follow_split_dirs(self):
-        primary, mirror = self.manager.crack_state_paths()
-        self.assertEqual(primary.parent, self.primary / "capture")
-        self.assertEqual(mirror.parent, self.mirror)
-        self.assertTrue(str(primary).endswith("crack_state.json"))
 
 
-class CrackStateDualTests(unittest.TestCase):
-    """跑包账本主备双写、主坏读备。"""
 
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="crack-state-dual-"))
-        self.addCleanup(lambda: SplitModeTests._remove_tree(self.root))
-        self.env = patch.dict(os.environ, {"WINBOX_USER_CONFIG_DIR": str(self.root / "appdata")})
-        self.env.start()
-        self.addCleanup(self.env.stop)
-        self.mirror_patch = patch.object(manager_module, "CAPTURE_MIRROR_DIR", self.root / "mirror")
-        self.mirror_patch.start()
-        self.addCleanup(self.mirror_patch.stop)
-        from modules.crack_services.state_store import CrackStateStore
-        self.manager = CaptureSettingsManager()
-        self.store = CrackStateStore(self.manager)
 
-    def _record(self, target_id="t1"):
-        return {"target_id": target_id, "hash_file": "x.22000", "source": "",
-                "mode": "22000", "ssid": "", "ssid_hex": "", "bssid": "",
-                "status": "pending", "note": "", "result_file": "", "selected": False,
-                "attempt": 0, "found_dictionary": "", "processed": False,
-                "group_id": "", "completed_preset_ids": []}
-
-    def test_save_writes_primary_and_mirror(self):
-        self.store.save([self._record()], [], None)
-        self.assertTrue(self.store.path.is_file())
-        primary, mirror = self.manager.crack_state_paths()
-        self.assertEqual(self.store.path, primary)
-        self.assertTrue(mirror.is_file())
-        self.assertEqual(len(self.store.load()), 1)
-
-    def test_load_falls_back_to_mirror_when_primary_lost(self):
-        self.store.save([self._record()], [], None)
-        self.store.path.unlink(missing_ok=True)
-        self.store.recovery_path.unlink(missing_ok=True)
-        records = self.store.load()
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["target_id"], "t1")
 
 
 if __name__ == "__main__":

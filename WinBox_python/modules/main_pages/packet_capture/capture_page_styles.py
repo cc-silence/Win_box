@@ -42,8 +42,7 @@ class CapturePageStyleManager:
         page = self.page
         page.light_theme = bool(enabled)
         self._apply_styles()
-        for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel,
-                        page.crack_info_panel, page.crack_settings_info_panel, page.wordlist_info_panel, page.conversion_info_panel):
+        for panel in page.info_panels:
             panel.set_light_theme(enabled)
         from modules.common_widgets.sweep_button import SweepButton
         for button in page.findChildren(SweepButton):
@@ -54,9 +53,6 @@ class CapturePageStyleManager:
             AccessPointTable,
         )
         for table in page.findChildren(AccessPointTable):
-            table.set_light_theme(page.light_theme)
-        from modules.main_pages.packet_capture.crack.crack_target_table import CrackTargetTable
-        for table in page.findChildren(CrackTargetTable):
             table.set_light_theme(page.light_theme)
         # 图标按钮（密码显示、私钥、目录选择等）走 setIcon，必须在这里显式刷新，
         # 否则亮色主题下继续显示白色图标。
@@ -124,19 +120,12 @@ class CapturePageStyleManager:
             page.setStyleSheet(stylesheet)
         from .vertical_tab_bar import VerticalTextTabBar
         from .openwrt.access_point_table import AccessPointTable
-        from .crack.crack_target_table import CrackTargetTable
         for tabs in page.findChildren(VerticalTextTabBar):
             tabs.refresh_scale()
         for table in page.findChildren(AccessPointTable):
             table.refresh_scale()
-        for table in page.findChildren(CrackTargetTable):
-            table.refresh_scale()
         from modules.common_widgets.combo_box import CommonComboBox
         for combo in page.findChildren(CommonComboBox):
             combo.set_light_theme(page.light_theme)
-        for panel in (page.info_panel, page.settings_info_panel, page.signal_info_panel,
-                        page.crack_info_panel, page.crack_settings_info_panel, page.wordlist_info_panel, page.conversion_info_panel):
+        for panel in page.info_panels:
             panel.refresh_font()
-        from modules.main_pages.packet_capture.crack.conversion_page import ConversionPage
-        for conversion in page.findChildren(ConversionPage):
-            conversion.refresh_layout_metrics()

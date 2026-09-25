@@ -140,7 +140,6 @@ class MainWindow(QMainWindow):
         # 抓包服务在首次进入抓包页时才创建；后台模式或从未使用抓包的会话不加载该业务域。
         self.capture_service = None
         # 跑包服务同理，按需创建，页面释放不中断 hashcat 会话。
-        self.crack_service = None
         self._settings_page_idle_releasable = False
         self._theme_switching = False
         self.scale_manager = UiScaleManager(self.currentUiScale(), self.currentFontFamily(), self.currentFontSize())
@@ -1060,18 +1059,11 @@ class MainWindow(QMainWindow):
             else:
                 from modules.capture_services.capture_service import CaptureService
                 self.capture_service = CaptureService(self)
-        if self.crack_service is None:
-            if self.runtime is not None:
-                self.crack_service = self.runtime.crack_service
-            else:
-                from modules.crack_services.crack_service import CrackService
-                self.crack_service = CrackService(self)
         from modules.main_pages.packet_capture_page import PacketCapturePage
         self.packet_capture_page = PacketCapturePage(
             self.capture_service,
             widgets.pagesContainer,
             scale_manager=self.scale_manager,
-            crack_service=self.crack_service,
             light_theme=is_light_theme(self.current_theme_name),
         )
         widgets.stackedWidget.addWidget(self.packet_capture_page)
@@ -1184,8 +1176,8 @@ class MainWindow(QMainWindow):
         self.packet_capture_btn.setObjectName("btn_packet_capture")
         self.packet_capture_btn.setMinimumSize(0, 45)
         self.packet_capture_btn.setCursor(Qt.PointingHandCursor)
-        self.packet_capture_btn.setProperty("_menuText", "抓包")
-        self.packet_capture_btn.setText("抓包")
+        self.packet_capture_btn.setProperty("_menuText", "路由器抓包")
+        self.packet_capture_btn.setText("路由器抓包")
         self.packet_capture_btn.setIcon(QIcon())
         self.packet_capture_btn.setStyleSheet("")
         self.ui.btn_packet_capture = self.packet_capture_btn
@@ -1265,7 +1257,7 @@ class MainWindow(QMainWindow):
         texts = {
             "btn_software_download": "软件下载",
             "btn_software_update": "软件更新",
-            "btn_packet_capture": "抓包跑包",
+            "btn_packet_capture": "路由器抓包",
             "btn_new": "常用设置",
             "quickCommandBtn": "快捷命令",
             "settingBtn": "设置",
@@ -1772,8 +1764,6 @@ class MainWindow(QMainWindow):
             blockers.append("下载等待队列仍有任务")
         if self.runtime is None and self.capture_service is not None and self.capture_service.is_busy:
             blockers.append("抓包任务或环境检测仍在运行")
-        if self.runtime is None and self.crack_service is not None and self.crack_service.has_activity:
-            blockers.append("跑包或字典工具任务仍在运行")
         return blockers
 
     def prepare_for_runtime_dispose(self):

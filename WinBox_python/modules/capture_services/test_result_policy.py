@@ -98,6 +98,21 @@ class ContentPolicyTests(unittest.TestCase):
             self.assertEqual(analysis.status, "unknown")
             self.assertEqual(handshake_content_fingerprint(analysis, pairs), "")
 
+    def test_truncated_tail_reports_counts_and_cause(self):
+        inner = pcap(bytes(32))
+        cut = inner + struct.pack("<IIII", 0, 0, 200, 200)
+        analysis, pairs = self.analyze(cut)
+        self.assertEqual(analysis.status, "unknown")
+        self.assertEqual(pairs, {})
+        self.assertIn("1 条完整记录", analysis.detail)
+        self.assertIn("0 帧 EAPOL", analysis.detail)
+        self.assertIn("写了一半", analysis.detail)
+        stray = inner + b"12345678"
+        analysis, pairs = self.analyze(stray)
+        self.assertEqual(analysis.status, "unknown")
+        self.assertEqual(pairs, {})
+        self.assertIn("8 字节解析不出", analysis.detail)
+
     def test_completion_and_conversion_agree_on_real_content(self):
         analysis, pairs = self.analyze(pcap(packet(1), packet(2, nonce=2)))
         self.assertEqual(analysis.status, "m1m2")
@@ -295,6 +310,33 @@ class BatchPolicyTests(unittest.TestCase):
         result = self.run_batch((point(),))
         self.assertEqual(result.results[0].stop_reason, "")
         self.assertEqual(self.backend._capture_single_handshake.call_count, 3)
+
+    def test_strip_useless_unknown_decides_retention(self):
+        from modules.capture_services.backends.openwrt_backend import _strip_useless_unknown
+        from modules.capture_services.openwrt.handshake_capture import HandshakeCaptureResult
+        empty = HandshakeCaptureResult("x.cap", "b", "s", "unknown", "detail")
+        stripped = _strip_useless_unknown(empty)
+        self.assertEqual(stripped.cap_path, "")
+        self.assertTrue(stripped.verdict_detail.endswith("未保留文件。"))
+        kept = replace(empty, has_usable_frames=True, cap_path="x.cap")
+        self.assertIs(_strip_useless_unknown(kept), kept)
+        good = replace(empty, verdict="m1m2", cap_path="x.cap")
+        self.assertIs(_strip_useless_unknown(good), good)
+
+    def test_unknown_infinite_reports_auto_review_without_manual_check(self):
+        self.options["handshake_rounds_infinite"] = True
+        self.backend._capture_single_handshake.return_value = saved(verdict="unknown"), True
+        result = self.run_batch((point(),))
+        detail = result.results[0].result.verdict_detail
+        self.assertIn("未保留文件", detail)
+        self.assertNotIn("请检查原始文件", detail)
+        usable = saved(verdict="unknown")
+        usable = replace(usable, result=replace(usable.result, has_usable_frames=True))
+        self.backend._capture_single_handshake.return_value = usable, True
+        result = self.run_batch((point(),))
+        detail = result.results[0].result.verdict_detail
+        self.assertIn("已保留", detail)
+        self.assertNotIn("请检查原始文件", detail)
 
     def test_unknown_infinite_ends_without_claiming_no_progress(self):
         self.options["handshake_rounds_infinite"] = True

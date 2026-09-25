@@ -154,7 +154,6 @@ def run(build, argv=None):
         inputs = phase("source_snapshot", lambda: source_inventory(build))
         state["source_inventory_digest"] = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
         phase("environment_cache", lambda: prepare_cache(build, inputs, args.clean))
-        phase("hashcat_arguments", lambda: build.verify_hashcat_arguments(build.ROOT_DIR / "bin" / "hashcat"))
         phase("clean_release", build.clean_old_outputs)
 
         def pyinstaller():
@@ -180,12 +179,11 @@ def run(build, argv=None):
         phase("pyinstaller", pyinstaller)
         phase("publish_release_directory", lambda: build.move_directory(
             intermediate_dir / build.APP_NAME, build.PACKAGE_DIR))
-        for action in (build.postprocess_package, build.remove_packaged_hashcat_cache,
+        for action in (build.postprocess_package,
                        build.make_package_paths_portable, build.clean_package_runtime_state,
                        build.remove_unused_qt_dlls):
             phase(action.__name__, action)
         state["frozen_modules"] = phase("frozen_source_identity", lambda: verify_frozen_sources(build))
-        phase("hashcat", lambda: build.verify_packaged_hashcat(args.verify_strict))
         phase("gui_smoke", lambda: build.verify_gui_smoke_test(args.verify_full))
         phase("ssh_smoke", build.verify_packaged_ssh_dependencies)
         phase("script_host", lambda: build.verify_script_host(args.verify_full))

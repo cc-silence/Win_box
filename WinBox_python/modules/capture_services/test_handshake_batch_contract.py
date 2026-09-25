@@ -107,6 +107,44 @@ class BatchContractTests(unittest.TestCase):
         self.assertEqual(result.retained_results[0].result.cap_path, "earlier.cap")
         self.assertEqual(result.results[0].result.verdict, "none")
 
+    def test_useless_unknown_drops_file_but_stays_retryable(self):
+        from modules.capture_services.openwrt.handshake_capture import HandshakeCaptureResult
+        self.backend._capture_single_handshake = OpenWrtCaptureBackend._capture_single_handshake.__get__(self.backend)
+        self.backend._find_scan_radio = Mock(return_value="phy0")
+        self.backend._maybe_takeover = Mock(return_value=None)
+        self.backend.radio_session = Mock()
+        self.backend._restore_task_wireless = Mock(return_value=[])
+        self.backend.handshake_capture = Mock()
+        target = point()
+        self.backend.handshake_capture.capture_passive.return_value = HandshakeCaptureResult(
+            "local.cap", target.bssid, target.ssid, verdict="unknown", verdict_detail="fixture detail")
+        entry, retry = self.backend._capture_single_handshake(
+            Mock(), "session", {"resolved_output_dir": "."}, ".", target, 0, 1, 1, Event(), None)
+        self.assertEqual(entry.result.cap_path, "")
+        self.assertTrue(entry.result.verdict_detail.endswith("未保留文件。"))
+        self.assertTrue(retry)
+        self.assertEqual(entry.error_code, "")
+
+    def test_usable_unknown_flows_to_save_chain(self):
+        from modules.capture_services.openwrt.handshake_capture import HandshakeCaptureResult
+        self.backend._capture_single_handshake = OpenWrtCaptureBackend._capture_single_handshake.__get__(self.backend)
+        self.backend._find_scan_radio = Mock(return_value="phy0")
+        self.backend._maybe_takeover = Mock(return_value=None)
+        self.backend.radio_session = Mock()
+        self.backend._restore_task_wireless = Mock(return_value=[])
+        self.backend.handshake_capture = Mock()
+        target = point()
+        self.backend.handshake_capture.capture_passive.return_value = HandshakeCaptureResult(
+            "local.cap", target.bssid, target.ssid, verdict="unknown",
+            verdict_detail="fixture detail", has_usable_frames=True)
+        with patch(BACKEND + ".finalize_result_file", return_value="/out/x.cap"), patch(
+                BACKEND + "._convert_handshake_products", return_value=("", "", "", "")), patch(
+                BACKEND + "._maybe_drop_raw_cap", return_value="/out/x.cap"):
+            entry, retry = self.backend._capture_single_handshake(
+                Mock(), "session", {"resolved_output_dir": "."}, ".", target, 0, 1, 1, Event(), None)
+        self.assertEqual(entry.result.cap_path, "/out/x.cap")
+        self.assertTrue(retry)
+
     def test_later_exception_or_disconnect_preserves_completed_entries(self):
         self.backend._capture_single_handshake.side_effect = [(saved(), False), RuntimeError("later failed")]
         result = self.run_batch()

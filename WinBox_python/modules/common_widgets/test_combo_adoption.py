@@ -23,8 +23,6 @@ class ComboAdoptionTests(unittest.TestCase):
             "settings_pages.quick_settings_page", "main_pages.packet_capture.openwrt_capture_tab",
             "main_pages.packet_capture.openwrt.connection_section", "main_pages.packet_capture.openwrt.wps_dialog",
             "main_pages.packet_capture.openwrt.capture_tool_panel",
-            "main_pages.packet_capture.crack.wordlist_tools_page",
-            "main_pages.packet_capture.crack.crack_settings_page",
         )
         for name in modules:
             with self.subTest(module=name):
@@ -43,9 +41,8 @@ class ComboAdoptionTests(unittest.TestCase):
         self.app.sendPostedEvents(None, QEvent.DeferredDelete)
 
     def test_replaced_gpu_view_and_centered_combo_keep_public_delegate(self):
-        from modules.main_pages.packet_capture.crack.crack_settings_page import AdaptiveGpuCombo
         from .centered_combo import CenteredComboBox
-        for constructor in (AdaptiveGpuCombo, CenteredComboBox):
+        for constructor in (CenteredComboBox,):
             combo = constructor()
             self.assertIsInstance(combo, CommonComboBox)
             self.assertIsInstance(combo.view().itemDelegate(), ComboPopupDelegate)

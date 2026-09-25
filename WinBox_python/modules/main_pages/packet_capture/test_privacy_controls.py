@@ -13,9 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from modules.main_pages.info_panel import InfoPanel
-from modules.crack_services.models import CrackTarget
 from .capture_page_styles import CapturePageStyleManager
-from .crack.crack_target_table import CrackTargetTable
 from .openwrt.privacy_header_view import eye_rect
 from .openwrt.access_point_table import AccessPointTable
 
@@ -64,38 +62,6 @@ class PrivacyControlsTests(unittest.TestCase):
         finally:
             panel.deleteLater()
 
-    def test_header_icons_are_painted_and_click_toggles_only_requested_column(self):
-        tree = CrackTargetTable()
-        target = CrackTarget(hash_file="fixture", ssid="Example", bssid="02:11:22:33:44:55")
-        tree.set_targets((target,))
-        tree.resize(1000, 250)
-        tree.show()
-        try:
-            for light in (False, True):
-                tree.setStyleSheet(self.stylesheet(light))
-                tree.set_light_theme(light)
-                tree.set_masked(False, False)
-                self.app.processEvents()
-                header = tree.header()
-                for column in (2, 3):
-                    rect = eye_rect(header._section_rect(column))
-                    header.set_eye_sections(())
-                    empty = header.viewport().grab(rect).toImage()
-                    header.set_eye_sections((2, 3))
-                    shown = header.viewport().grab(rect).toImage()
-                    difference = sum(empty.pixel(x, y) != shown.pixel(x, y)
-                                     for x in range(shown.width()) for y in range(shown.height()))
-                    self.assertGreater(difference, 15, (light, column))
-                    QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
-                    self.assertTrue(header.is_masked(column))
-                    self.assertNotEqual(shown, header.viewport().grab(rect).toImage())
-                    self.assertNotEqual(tree.topLevelItem(0).text(column), target.ssid if column == 2 else target.bssid)
-                    QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
-                    self.assertFalse(header.is_masked(column))
-                    self.assertEqual(tree.topLevelItem(0).text(column), target.ssid if column == 2 else target.bssid)
-        finally:
-            tree.close()
-            tree.deleteLater()
 
     def test_hidden_body_retains_messages_and_controls_after_resize_and_theme(self):
         panel = InfoPanel(floating_zoom_controls=True)
@@ -136,9 +102,9 @@ class PrivacyControlsTests(unittest.TestCase):
 
     def test_header_inset_title_pixels_and_refresh_preserve_privacy(self):
         """两种实际表头验证新命中区、长标题像素隔离和字体主题刷新。"""
-        for table_type in (CrackTargetTable, AccessPointTable):
+        for table_type in (AccessPointTable,):
             tree = table_type()
-            header = tree.header() if isinstance(tree, CrackTargetTable) else tree.horizontalHeader()
+            header = tree.horizontalHeader()
             clicks = []
             header.eyeClicked.connect(clicks.append)
             tree.resize(1100, 250)
@@ -180,10 +146,7 @@ class PrivacyControlsTests(unittest.TestCase):
                             QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.NoModifier, edge)
                             QTest.mouseClick(header.viewport(), Qt.LeftButton, Qt.NoModifier, section.center())
                             self.assertEqual(len(clicks), count + 1)
-                            if isinstance(tree, CrackTargetTable):
-                                self.assertEqual(tree._sort_column, -1)
-                            else:
-                                self.assertEqual(header.sortIndicatorSection(), -1)
+                            self.assertEqual(header.sortIndicatorSection(), -1)
                             tree.set_light_theme(bool(light))
                             header.viewport().update()
                             self.assertEqual(header.is_masked(column), not before)
@@ -214,26 +177,6 @@ class PrivacyControlsTests(unittest.TestCase):
         for panel in (first, second, standard):
             panel.deleteLater()
 
-    def test_column_privacy_preferences_restore_in_new_table(self):
-        from modules.config_services.capture_settings_manager import CaptureSettingsManager
-        target = CrackTarget(hash_file="fixture", ssid="Example", bssid="02:11:22:33:44:55")
-        first, rebuilt = CrackTargetTable(), CrackTargetTable()
-        try:
-            first.set_targets((target,))
-            first.set_masked(True, True)
-            with tempfile.TemporaryDirectory() as temporary:
-                manager = CaptureSettingsManager(Path(temporary) / "settings.json")
-                manager.save({"crack": first.mask_state()})
-                saved = manager.load()["crack"]
-            rebuilt.set_targets((target,))
-            rebuilt.set_masked(saved["mask_bssid_column"], saved["mask_ssid_column"])
-            for column in (2, 3):
-                self.assertTrue(rebuilt.header().is_masked(column))
-                self.assertEqual(rebuilt.topLevelItem(0).text(column), first.topLevelItem(0).text(column))
-            self.assertNotEqual(rebuilt.topLevelItem(0).text(2), target.ssid)
-        finally:
-            first.deleteLater()
-            rebuilt.deleteLater()
 
 
 if __name__ == "__main__":

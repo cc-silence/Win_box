@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+build/
+dist/
+config/
+CrackToolData/
+.split-backup/
+images/icons/dark/
+bin/hashcat/kernels/
+bin/hashcat/hashcat.dictstat2

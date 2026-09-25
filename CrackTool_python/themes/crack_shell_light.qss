@@ -1,0 +1,20 @@
+/* 独立主窗口外壳；不向业务区注入设置窗口的背景和按钮布局。 */
+QDialog#crackToolWindow { background: transparent; color: #172033; }
+QFrame#settingsWindowFrame { background: #f3f6fb; border: 1px solid #cfd8e3; border-radius: 8px; }
+QFrame#settingsTitleBar { background: #ffffff; border: none; border-bottom: 0px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
+QLabel#settingsWindowTitle { color: #333333; background: transparent; border: none; }
+QFrame#settingsTitleButtons { background: transparent; border: none; }
+QFrame#settingsTitleButtons QAbstractButton {
+    background: transparent; background-image: none; border: none; border-radius: 4px;
+    color: #555555; padding: 0; margin: 0; min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px;
+}
+QFrame#settingsTitleButtons QAbstractButton:hover { background: #e8edf3; }
+QFrame#settingsTitleButtons QAbstractButton:pressed { background: #d9e2ec; }
+QFrame#settingsTitleButtons QPushButton#settingsCloseBtn:hover { background: #f7d7dc; }
+QPushButton { text-align: center; }
+QScrollArea, QScrollArea > QWidget#qt_scrollarea_viewport,
+QScrollArea > QWidget#qt_scrollarea_viewport > QWidget { background: transparent; border: none; }
+QWidget#qt_scrollarea_vcontainer, QWidget#qt_scrollarea_hcontainer { background: transparent; border: none; }
+
+QFrame#settingsWindowFrame[windowExpanded="true"] { border: none; border-radius: 0; }
+QFrame#settingsTitleBar[windowExpanded="true"] { border-top-left-radius: 0; border-top-right-radius: 0; }
