@@ -83,6 +83,7 @@ class CrackQueueFixture(unittest.TestCase):
         self.service.snapshot = replace(self.service.snapshot, targets=(CrackTarget(
             hash_file=str(self.root / "input.22000"), source="synthetic.cap", ssid="fixture", selected=True),))
         self.options = {"hashcat_path": str(self.root / "fake.exe"),
+                        "gpu_dictionary_batch": False,
                         "dictionaries": [{"path": str(self.root / "dict.txt"), "enabled": True}],
                         "compute_mode": "gpu", "gpu_device": "2", "after_action": "shutdown"}
         self.states = []

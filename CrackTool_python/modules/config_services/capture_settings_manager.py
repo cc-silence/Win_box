@@ -20,6 +20,7 @@ class CaptureSettingsManager:
             "mask_ssid_column": False,
             "mask_bssid_column": False,
             "workload": 3,
+            "gpu_dictionary_batch": True,
             "cpu_threads": 0,
             "rest_enabled": False,
             "rest_interval_minutes": 30,
@@ -47,7 +48,7 @@ class CaptureSettingsManager:
                 "input_table_height": 210,
                 "operation": "auto", "inputs": [],
                 "target": "", "targets": [], "compare_inner_dedup": False,
-                "dedup_prefer_large": True,
+                "dedup_prefer_large": False,
                 "save_removed": False,
                 "performance": "balanced", "splitter_sizes": [825, 375],
                 "output_dir": f"{USER_DOWNLOADS_TOKEN}\\字典去重",
@@ -118,6 +119,7 @@ class CaptureSettingsManager:
         for key in ("mask_ssid_column", "mask_bssid_column"):
             crack[key] = self._bool(crack.get(key), False)
         crack["workload"] = self._clamp_int(crack.get("workload"), 1, 4, 3)
+        crack["gpu_dictionary_batch"] = self._bool(crack.get("gpu_dictionary_batch"), self.DEFAULTS["crack"]["gpu_dictionary_batch"])
         crack["cpu_threads"] = self._clamp_int(crack.get("cpu_threads"), 0, 64, 0)
         crack.update(self.normalize_rest_settings(crack))
         crack["dictionaries"] = self._crack_dictionaries(crack.get("dictionaries"))
@@ -267,7 +269,7 @@ class CaptureSettingsManager:
 
     @classmethod
     def normalize_wordlist_tools(cls, value):
-        """统一工具偏好；merge 为合并去重，concatenate 为纯合并，auto 按实际大小降序。"""
+        """统一工具偏好；自动去重按保留优先级排序，默认优先保留小文件。"""
         data = copy.deepcopy(cls.DEFAULTS["crack"]["wordlist_tools"])
         if isinstance(value, dict):
             data.update({key: value[key] for key in data if key in value})

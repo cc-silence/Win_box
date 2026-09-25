@@ -91,6 +91,14 @@ class SsidCandidateTests(unittest.TestCase):
             job = next(plan.iter_jobs(Event(), Mock()))
             self.assertEqual((job[0], job[2], plan.dictionary_name(job[0], job[1], job[2])), ("dict", -1, "信号名称"))
 
+    def test_batch_names_are_deduplicated_sorted_and_lossless(self):
+        from .ssid_candidate import candidates_for_targets
+        values = (b"NameTest1", b"NameTest0", b"NameTest1", b"line\nname", b"\xff" * 8)
+        targets = tuple(CrackTarget(ssid="masked", ssid_hex=value.hex()) for value in values)
+        expected = tuple(sorted(set(values)))
+        self.assertEqual(candidates_for_targets(targets + (CrackTarget(ssid="short"),)), expected)
+        self.assertEqual(candidates_for_targets(reversed(targets)), expected)
+
     def test_no_work_is_not_reported_as_dictionary_exhaustion(self):
         result = TimeoutRecovery().run(self.worker, replace(self.plan, dictionaries=(), ssid_candidate=b""), self.factory)
         self.assertTrue(result["incomplete"])

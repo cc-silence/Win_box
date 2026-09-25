@@ -453,7 +453,7 @@ class WordlistToolsPage(QWidget):
         self.max_length.setMinimum(data["min_length"])
         for key in ("filter_length", "filter_chinese", "compare_inner_dedup", "save_removed"):
             getattr(self, key).setChecked(data[key])
-        prefer_large = bool(data.get("dedup_prefer_large", True))
+        prefer_large = data["dedup_prefer_large"]
         self.dedup_keep_large.setChecked(prefer_large)
         self.dedup_keep_small.setChecked(not prefer_large)
         for key in ("inputs", "targets"):

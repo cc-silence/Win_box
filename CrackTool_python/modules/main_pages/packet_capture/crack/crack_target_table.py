@@ -244,6 +244,7 @@ class CrackTargetTable(QTreeWidget):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_menu)
         self._targets = ()
+        self._batch_target_ids = frozenset()
         self._running_palette = QTableWidget(self)
         self._running_palette.setObjectName("crackRunningRowPalette")
         self._running_palette.hide()
@@ -648,7 +649,7 @@ class CrackTargetTable(QTreeWidget):
             self._masked[column] = not self._masked[column]
             self.set_masked(self._masked[3], self._masked[2], notify=True)
 
-    def set_targets(self, targets, passwords=None, busy=False, groups=None, root_order=()):
+    def set_targets(self, targets, passwords=None, busy=False, groups=None, root_order=(), *, batch_target_ids=None):
         """整批回放期间暂停绘制，避免每个单元格变更立即触发布局。"""
         # 父页面暂停绘制不等于本控件主动禁用，不能把继承状态永久写回。
         updates = not self.testAttribute(Qt.WA_ForceUpdatesDisabled)
@@ -656,6 +657,10 @@ class CrackTargetTable(QTreeWidget):
         was_sorted = self._sort_column
         self.setUpdatesEnabled(False)
         try:
+            if batch_target_ids is not None:
+                self._batch_target_ids = frozenset(batch_target_ids)
+            if not busy:
+                self._batch_target_ids = frozenset()
             self._apply_targets(targets, passwords, busy, groups, root_order)
         finally:
             self.setUpdatesEnabled(updates)
@@ -680,7 +685,7 @@ class CrackTargetTable(QTreeWidget):
         groups = tuple(groups or ())
         content = (targets, dict(passwords or {}), busy,
                    tuple(replace(group, expanded=False) for group in groups), tuple(root_order),
-                   self._sort_column, self._descending, tuple(self._preset_names.items()))
+                   self._sort_column, self._descending, tuple(self._preset_names.items()), self._batch_target_ids)
         if (self._items and getattr(self, "_structure", None) is not None
                 and content == getattr(self, "_rendered_content", None)):
             # 展开状态回放不重填叶节点，也不重算勾选、排序和选择。
@@ -773,9 +778,11 @@ class CrackTargetTable(QTreeWidget):
         self._rendered_content = content
 
     def _fill_row(self, row, target, password):
+        batch_running = target.status == "running" and target.target_id in self._batch_target_ids
+        tone = target.status if target.status in {"running", "cracked"} and not batch_running else ""
         values = (
             str(row + 1),
-            _STATUS_TEXT.get(target.status, target.status),
+            "批量跑包中" if batch_running else _STATUS_TEXT.get(target.status, target.status),
             target.ssid or "（未知信号）",
             target.bssid or "—",
             password if password else "未找到密码" if target.status == "exhausted" else _NO_PASSWORD,
@@ -795,8 +802,8 @@ class CrackTargetTable(QTreeWidget):
             if column == 0:
                 item.setTextAlignment(column, Qt.AlignCenter)
             item.setData(column, Qt.UserRole, target.target_id)
-            item.setData(column, Qt.UserRole + 1, target.status in {"running", "cracked"})
-            item.setData(column, _ROW_TONE_ROLE, target.status if target.status in {"running", "cracked"} else "")
+            item.setData(column, Qt.UserRole + 1, bool(tone))
+            item.setData(column, _ROW_TONE_ROLE, tone)
             if column == _PASSWORD_COLUMN:
                 item.setData(column, _REAL_PASSWORD_ROLE, password)
             if column == 1:

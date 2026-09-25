@@ -117,6 +117,7 @@ class CrackSnapshot:
     gpu_requested_cuda: bool = False
     rest_status: str = ""
     rest_can_hold: bool = False
+    batch_target_ids: Tuple[str, ...] = ()
 
 
 __all__ = [

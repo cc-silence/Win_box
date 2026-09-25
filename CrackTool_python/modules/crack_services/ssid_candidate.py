@@ -32,6 +32,11 @@ def result_password(value):
     return text
 
 
+def candidates_for_targets(targets):
+    """冻结表格中的有效名称，按原始字节去重排序，不受选择、隐私和行顺序影响。"""
+    return tuple(sorted({value for target in targets if (value := candidate_for_target(target))}))
+
+
 def dictionary_for_plan(plan):
     """为 GPU 写入单条十六进制候选，稳定路径供本项重试使用；不覆盖未知文件。"""
     value = plan.ssid_candidate

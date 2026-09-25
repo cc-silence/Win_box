@@ -481,7 +481,7 @@ class WordlistToolsService(QObject):
             target=resolved_targets[0] if data["operation"] == "compare" and resolved_targets else "",
             targets=resolved_targets if data["operation"] == "compare" else (),
             compare_inner_dedup=bool(data.get("compare_inner_dedup", False)) and data["operation"] == "compare",
-            dedup_prefer_large=bool(data.get("dedup_prefer_large", True)),
+            dedup_prefer_large=data["dedup_prefer_large"],
             save_removed=bool(data.get("save_removed", False)) and data["operation"] in ("auto", "merge", "compare", "filter"),
             performance=data["performance"],
             memory_mb=data["memory_mb"], split_mode=data["split_mode"],

@@ -324,7 +324,7 @@ class HashcatRunner:
             plan.exe, "--session", f"{plan.session_name}-{job_key}",
             "--restore-file-path", str(restore_file),
             "--potfile-path", str(plan.potfile),
-            "--status", "--status-timer", "2", "--logfile-disable", "--outfile", os.devnull,
+            "--status", "--status-timer", "2", "--logfile-disable", *self._output_arguments(),
             "--workload-profile", str(max(1, min(int(plan.workload or 3), 4))),
             "-m", mode_flag,
             plan.hash_file,
@@ -807,6 +807,9 @@ class HashcatRunner:
         except (OSError, ValueError):
             return False
         return False
+
+    def _output_arguments(self):
+        return ["--outfile", os.devnull]
 
     def _query_show(self, mode_flag):
         """用 --show 查询是否跑出；密码只返回内存，不记日志。"""

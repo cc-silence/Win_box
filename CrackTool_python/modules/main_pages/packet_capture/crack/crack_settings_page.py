@@ -572,6 +572,8 @@ class CrackSettingsPage(QWidget):
         self.cpu_core_combo.setEnabled(cpu)
         self.gpu_combo.setEnabled(not cpu)
         self.use_cuda.setEnabled(not cpu and not self.service.is_busy)
+        if hasattr(self, "gpu_dictionary_batch"):
+            self.gpu_dictionary_batch.setEnabled(not cpu)
 
     def _build_run_card(self, parent, root):
         card, layout = create_capture_card(parent, "跑包策略", "较高档位通常更快，也更占用电脑；还要使用其他软件时可调低。")
@@ -581,6 +583,11 @@ class CrackSettingsPage(QWidget):
         layout.addLayout(create_form_row(card, "GPU 性能档位", self.workload_combo,
             "只影响 GPU 跑包。还要使用电脑时选较低档位；电脑空闲、散热良好时可选较高档位，通常更快，但可能让电脑变卡、发热增加。CPU 模式请调整核心数。"))
         self.output_dir = QLineEdit(card)
+        self.gpu_dictionary_batch = QCheckBox("GPU 按字典批量跑包", card)
+        self.gpu_dictionary_batch.setObjectName("captureCheckBox")
+        self.gpu_dictionary_batch.setToolTip("仅用于 GPU：按预设、字典顺序，一次处理多个未完成信号，减少重复初始化。关闭时沿用原顺序；运行中修改从下次开始生效。")
+        layout.addWidget(self.gpu_dictionary_batch)
+        self.gpu_dictionary_batch.toggled.connect(lambda _checked: self.settingsChanged.emit())
         self.output_dir.setObjectName("captureLineEdit")
         self.output_dir_button = create_page_icon_button(card, ":/icons/images/icons/cil-folder-open.png", "选择跑包结果目录。")
         layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择基础目录后会自动使用其下的“跑包”文件夹。"))
@@ -678,11 +685,14 @@ class CrackSettingsPage(QWidget):
         blockers = [QSignalBlocker(widget) for widget in (
             self, self.compute_group, self.cpu_radio, self.gpu_radio, self.cpu_core_combo,
             self.gpu_combo, self.workload_combo, self.auto_open_dir, self.notify_on_cracked, self.use_cuda,
+            self.gpu_dictionary_batch,
         )]
         data = settings if isinstance(settings, dict) else {}
         from modules.config_services.capture_settings_manager import CaptureSettingsManager
         data = dict(data, **CaptureSettingsManager.normalize_gpu_settings(data))
         self.use_cuda.setChecked(data["use_cuda"])
+        self.gpu_dictionary_batch.setChecked(CaptureSettingsManager._bool(
+            data.get("gpu_dictionary_batch"), CaptureSettingsManager.DEFAULTS["crack"]["gpu_dictionary_batch"]))
         if self.settings_splitter is not None:
             self.settings_splitter.setSizes(data.get("settings_splitter_sizes", [825, 375]))
         try:
@@ -734,6 +744,7 @@ class CrackSettingsPage(QWidget):
             "gpu_identity": str(self.gpu_combo.currentData(Qt.UserRole + 1) or ""),
             "gpu_backend": str(self.gpu_combo.currentData(Qt.UserRole + 2) or ""),
             "workload": self.workload_combo.currentIndex() + 1,
+            "gpu_dictionary_batch": self.gpu_dictionary_batch.isChecked(),
             "cpu_threads": int(self.cpu_core_combo.currentData() or 0),
             "settings_splitter_sizes": self.settings_splitter.sizes() if self.settings_splitter else [825, 375],
             "output_dir": self.resource_picker.settings_manager.portable_crack_output_dir(self.output_dir.text()),

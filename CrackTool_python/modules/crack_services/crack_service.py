@@ -598,6 +598,8 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
         options.update(CaptureSettingsManager.normalize_dictionary_presets(options))
         options["try_ssid_password"] = CaptureSettingsManager._bool(options.get("try_ssid_password"), True)
         options["preset_sequential"] = CaptureSettingsManager._bool(options.get("preset_sequential"), True)
+        options["gpu_dictionary_batch"] = CaptureSettingsManager._bool(
+            options.get("gpu_dictionary_batch"), CaptureSettingsManager.DEFAULTS["crack"]["gpu_dictionary_batch"])
         self.update_preferences(options)
         cpu_only = options.get("compute_mode") == "cpu"
         exe = self.resolve_exe(options.get("hashcat_path", ""))
@@ -619,7 +621,9 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
             return False
         selected_presets = set(options["selected_dictionary_presets"])
         from .ssid_candidate import candidate_for_target
-        has_name = options["try_ssid_password"] and any(candidate_for_target(self.snapshot.targets[i]) for i in pending)
+        name_targets = (self.snapshot.targets if options["gpu_dictionary_batch"] and not cpu_only
+                        else (self.snapshot.targets[i] for i in pending))
+        has_name = options["try_ssid_password"] and any(candidate_for_target(target) for target in name_targets)
         if not selected_presets and not str(options.get("mask", "") or "").strip() and not has_name:
             self.messageGenerated.emit("没有勾选字典预设，请在跑包侧栏至少勾选一个预设。", "warning")
             return False
@@ -869,6 +873,27 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
     # ---------------- worker 回调（主线程） ----------------
 
     def _on_progress(self, payload):
+        if "batch_ids" in payload and set(payload["batch_ids"]) != set(self.snapshot.batch_target_ids):
+            return
+        if payload.get("event") == "batch_started":
+            ids = tuple(payload["target_ids"])
+            self._batch_elapsed_base = {t.target_id: t.elapsed_seconds for t in self.snapshot.targets if t.target_id in ids}
+            self._on_target_started(ids[0])
+            progress = replace(self.snapshot.progress, job_index=payload.get("job_index", 0),
+                               job_total=payload.get("job_total", 0))
+            self.snapshot = replace(self.snapshot, batch_target_ids=ids, progress=progress, targets=tuple(
+                replace(t, status="running", progress=progress) if t.target_id in ids else t
+                for t in self.snapshot.targets))
+            self._persist_targets()
+            self.snapshotChanged.emit(self.snapshot)
+            return
+        if payload.get("event") == "batch_finished":
+            ids = self.snapshot.batch_target_ids
+            self.snapshot = replace(self.snapshot, batch_target_ids=(), targets=tuple(
+                replace(t, status="waiting", elapsed_seconds=getattr(self, "_batch_elapsed_base", {}).get(t.target_id, 0) + self.target_elapsed())
+                if t.target_id in ids and t.status in {"running", "interrupted"} else t for t in self.snapshot.targets))
+            self.snapshotChanged.emit(self.snapshot)
+            return
         if payload.get("event") == "rest_status":
             self.snapshot = replace(self.snapshot, rest_status=str(payload.get("text", "")),
                                     rest_can_hold=bool(payload.get("can_hold")))
@@ -909,8 +934,11 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
                 if snapshot.progress.phase_id == "compute" or snapshot.progress.phase_id.endswith(":compute"):
                     self._compute_started_at = now
             targets = tuple(replace(target, status="interrupted" if paused and target.processed else "running",
-                                    elapsed_seconds=self.target_elapsed(now))
-                            if index == snapshot.current_index else target for index, target in enumerate(snapshot.targets))
+                                    elapsed_seconds=self.target_elapsed(now) +
+                                    (getattr(self, "_batch_elapsed_base", {}).get(target.target_id, 0) if snapshot.batch_target_ids else 0))
+                            if (target.target_id in snapshot.batch_target_ids and target.status not in {"cracked", "exhausted", "failed"})
+                            or (not snapshot.batch_target_ids and index == snapshot.current_index)
+                            else target for index, target in enumerate(snapshot.targets))
             self.snapshot = replace(snapshot, task_state="paused" if paused else "running", targets=targets)
             self._persist_targets()
             self.snapshotChanged.emit(self.snapshot)
@@ -981,12 +1009,15 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
             progress = replace(progress, average_speed=parsed[0])
         targets = list(snapshot.targets)
         first_work = False
-        if 0 <= snapshot.current_index < len(targets):
-            target = targets[snapshot.current_index]
+        active_indexes = ([i for i, t in enumerate(targets) if t.target_id in snapshot.batch_target_ids and t.status == "running"]
+                          if snapshot.batch_target_ids else [snapshot.current_index] if 0 <= snapshot.current_index < len(targets) else [])
+        for active_index in active_indexes:
+            target = targets[active_index]
             worked = bool(payload.get("worked")) or (phase.endswith(":compute") and has_counter and progress.current > 0)
-            first_work = worked and not target.processed
-            targets[snapshot.current_index] = replace(targets[snapshot.current_index], progress=progress,
-                elapsed_seconds=active_time, processed=target.processed or worked)
+            first_work = first_work or worked and not target.processed
+            base = getattr(self, "_batch_elapsed_base", {}).get(target.target_id, 0) if snapshot.batch_target_ids else 0
+            targets[active_index] = replace(target, progress=progress,
+                elapsed_seconds=base + active_time, processed=target.processed or worked)
         self.snapshot = replace(snapshot, progress=progress, targets=tuple(targets))
         if first_work:
             self._persist_targets()
@@ -1029,7 +1060,7 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
         targets[index] = replace(targets[index], status="running", progress=progress, elapsed_seconds=0,
                                  result_file="", note="", found_dictionary="")
         self.snapshot = replace(self.snapshot, current_index=int(index), targets=tuple(targets),
-                                progress=progress, started_at=self._target_started_at)
+                                progress=progress, started_at=self._target_started_at, batch_target_ids=())
         self._persist_targets()
         self.snapshotChanged.emit(self.snapshot)
 
@@ -1046,7 +1077,8 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
         cancelled = (payload.get("cancelled") or self.snapshot.task_state == "stopping"
                      or self._shutting_down)
         if current.status == "running" and self._target_started_at:
-            current = replace(current, elapsed_seconds=self.target_elapsed())
+            base = getattr(self, "_batch_elapsed_base", {}).get(current.target_id, 0) if self.snapshot.batch_target_ids else 0
+            current = replace(current, elapsed_seconds=base + self.target_elapsed())
         current = replace(current, progress=replace(current.progress, indeterminate=False, guess=""),
                           processed=current.processed or bool(payload.get("worked")))
         if payload.get("cracked"):
@@ -1179,7 +1211,7 @@ class CrackService(QObject, TargetGroupsMixin, HistoryDeliveryMixin):
             worker.deleteLater()
         final = CrackTaskState.FAILED if failed or storage_failed or failed_jobs else CrackTaskState.IDLE
         self.snapshot = replace(
-            self.snapshot, task_state=final.value, rest_status="", rest_can_hold=False,
+            self.snapshot, task_state=final.value, rest_status="", rest_can_hold=False, batch_target_ids=(),
             progress=replace(self.snapshot.progress, indeterminate=False, guess=""), started_at=0.0, current_index=-1,
             last_error=str(self._state_error or payload.get("error") or self.snapshot.last_error),
         )
@@ -1277,6 +1309,7 @@ class _CrackQueueWorker(QObject):
         self._exe = exe
         self._indexes = list(indexes)
         self._targets = tuple(service.snapshot.targets[index] for index in indexes)
+        self._name_targets = service.snapshot.targets
         self._dictionaries = list(dictionaries)
         self._mask = mask
         self._options = dict(options)
@@ -1339,6 +1372,27 @@ class _CrackQueueWorker(QObject):
             from .dictionary_completion import DictionaryCompletion
             from .dictionary_availability import path_key
             plans = [self._build_plan(target, index) for target, index in zip(self._targets, self._indexes)]
+            batched = bool(self._options.get("gpu_dictionary_batch") and plans and not plans[0].cpu_only)
+            from .ssid_candidate import candidates_for_targets
+            batch_names = (candidates_for_targets(self._name_targets)
+                           if batched and self._options.get("try_ssid_password") else ())
+            from .gpu_batch_results import BatchSession, receipt_for
+            batch_session = BatchSession(self._service.work_dir(), self._exe, self.message.emit)
+            if self._exe and Path(self._exe).is_file():
+                batch_session.recover()
+            retained = []
+            for target, target_index, plan in zip(self._targets, self._indexes, plans):
+                recovered = receipt_for(plan, target.target_id)
+                if recovered is None:
+                    retained.append((target, target_index, plan))
+                else:
+                    self._cracked += 1
+                    self.targetDone.emit(dict(recovered, target_id=target.target_id, index=target_index, hash_file=target.hash_file))
+            self._targets = tuple(item[0] for item in retained)
+            self._indexes = [item[1] for item in retained]
+            plans = [item[2] for item in retained]
+            if not plans:
+                return
             completed, sources = [], []
             for source in self._dictionaries:
                 name = source["path"] if isinstance(source, dict) else source
@@ -1349,7 +1403,7 @@ class _CrackQueueWorker(QObject):
                 else:
                     sources.append(source)
             report = preflight_sources(sources, self._cancel)
-            report["has_ssid_candidates"] = any(plan.ssid_candidate for plan in plans)
+            report["has_ssid_candidates"] = bool(batch_names) or any(plan.ssid_candidate for plan in plans)
             report["paths"] = tuple(dict.fromkeys((*completed, *report["paths"])))
             report["roots"].update({path_key(path): (path_key(path),) for path in completed})
             self._source_roots = report["roots"]
@@ -1361,8 +1415,11 @@ class _CrackQueueWorker(QObject):
                 raise InterruptedError()
             if not self._dictionaries and not self._mask and not report["has_ssid_candidates"]:
                 raise ValueError("没有可读取的字典，无法启动。请修复路径或权限，或启用可用字典后重试。")
-            rounds = self._build_preset_rounds(self._dictionaries)
-            if rounds:
+            rounds = self._build_preset_rounds(self._dictionaries, force=batched)
+            if batched:
+                from .gpu_batch_queue import run_gpu_batches
+                run_gpu_batches(self, recovery, plans, rounds, batch_session, name_candidates=batch_names)
+            elif rounds:
                 self._run_preset_rounds(recovery, plans, rounds)
             else:
                 for position, index in enumerate(self._indexes):
@@ -1561,14 +1618,14 @@ class _CrackQueueWorker(QObject):
             self._failed += 1
         self.targetDone.emit(box)
 
-    def _build_preset_rounds(self, dictionaries):
+    def _build_preset_rounds(self, dictionaries, force=False):
         """按运行时最新勾选状态生成逐轮预设列表。
 
         只有当前仍在勾选列表里的预设参与；未勾选、分支为空或全部字典被排除的
         预设直接不进队列。返回 [(预设ID, 预设名, [可用字典])]。
         """
         rounds = []
-        if not self._options.get("preset_sequential"):
+        if not force and not self._options.get("preset_sequential"):
             return rounds
         from .dictionary_availability import path_key
         selected = set(self._options.get("selected_dictionary_presets", ()))

@@ -66,6 +66,105 @@ class CrackUiTests(unittest.TestCase):
         self.app.processEvents()
         return page
 
+    def test_gpu_batch_preference_and_batch_progress(self):
+        settings = self.manager.normalize({})["crack"]
+        page = self.page(settings)
+        form = page._load_page("settings")
+        self.assertTrue(form.gpu_dictionary_batch.isChecked())
+        self.assertTrue(form.collect_settings()["gpu_dictionary_batch"])
+        self.assertEqual(form.workload_combo.currentIndex(), 2)
+        form.cpu_radio.setChecked(True)
+        form._refresh_compute_enabled()
+        self.assertFalse(form.gpu_dictionary_batch.isEnabled())
+        form.gpu_radio.setChecked(True)
+        form._refresh_compute_enabled()
+        self.assertTrue(form.gpu_dictionary_batch.isEnabled())
+        target = self.service.snapshot.targets[0]
+        snapshot = replace(self.service.snapshot, batch_target_ids=(target.target_id, "second"))
+        page.work_page.apply_snapshot(snapshot)
+        self.assertIn("2", page.work_page._status_values["target"].text())
+        self.assertNotIn(target.ssid, page.work_page._status_values["target"].text())
+        for index, remaining in ((1, "2"), (2, "1"), (3, "0")):
+            progress = replace(snapshot.progress, job_index=index, job_total=3)
+            page.work_page.apply_snapshot(replace(snapshot, progress=progress))
+            self.assertEqual(page.work_page._status_values["total"].text(), "3")
+            self.assertEqual(page.work_page._status_values["remain"].text(), remaining)
+
+    def test_gpu_batch_row_presentation_and_transitions(self):
+        from .crack_target_table import _ROW_TONE_ROLE
+        from PySide6.QtWidgets import QStyleOptionViewItem
+        from PySide6.QtGui import QPalette
+
+        targets = tuple(CrackTarget(target_id=str(i), hash_file=f"synthetic-{i}",
+                                    ssid=f"Synthetic {i}", status="running") for i in range(2))
+        self.service.snapshot = replace(self.service.snapshot, targets=targets, current_index=0)
+        page = self.page({"hashcat_path": ""})
+        work, table = page.work_page, page.work_page.targets
+        styles = CapturePageStyleManager(SimpleNamespace(scale_manager=None))
+
+        def apply(ids, rows=targets, state="running"):
+            self.service.snapshot = replace(self.service.snapshot, targets=rows,
+                                           batch_target_ids=ids, task_state=state)
+            work.apply_snapshot(self.service.snapshot)
+            self.app.processEvents()
+
+        for light in (False, True):
+            page.setStyleSheet(styles._capture_stylesheet(light))
+            table.set_light_theme(light)
+            apply(())
+            self.assertEqual(table._items["0"].text(1), "跑包中")
+            self.assertEqual(table._items["0"].data(1, _ROW_TONE_ROLE), "running")
+            for state in ("running", "paused", "running"):
+                apply(("0", "1"), state=state)
+                for identity in ("0", "1"):
+                    item = table._items[identity]
+                    self.assertEqual(item.text(1), "批量跑包中")
+                    for column in range(table.columnCount()):
+                        self.assertEqual(item.data(column, _ROW_TONE_ROLE), "")
+                        self.assertFalse(item.data(column, Qt.UserRole + 1))
+                    option = QStyleOptionViewItem()
+                    option.initFrom(table)
+                    table.itemDelegate().initStyleOption(option, table.indexFromItem(item, 1))
+                    self.assertNotEqual(option.backgroundBrush, table._running_palette.palette().brush(QPalette.Window))
+                self.assertIn("2", work._status_values["target"].text())
+            apply(("0", "1"), tuple(replace(t, status="interrupted", processed=True) for t in targets), "paused")
+            self.assertEqual(table._items["0"].text(1), "未跑完")
+            self.assertEqual(table._items["0"].data(1, _ROW_TONE_ROLE), "")
+            apply(("0", "1"))
+            # Replays caused by sorting/privacy retain batch presentation.
+            table.set_targets(table._targets, busy=True)
+            self.assertEqual(table._items["0"].text(1), "批量跑包中")
+            apply(("1",))
+            self.assertEqual(table._items["0"].data(1, _ROW_TONE_ROLE), "running")
+            self.assertEqual(table._items["1"].data(1, _ROW_TONE_ROLE), "")
+            apply(("0", "1"), (replace(targets[0], status="cracked"), targets[1]))
+            self.assertEqual(table._items["0"].text(1), "已跑出")
+            self.assertEqual(table._items["0"].data(1, _ROW_TONE_ROLE), "cracked")
+            self.assertEqual(table._items["1"].text(1), "批量跑包中")
+            for status in ("exhausted", "interrupted"):
+                apply((), tuple(replace(t, status=status) for t in targets), "idle")
+                self.assertFalse(table._batch_target_ids)
+                self.assertEqual(table._items["1"].data(1, _ROW_TONE_ROLE), "")
+                self.assertNotEqual(table._items["1"].text(1), "批量跑包中")
+        self.assertEqual(tuple(t.status for t in targets), ("running", "running"))
+
+    def test_wordlist_defaults_prefer_small_and_keep_saved_choice(self):
+        settings = self.manager.normalize({})["crack"]
+        self.assertFalse(settings["wordlist_tools"]["dedup_prefer_large"])
+        page = self.page(settings)
+        form = page._load_page("tools")
+        self.assertTrue(form.dedup_keep_small.isChecked())
+        self.assertFalse(form.dedup_keep_large.isChecked())
+        self.assertFalse(form.collect_preferences()["dedup_prefer_large"])
+        settings["wordlist_tools"]["dedup_prefer_large"] = True
+        self.manager.save({"crack": settings})
+        restored = self.manager.load()["crack"]["wordlist_tools"]
+        self.assertTrue(restored["dedup_prefer_large"])
+        self.service.wordlist_tools.set_preferences(restored)
+        form._load_preferences()
+        self.assertTrue(form.dedup_keep_large.isChecked())
+        self.assertFalse(form.dedup_keep_small.isChecked())
+
     def wait_dictionary_import(self, form):
         """等待真实后台枚举，旧交互回归明确选择全部导入。"""
         from PySide6.QtCore import QEventLoop, QTimer

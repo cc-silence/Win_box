@@ -65,6 +65,7 @@ class CrackWorkPage(QWidget):
         self._rendered_targets = None
         self._source_targets = None
         self._rendered_busy = None
+        self._rendered_batch_ids = frozenset()
         self._rendered_groups = None
         self._rendered_root_order = None
         self._secrets = {}
@@ -294,12 +295,15 @@ class CrackWorkPage(QWidget):
                 for target in snapshot.targets
             }
         busy = self.service.is_busy
+        batch_ids = frozenset(snapshot.batch_target_ids) if busy else frozenset()
         self.targets._maintenance_only = self.service.target_cleanup_only
         if (table_targets != self._rendered_targets or busy != self._rendered_busy or snapshot.groups != self._rendered_groups
-                or snapshot.root_order != self._rendered_root_order):
-            self.targets.set_targets(table_targets, self._secrets, busy, snapshot.groups, snapshot.root_order)
+                or snapshot.root_order != self._rendered_root_order or batch_ids != self._rendered_batch_ids):
+            self.targets.set_targets(table_targets, self._secrets, busy, snapshot.groups, snapshot.root_order,
+                                     batch_target_ids=batch_ids)
             self._rendered_targets = table_targets
             self._rendered_busy = busy
+            self._rendered_batch_ids = batch_ids
             self._rendered_groups = snapshot.groups
             self._rendered_root_order = snapshot.root_order
         active = snapshot.targets[snapshot.current_index].hash_file if 0 <= snapshot.current_index < len(snapshot.targets) else ""
@@ -314,6 +318,8 @@ class CrackWorkPage(QWidget):
         if busy:
             shown = replace(shown, progress=snapshot.progress)
         name = mask_text(display.ssid or "（未知信号）", self.targets.display_mask_state()["mask_ssid_column"]) if display else "—"
+        if busy and snapshot.batch_target_ids:
+            name = f"GPU 批量：{len(snapshot.batch_target_ids)} 个信号"
         self._status_values["target"].setText(name)
         self._status_values["target"].setToolTip(name)
         bar_progress = shown.progress
