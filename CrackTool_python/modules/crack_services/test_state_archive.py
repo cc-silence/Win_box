@@ -1,13 +1,47 @@
 """Crash/corruption recovery tests using isolated synthetic records only."""
 import json
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from .state_store import CrackStateStore
-from .state_archive import StateArchive
+from .state_archive import StateArchive, digest
+
+
+class ArchiveReadTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.archive = StateArchive(Path(temporary.name) / "state.json", lambda data: data)
+        self.archive.root.mkdir()
+        self.path = self.archive.root / "small.json"
+        self.raw = b'{"synthetic":true}'
+        self.path.write_bytes(self.raw)
+
+    def test_small_record_read_does_not_allocate_maximum_buffer(self):
+        tracemalloc.start()
+        try:
+            value = self.archive._read(self.path, digest(self.raw))
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(value, {"synthetic": True})
+        self.assertLess(peak, 1024 * 1024)
+
+    def test_oversized_file_is_rejected(self):
+        self.archive.MAX_BYTES = len(self.raw) - 1
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            self.archive._read(self.path, digest(self.raw))
+
+    def test_file_growth_or_truncation_is_rejected(self):
+        for size in (len(self.raw) - 1, len(self.raw) + 1):
+            with self.subTest(size=size), patch(
+                    "os.fstat", return_value=SimpleNamespace(st_size=size)):
+                with self.assertRaisesRegex(ValueError, "changed during read"):
+                    self.archive._read(self.path, digest(self.raw))
 
 
 class StateArchiveTests(unittest.TestCase):

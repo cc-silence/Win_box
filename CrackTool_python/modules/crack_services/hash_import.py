@@ -28,7 +28,21 @@ from modules.platform_services.owned_cache import checked_path
 _CAP_SUFFIXES = {".cap", ".pcap", ".pcapng"}
 _HASH_SUFFIXES = {".22000", ".hc22000"}
 _HCCAPX_SUFFIXES = {".hccapx"}
-_ALL_SUFFIXES = _CAP_SUFFIXES | _HASH_SUFFIXES | _HCCAPX_SUFFIXES
+_WKP_SUFFIXES = {".wkp"}
+_ALL_SUFFIXES = _CAP_SUFFIXES | _HASH_SUFFIXES | _HCCAPX_SUFFIXES | _WKP_SUFFIXES
+
+_WKP_RECORD_SIZE = 2622
+_WKP_MAGIC = b"CPWE"
+_WKP_ESSID = 0x520
+_WKP_ESSID_LENGTH = 0x540
+_WKP_KEY_VERSION = 0x544
+_WKP_EAPOL_LENGTH = 0x548
+_WKP_AP = 0x514
+_WKP_STA = 0x51A
+_WKP_ANONCE = 0x54C
+_WKP_SNONCE = 0x56C
+_WKP_EAPOL = 0x58C
+_WKP_MIC = 0x68C
 
 _BSSID_RE = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}")
 
@@ -79,7 +93,7 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_
     落这里，ASCII 命名）；output_dir 是用户结果根目录；ssid_map 是
     {源文件绝对路径: 信号名}，cap 类文件转 22000 离不开 SSID，缺失直接拒收。
     cap/pcap/pcapng 先走本地 EAPOL 结构分析，无可跑包组合（none/partial）
-    直接拒收并记因；22000 校验复制，hccapx 转为 22000。返回 (targets, notes)，notes 是
+    直接拒收并记因；22000 校验复制，hccapx/wkp 转为 22000。返回 (targets, notes)，notes 是
     逐文件的用户可读说明；密码永不进返回与日志。
     """
 
@@ -136,6 +150,8 @@ def import_handshake_files(paths, work_dir, output_dir, ssid_map=None, existing_
                                              (unverified_captures or {}).get(str(source)), cancel_event)
                 elif suffix in _HCCAPX_SUFFIXES:
                     target = _import_hccapx(source, stage, order)
+                elif suffix in _WKP_SUFFIXES:
+                    target = _import_wkp(source, stage, order, cancel_event)
                 else:
                     target = _import_copy(source, stage, order, ".22000", "22000")
                 records = read_hash_records(Path(target.hash_file)) if target is not None else ()
@@ -399,6 +415,90 @@ def _import_hccapx(source, work, order):
         note += "文件末尾不足一条记录的零头已忽略。"
     return CrackTarget(hash_file=str(out), source=str(source), mode="22000",
                        ssid=names, bssid=_flat_to_bssid(first_ap.hex()), note=note)
+
+
+def _wkp_message_pair(eapol, number):
+    """Return an HCCAPX-compatible pair code for a validated EAPOL-Key frame."""
+
+    if len(eapol) < 99 or eapol[1] != 3:
+        raise RuntimeError(f"第 {number} 条 EAPOL 类型或长度无效。")
+    key_info = int.from_bytes(eapol[5:7], "big")
+    acknowledged = bool(key_info & 0x0080)
+    installed = bool(key_info & 0x0040)
+    secured = bool(key_info & 0x0200)
+    if acknowledged:
+        if installed:
+            # M3 is sent by the AP. The current 22000 admission path only accepts
+            # client EAPOL frames because it cannot safely infer a missing SNonce.
+            raise RuntimeError(f"第 {number} 条只包含 M3 类 AP EAPOL，无法安全转换，请导出包含 M2/M4 的 WKP。")
+        raise RuntimeError(f"第 {number} 条只包含 M1，缺少客户端 MIC，无法用于跑包。")
+    return 0x81 if secured else 0x80
+
+
+def _convert_wkp_record(record, number):
+    """Convert one fixed-size EWSA project record through the shared HCCAPX validator."""
+
+    if len(record) != _WKP_RECORD_SIZE:
+        raise RuntimeError(f"第 {number} 条不足 {_WKP_RECORD_SIZE} 字节，文件可能截断。")
+    if record[:4] != _WKP_MAGIC:
+        raise RuntimeError(f"第 {number} 条签名不是 CPWE，不是受支持的 EWSA WKP 记录。")
+    ssid_length = record[_WKP_ESSID_LENGTH]
+    if not 1 <= ssid_length <= 32:
+        raise RuntimeError(f"第 {number} 条信号名长度 {ssid_length} 无效。")
+    ssid = record[_WKP_ESSID:_WKP_ESSID + ssid_length]
+    eapol_length = int.from_bytes(record[_WKP_EAPOL_LENGTH:_WKP_EAPOL_LENGTH + 4], "little")
+    if not 99 <= eapol_length <= 256:
+        raise RuntimeError(f"第 {number} 条 EAPOL 长度 {eapol_length} 无效。")
+    eapol = record[_WKP_EAPOL:_WKP_EAPOL + eapol_length]
+    if int.from_bytes(eapol[2:4], "big") + 4 != eapol_length:
+        raise RuntimeError(f"第 {number} 条 EAPOL 长度字段与记录不一致。")
+    pair = _wkp_message_pair(eapol, number)
+    packed = struct.pack(
+        "<4sIBB32sB16s6s32s6s32sH256s",
+        b"HCPX", 4, pair, ssid_length, ssid.ljust(32, b"\0"),
+        record[_WKP_KEY_VERSION], record[_WKP_MIC:_WKP_MIC + 16],
+        record[_WKP_AP:_WKP_AP + 6], record[_WKP_ANONCE:_WKP_ANONCE + 32],
+        record[_WKP_STA:_WKP_STA + 6], record[_WKP_SNONCE:_WKP_SNONCE + 32],
+        eapol_length, eapol.ljust(256, b"\0"),
+    )
+    return _convert_hccapx_record(packed, 0, number)
+
+
+def _import_wkp(source, work, order, cancel_event=None):
+    """Convert EWSA WKP records to the shared 22000 representation."""
+
+    size = source.stat().st_size
+    if size <= 0 or size % _WKP_RECORD_SIZE:
+        raise RuntimeError(f"WKP 文件大小不是 {_WKP_RECORD_SIZE} 字节记录的整数倍，文件可能损坏。")
+    lines, name, skipped = [], "", []
+    first_ap = b""
+    output_bytes = 0
+    with source.open("rb") as handle:
+        for number in range(1, size // _WKP_RECORD_SIZE + 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("WKP 导入已取消，未添加信号。")
+            record = handle.read(_WKP_RECORD_SIZE)
+            try:
+                line, record_name, ap = _convert_wkp_record(record, number)
+            except RuntimeError as exc:
+                skipped.append(str(exc))
+                continue
+            output_bytes += len(line) + 1
+            if len(lines) >= 20000 or output_bytes > 8 * 1024 * 1024:
+                raise RuntimeError("WKP 转换结果超过 20000 条或 8 MiB，请拆分后导入。")
+            lines.append(line)
+            name = name or record_name
+            first_ap = first_ap or ap
+    if not lines:
+        reason = skipped[0] if skipped else "没有完整记录"
+        raise RuntimeError(f"WKP 记录全部无效（{reason}），原文件未修改。")
+    out = work / _ascii_work_name(order, ".22000")
+    out.write_text("\n".join(lines) + "\n", encoding="ascii")
+    note = "WKP 已转换为 22000。"
+    if skipped:
+        note += f"{len(skipped)} 条记录无效已跳过（{skipped[0]}）。"
+    return CrackTarget(hash_file=str(out), source=str(source), mode="22000",
+                       ssid=name, bssid=_flat_to_bssid(first_ap.hex()), note=note)
 
 
 def _flat_to_bssid(text):

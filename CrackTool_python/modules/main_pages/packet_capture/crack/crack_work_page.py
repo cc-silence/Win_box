@@ -1,5 +1,6 @@
 """跑包工作页：状态格、目标列表、进度、猜测行、信息窗与右侧工具栏。"""
 
+import time
 from dataclasses import replace
 
 from PySide6.QtCore import QEvent, Qt, Signal, QTimer
@@ -184,6 +185,7 @@ class CrackWorkPage(QWidget):
         self._elapsed_timer = QTimer(self)
         self._elapsed_timer.setInterval(1000)
         self._elapsed_timer.timeout.connect(self._tick_elapsed)
+        self._last_table_refresh = 0.0
         service.snapshotChanged.connect(self.apply_snapshot)
         self.apply_snapshot(service.snapshot)
 
@@ -284,8 +286,9 @@ class CrackWorkPage(QWidget):
         if snapshot.targets is self._source_targets and self._rendered_targets is not None:
             table_targets = self._rendered_targets
         else:
-            table_targets = tuple(replace(target, progress=CrackProgress(), elapsed_seconds=0) for target in snapshot.targets)
-            self._source_targets = snapshot.targets
+            table_targets = tuple(replace(target, progress=CrackProgress(
+                title=target.progress.title if target.status == "waiting" else ""), elapsed_seconds=0)
+                for target in snapshot.targets)
         if table_targets != self._rendered_targets:
             previous = {t.hash_file: (t.status, t.result_file) for t in (self._rendered_targets or ())}
             self._secrets = {
@@ -297,10 +300,22 @@ class CrackWorkPage(QWidget):
         busy = self.service.is_busy
         batch_ids = frozenset(snapshot.batch_target_ids) if busy else frozenset()
         self.targets._maintenance_only = self.service.target_cleanup_only
-        if (table_targets != self._rendered_targets or busy != self._rendered_busy or snapshot.groups != self._rendered_groups
-                or snapshot.root_order != self._rendered_root_order or batch_ids != self._rendered_batch_ids):
+        table_dirty = (table_targets != self._rendered_targets or busy != self._rendered_busy or snapshot.groups != self._rendered_groups
+                or snapshot.root_order != self._rendered_root_order or batch_ids != self._rendered_batch_ids)
+        if table_dirty and busy and busy == self._rendered_busy:
+            # 忙时突发完成节流：250ms内表格最多刷一次；进度条、状态格不受影响。
+            # 忙闲翻转（开始/结束）与分组变化不受节流，终局必刷一次。
+            now = time.monotonic()
+            if now - self._last_table_refresh < 0.25:
+                table_dirty = False
+            else:
+                self._last_table_refresh = now
+        if table_dirty:
             self.targets.set_targets(table_targets, self._secrets, busy, snapshot.groups, snapshot.root_order,
                                      batch_target_ids=batch_ids)
+            # 只有真正重绘后才推进来源缓存：被节流时保留旧缓存，
+            # 下一次快照仍按真实状态重建，终局不会停在“跑包中”。
+            self._source_targets = snapshot.targets
             self._rendered_targets = table_targets
             self._rendered_busy = busy
             self._rendered_batch_ids = batch_ids

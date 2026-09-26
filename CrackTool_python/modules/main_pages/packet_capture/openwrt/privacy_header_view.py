@@ -1,7 +1,7 @@
 """带眼睛开关的表头；只管画眼睛和点眼睛，不碰排序逻辑。"""
 
-from PySide6.QtCore import Qt, QRect, Signal, QEvent
-from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtCore import Qt, QRect, QPointF, Signal, QEvent
+from PySide6.QtGui import QColor, QFont, QPalette, QPolygonF, QPainter
 from PySide6.QtWidgets import QHeaderView, QToolTip, QStyle, QStyleOptionHeader
 from modules.icon_utils import get_visibility_icon
 from modules.ui_scale_manager import UiScaleManager
@@ -68,7 +68,10 @@ class PrivacyHeaderView(QHeaderView):
         """沿用主题表头绘制，标题省略范围避开眼睛槽。"""
         if logicalIndex not in self._eye_sections:
             painter.save()
-            super().paintSection(painter, rect, logicalIndex)
+            if self.isSortIndicatorShown() and logicalIndex == self.sortIndicatorSection():
+                self._paint_sorted_section(painter, rect, logicalIndex)
+            else:
+                super().paintSection(painter, rect, logicalIndex)
             painter.restore()
             return
         painter.save()
@@ -97,6 +100,31 @@ class PrivacyHeaderView(QHeaderView):
         icon_rect.moveCenter(eye.center())
         get_visibility_icon(self.is_masked(logicalIndex), color).paint(painter, icon_rect)
         painter.restore()
+
+    def _paint_sorted_section(self, painter, rect, section):
+        # Keep native header geometry; draw the indicator with the theme color.
+        option = QStyleOptionHeader()
+        self.initStyleOption(option)
+        self.initStyleOptionForIndex(option, section)
+        option.rect = rect
+        font = self.model().headerData(section, self.orientation(), Qt.FontRole)
+        painter.setFont(font if isinstance(font, QFont) else self.font())
+        self.style().drawControl(QStyle.CE_HeaderSection, option, painter, self)
+        self.style().drawControl(QStyle.CE_HeaderLabel, option, painter, self)
+        arrow = self.style().subElementRect(QStyle.SE_HeaderArrow, option, self)
+        scale = UiScaleManager.for_widget(self)
+        width = min(scale.px(9), arrow.width())
+        height = min(scale.px(5), arrow.height())
+        cx, cy = arrow.center().x(), arrow.center().y()
+        direction = 1 if self.sortIndicatorOrder() == Qt.AscendingOrder else -1
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self._eye_color)
+        painter.drawPolygon(QPolygonF([
+            QPointF(cx - width / 2, cy + direction * height / 2),
+            QPointF(cx + width / 2, cy + direction * height / 2),
+            QPointF(cx, cy - direction * height / 2),
+        ]))
 
     def viewportEvent(self, event):
         """眼睛区域明确提示当前可执行的显示/隐藏动作。"""

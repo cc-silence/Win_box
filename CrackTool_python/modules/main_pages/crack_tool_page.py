@@ -64,7 +64,6 @@ class CrackToolPage(QFrame):
         self.crack_service.presetsCompleted.connect(self._show_presets_completed_notice)
         self.crack_service.taskFinishedNotice.connect(self._show_crack_result_notice)
         self.crack_service.passwordFound.connect(self._show_crack_password)
-        self.crack_service.targetsChanged.connect(self._save_crack_settings)
         self.crack_service.resultDirectoryRequested.connect(self._open_crack_result_directory)
 
         self.root_layout.addWidget(self.crack_tab)
@@ -249,7 +248,7 @@ class CrackToolPage(QFrame):
     def _import_crack_files(self):
         """选择握手文件并导入；cap 信号名先按包内信标自动识别，缺失才弹窗。
 
-        22000/hccapx 的信号名就在文件内容里，无需确认；主线程只做轻量预扫，
+        22000/hccapx/wkp 的信号名就在文件内容里，无需确认；主线程只做轻量预扫，
         重活仍进后台。
         """
 
@@ -357,7 +356,6 @@ class CrackToolPage(QFrame):
             (self.crack_service.presetsCompleted, self._show_presets_completed_notice),
             (self.crack_service.taskFinishedNotice, self._show_crack_result_notice),
             (self.crack_service.passwordFound, self._show_crack_password),
-            (self.crack_service.targetsChanged, self._save_crack_settings),
             (self.crack_service.resultDirectoryRequested, self._open_crack_result_directory),
         )
         for signal, slot in connections:

@@ -42,26 +42,12 @@ class HistoryTargetTable(CrackTargetTable):
         finally:
             menu.deleteLater()
 
-    def _sort_clicked(self, column):
-        if column not in (1, 4):
-            return
-        self._descending = not self._descending if column == self._sort_column else False
-        self._sort_column = column
-        self.header().setSortIndicator(column, Qt.DescendingOrder if self._descending else Qt.AscendingOrder)
-        self.header().setSortIndicatorShown(True)
-        key = (lambda target: target.status) if column == 1 else (
-            lambda target: bool(self._passwords.get(target.target_id)))
-        targets = sorted(self._targets, key=key, reverse=self._descending)
-        loose = iter(target.target_id for target in targets if not target.group_id)
-        groups = {group.group_id for group in self._groups}
-        roots = tuple(identity if identity in groups else next(loose) for identity in self._root_order)
-        self.set_targets(targets, self._passwords, groups=self._groups, root_order=roots)
-
-
 class CrackHistoryPage(QWidget):
     def __init__(self, service, parent=None):
         super().__init__(parent)
         self.history = service.history
+        self._history_dirty = True
+        self._history_key = None
         self.light_theme = detect_light_theme(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -85,6 +71,16 @@ class CrackHistoryPage(QWidget):
         self.refresh()
 
     def refresh(self):
+        if not self.isVisible():
+            self._history_dirty = True
+            return
+        # 跑包中每次提交都会广播，内容无变化时跳过整表重建。
+        key = (self.history.sequence, len(self.history.records), len(self.history.groups),
+               self.history.error or "", tuple(self.history.root_order))
+        if not self._history_dirty and key == self._history_key:
+            return
+        self._history_dirty = False
+        self._history_key = key
         targets = tuple(replace(self.history.target(record),
             completed_preset_ids=tuple(record.get("completed_preset_names", record.get("completed_preset_ids", ()))))
             for record in self.history.records)
@@ -92,6 +88,11 @@ class CrackHistoryPage(QWidget):
         self.table.set_targets(targets, passwords, groups=self.history.groups, root_order=self.history.root_order)
         self.summary.setText(self.history.error or f"共 {len(targets)} 条记录；导入时自动跳过已跑过的信号。")
         self.clear_button.setEnabled(bool(targets) and not self.history.error)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._history_dirty:
+            self.refresh()
 
     def delete_records(self, identities=(), group_ids=(), *, clear=False):
         ids, groups = set(identities), set(group_ids)

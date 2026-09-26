@@ -13,7 +13,7 @@ class RestSettingsPanel(QGroupBox):
     def __init__(self, parent=None):
         super().__init__("定时休息", parent)
         self.setObjectName("captureToolGroup")
-        self.setToolTip("按实际计算时间累计，跨信号和字典连续计时；休息不是温度保护。修改立即生效；中途开启从开启时开始累计。")
+        self.setToolTip("按已用时间累计，包含准备、调优及信号和字典切换，不计暂停和休息；休息不是温度保护。修改立即生效；中途开启从开启时开始累计。")
         card = self
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 12, 6, 8)
@@ -30,7 +30,7 @@ class RestSettingsPanel(QGroupBox):
             control.setSuffix(" 分钟")
             control.valueChanged.connect(lambda _value: self.settingsChanged.emit())
         layout.addLayout(create_form_row(card, "运行间隔", self.interval,
-            "累计实际计算多少分钟后休息；准备、手动暂停及休息时间不计入。默认 30 分钟。", label_width=56))
+            "累计运行多少分钟后休息；包含准备和调优，不计手动暂停及休息。准备中到点会等待引擎可暂停。默认 30 分钟。", label_width=56))
         layout.addLayout(create_form_row(card, "休息时间", self.duration,
             "引擎确认暂停后休息多少分钟。默认 5 分钟；可在跑包页面提前继续或保持暂停。", label_width=56))
         self.enabled.toggled.connect(self._enabled_changed)

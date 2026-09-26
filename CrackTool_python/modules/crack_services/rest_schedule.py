@@ -33,7 +33,7 @@ class RestControlledRunner:
 
 
 class RestSchedule(QObject):
-    """主线程拥有状态及截止计时器；队列各工作项共用实际计算时间账本。"""
+    """队列共用运行时间账本：包含准备和切换，排除暂停和休息。"""
 
     ready = Signal(object)
     reported = Signal(object, dict, float)
@@ -49,7 +49,7 @@ class RestSchedule(QObject):
         self.enabled = bool(enabled)
         self.enabled_at = self.clock()
         self.worked = 0.0
-        self.active_since = None
+        self.active_since = self.enabled_at if self.enabled else None
         self.phase = ""
         self.runner = None
         self.started = False
@@ -71,6 +71,8 @@ class RestSchedule(QObject):
         self.ready.connect(self._ready, Qt.QueuedConnection)
         self.reported.connect(self._report, Qt.QueuedConnection)
         self.finished.connect(self._finished, Qt.QueuedConnection)
+        if self.enabled:
+            self._arm(self.interval)
 
     def wrap(self, factory, plan, message):
         return RestControlledRunner(self, factory, plan, message)
@@ -94,8 +96,7 @@ class RestSchedule(QObject):
         if self.enabled != was_enabled:
             self.worked = 0.0
             self.enabled_at = now
-        computing = self.phase == "compute" or self.phase.endswith(":compute")
-        self.active_since = now if self.enabled and computing and not self.paused else None
+        self.active_since = now if self.enabled and not self.paused and self.rest_until is None else None
         if self.pending:
             # Preserve the existing acknowledgement deadline.
             if not self.enabled and self.pending == "pause" and not self.manual:
@@ -112,12 +113,28 @@ class RestSchedule(QObject):
         if self.rest_until is not None:
             self.rest_until += self.duration - old_duration
             self._arm(self.rest_until - now)
-        elif not self.manual and self.active_since is not None:
-            self._arm(self.interval - self.worked)
+        elif not self.manual:
+            self._schedule_work()
         self._publish()
 
     def _arm(self, seconds):
         self.deadline.start(max(1, math.ceil(seconds * 1000)))
+
+    def _schedule_work(self):
+        if self.pending or self.manual or self.rest_until is not None or self.closed:
+            return
+        self.deadline.stop()
+        if not self.enabled or self.paused or self.active_since is None:
+            return
+        remaining = self.interval - self.worked - max(0, self.clock() - self.active_since)
+        if remaining > 0:
+            self._arm(remaining)
+        elif (self.runner is not None and self.started
+              and (self.phase == "compute" or self.phase.endswith(":compute"))):
+            self._request(True)
+        else:
+            # Wait for an engine event or the next work-item gate, never poll.
+            self._publish()
 
     def _publish(self):
         if self.closed:
@@ -131,6 +148,8 @@ class RestSchedule(QObject):
             text = "正在等待引擎确认暂停…"
         elif self.pending == "resume":
             text = "正在等待引擎确认继续…"
+        elif self.enabled and self.worked >= self.interval:
+            text = "已到休息时间，等待引擎可暂停…"
         else:
             text = ""
         self.worker.progress.emit({"event": "rest_status", "text": text,
@@ -140,14 +159,17 @@ class RestSchedule(QObject):
         if self.closed or self.cancel.is_set():
             runner.gate.set()
             return
+        self._account(self.clock())
         self.runner, self.started, self.paused = runner, False, False
         self.phase = ""
         if self.manual:
             self.paused = True
+            self.active_since = None
             self.worker.progress.emit({"paused": True, "active_at": self.clock()})
             self._publish()
         elif self.rest_until is not None:
             self.paused = True
+            self.active_since = None
             self.worker.progress.emit({"paused": True, "active_at": self.clock()})
             self._publish()
         elif self.enabled and self.worked >= self.interval:
@@ -159,16 +181,24 @@ class RestSchedule(QObject):
 
     def _release(self):
         self.started, self.paused = True, False
+        self.active_since = self.clock() if self.enabled else None
         self.worker.progress.emit({"paused": False, "active_at": self.clock()})
         self.runner.gate.set()
+        self._schedule_work()
         self._publish()
 
     def _report(self, runner, payload, stamp):
         if self.closed or runner is not self.runner:
             return
-        stamp = max(stamp, self.enabled_at)
+        stamp = max(stamp, self.enabled_at, self.active_since or 0)
         self._account(stamp)
         self.phase = str(payload.get("phase_id", self.phase))
+        if payload.get("event") == "execution_finished":
+            self.pending = ""
+            self.active_since = stamp if self.enabled and not self.paused and self.rest_until is None else None
+            self._schedule_work()
+            self._publish()
+            return
         if "paused" in payload:
             self.paused = bool(payload["paused"])
             self.active_since = None
@@ -188,9 +218,9 @@ class RestSchedule(QObject):
             else:
                 self.rest_until = None
                 self.countdown.stop()
-                if self.enabled and (self.phase == "compute" or self.phase.endswith(":compute")):
+                if self.enabled:
                     self.active_since = stamp
-                    self._arm(self.interval - self.worked - max(0, self.clock() - stamp))
+                    self._schedule_work()
                 self._publish()
                 if self.manual:
                     self._request(True)
@@ -199,27 +229,23 @@ class RestSchedule(QObject):
             self.worker.progress.emit(payload)
             self._fail("引擎未确认暂停或继续")
             return
-        computing = self.phase == "compute" or self.phase.endswith(":compute")
-        self.active_since = stamp if self.enabled and computing and not self.paused else None
+        self.active_since = stamp if self.enabled and not self.paused and self.rest_until is None else None
         self.worker.progress.emit(payload)
-        if not self.pending and not self.manual and self.rest_until is None:
-            self.deadline.stop()
-            if self.active_since is not None:
-                self._arm(self.interval - self.worked - max(0, self.clock() - stamp))
+        self._schedule_work()
 
     def _finished(self, runner, stamp):
         if self.closed or runner is not self.runner:
             return
         self._account(stamp)
-        self.active_since = None
+        self.active_since = stamp if self.enabled and not self.paused and not self.manual and self.rest_until is None else None
         self.runner = None
         self.started = False
+        self.phase = ""
         self.pending = ""
         if self.resume_after_ack and self.pause_for_rest and not self.manual:
             self.worked = 0.0
         self.resume_after_ack = False
-        if self.rest_until is None:
-            self.deadline.stop()
+        self._schedule_work()
         self._publish()
 
     def _begin_rest(self):
@@ -230,11 +256,18 @@ class RestSchedule(QObject):
         self.countdown.start()
         self._publish()
 
+    def _pause_target_finished(self):
+        finished = getattr(self.runner, "finished_event", None)
+        if finished is not None and finished.is_set():
+            return True
+        check = getattr(self.runner, "pause_target_finished", None)
+        return bool(check is not None and check())
+
     def _request(self, paused):
         if self.runner is None:
             return False
-        finished = getattr(self.runner, "finished_event", None)
-        if finished is not None and finished.is_set():
+        if self._pause_target_finished():
+            self.pending = ""
             self.deadline.stop()
             return True
         if paused:
@@ -243,7 +276,7 @@ class RestSchedule(QObject):
         self._arm(15)
         if not self.runner.request_pause(paused):
             self.pending = ""
-            if finished is not None and finished.is_set():
+            if self._pause_target_finished():
                 self.deadline.stop()
                 return True
             self._fail("当前引擎拒绝暂停或继续请求")
@@ -256,6 +289,9 @@ class RestSchedule(QObject):
         self.countdown.stop()
         if self.runner is None:
             self.deadline.stop()
+            self.paused = False
+            self.active_since = self.clock() if self.enabled else None
+            self._schedule_work()
             self._publish()
             return True
         if not self.started:
@@ -292,7 +328,12 @@ class RestSchedule(QObject):
             self.close()
             return
         if self.pending:
-            self._fail("15 秒内未收到引擎确认")
+            if self._pause_target_finished():
+                self.pending = ""
+                self.deadline.stop()
+                self._publish()
+            else:
+                self._fail("15 秒内未收到引擎确认")
         elif self.rest_until is not None:
             if self.clock() < self.rest_until:
                 self._arm(self.rest_until - self.clock())
@@ -300,10 +341,7 @@ class RestSchedule(QObject):
                 self._resume()
         elif self.enabled and not self.manual and self.active_since is not None:
             self._account(self.clock())
-            if self.worked < self.interval:
-                self._arm(self.interval - self.worked)
-            else:
-                self._request(True)
+            self._schedule_work()
 
     def _fail(self, reason):
         self.worker.message.emit(f"定时休息失败：{reason}。已请求停止队列，请检查引擎状态后重试。", "error")

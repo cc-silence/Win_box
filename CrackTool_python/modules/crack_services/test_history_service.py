@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, QCoreApplication, QEvent
 from .history_service import CrackHistoryService
 from .crack_service import CrackService
 from .models import CrackTarget, TargetGroup
@@ -24,6 +25,7 @@ class HistoryServiceTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.owner = QObject()
         self.temp = tempfile.TemporaryDirectory(prefix="crack-history-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -31,14 +33,21 @@ class HistoryServiceTests(unittest.TestCase):
         self.mirror = self.root / "mirror/crack_state.json"
         self.manager = SimpleNamespace(crack_state_paths=lambda: (self.primary, self.mirror),
                                        load=lambda: {"crack": {}})
-        self.history = CrackHistoryService()
+        self.history = CrackHistoryService(self.owner)
         self.history.configure(self.manager)
         self.target = CrackTarget(target_id="one", hash_file=str(self.root / "input.22000"),
             source=str(self.root / "original.cap"), ssid="Network", ssid_hex=b"Network".hex(),
             bssid="A4:11:22:33:44:55", status="exhausted", completed_preset_ids=("p1",))
 
+    def tearDown(self):
+        for service in self.owner.findChildren(CrackService):
+            service.shutdown()
+        self.owner.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.app.processEvents()
+
     def reload(self):
-        history = CrackHistoryService()
+        history = CrackHistoryService(self.owner)
         history.configure(self.manager)
         self.assertFalse(history.error, history.error)
         return history
@@ -112,13 +121,13 @@ class HistoryServiceTests(unittest.TestCase):
             path for archive in self.history.store._archives for path in archive.root.rglob("*.json"))
         for path in paths:
             path.write_bytes(b"broken")
-        history = CrackHistoryService()
+        history = CrackHistoryService(self.owner)
         history.configure(self.manager)
         self.assertTrue(history.error)
         with self.assertRaises(ValueError):
             history.record_completed(self.target, None, "", False, {})
         self.assertTrue(all(path.read_bytes() == b"broken" for path in paths))
-        service = CrackService()
+        service = CrackService(self.owner)
         service.history = history
         self.assertFalse(service.prepare_import_async([], {}))
         service.shutdown()
@@ -138,7 +147,7 @@ class HistoryServiceTests(unittest.TestCase):
 
     def test_service_completion_boundary(self):
         manager = CaptureSettingsManager(self.root / "integration/settings.json")
-        service = CrackService()
+        service = CrackService(self.owner)
         service.configure_state(manager)
         service._last_options = {"auto_open_dir": False, "output_dir": str(self.root)}
         try:

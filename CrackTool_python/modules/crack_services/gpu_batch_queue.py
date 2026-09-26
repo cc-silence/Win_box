@@ -12,7 +12,7 @@ from .hashcat_runner import HashcatRunner
 from .preset_completion import PresetCompletion
 
 
-def run_gpu_batches(worker, recovery, plans, rounds, session, *, name_candidates=()):
+def run_gpu_batches(worker, recovery, plans, rounds, workspaces, *, name_candidates=()):
     worker._round_started, worker._round_emitted = {}, set()
     rounds = rounds or [("", "全部已选字典", tuple(worker._dictionaries))]
     failures = {}
@@ -27,7 +27,9 @@ def run_gpu_batches(worker, recovery, plans, rounds, session, *, name_candidates
                                       index=worker._indexes[pos], cancelled=bool(box.get("cancelled") or worker._cancel.is_set())))
 
     def found(identity):
-        pos = positions[identity]
+        pos = positions.get(identity)
+        if pos is None:
+            return
         if identity in worker._round_emitted:
             return
         receipt = receipt_for(plans[pos], identity)
@@ -58,22 +60,46 @@ def run_gpu_batches(worker, recovery, plans, rounds, session, *, name_candidates
     def alive(pos):
         return worker._targets[pos].target_id not in worker._round_emitted and pos not in failures
 
-    def run_source(source, live, proofs, queue_index, *, names=()):
+    def run_source(source, live, proofs, queue_index, *, names=(), wait_title="等待下一字典"):
         nonlocal stopped
-        for offset in range(0, len(live), 128):
-            batch = live[offset:offset + 128]
+        pairs = [(worker._targets[pos], plans[pos]) for pos in live]
+        retained, pending = workspaces.pending_groups(pairs, source, names)
+        while retained or pending:
             if worker._cancel.is_set() or stopped:
                 break
+            if retained:
+                session, pairs = retained.pop(0)
+            else:
+                pairs, pending = pending[:workspaces.batch_limit], pending[workspaces.batch_limit:]
+                session = None
+            # Results may have become terminal while the previous batch was shrinking.
+            pairs = [(target, plan) for target, plan in pairs if alive(positions[target.target_id])]
+            if not pairs:
+                continue
+            if session is None:
+                session = workspaces.acquire()
+            batch = [positions[target.target_id] for target, _ in pairs]
+            ids = tuple(target.target_id for target, _ in pairs)
             started(batch, queue_index)
-            label = f"信号名称（{len(names)} 个去重名称）" if names else Path(source).name
+            label = (f"信号名称（{len(names)} 个去重名称）" if names else Path(source).name)
             worker.message.emit(f"GPU 批量字典 {queue_index}/{queue_total}：{label}，{len(batch)} 个信号。", "info")
-            plan = session.prepare([(worker._targets[pos], plans[pos]) for pos in batch], source, name_candidates=names)
+            plan = session.prepare(pairs, source, name_candidates=names)
             factory = partial(BatchHashcatRunner, session=session, on_found=found,
-                              queue_index=queue_index, queue_total=queue_total)
+                              queue_index=queue_index, queue_total=queue_total, active_ids=ids)
             box = recovery.run(worker, plan, factory)
-            session.verify_inputs()
+            session.verify_inputs(ids)
             if box.get("cancelled"):
                 worker._cancel.set()
+            if (box.get("error_code") == "gpu_memory" and box.get("can_reduce_batch")
+                    and box.get("results_recovered") is True
+                    and len(batch) > 1 and not worker._cancel.is_set()):
+                workspaces.batch_limit = max(1, min(workspaces.batch_limit, len(batch) // 2))
+                worker.message.emit(f"显存不足；当前进程已退出，改为每批最多 {workspaces.batch_limit} 个信号重试。"
+                                    "未标记任何未完成字典。", "warning")
+                session.discard_unstarted()
+                pending = pairs + pending
+                worker.progress.emit({"event": "batch_finished", "wait_title": "等待重新分批"})
+                continue
             worker._failed_jobs.extend(box.get("failed_jobs", ()))
             for pos in batch:
                 if not alive(pos):
@@ -84,8 +110,12 @@ def run_gpu_batches(worker, recovery, plans, rounds, session, *, name_candidates
                     proofs[pos].commit()
                     if not names:
                         completions[pos].update()
-            worker.progress.emit({"event": "batch_finished"})
+            if not box.get("error") and not box.get("incomplete") and not worker._cancel.is_set():
+                if box.get("exhausted") or box.get("cracked"):
+                    session.mark_complete()
+            worker.progress.emit({"event": "batch_finished", "wait_title": wait_title})
             stopped = not recovery.continue_queue(box)
+        return True
 
     eligible = [pos for pos, target in enumerate(worker._targets)
                 if any(not identity or identity not in target.completed_preset_ids for identity, _, _ in rounds)
@@ -122,16 +152,22 @@ def run_gpu_batches(worker, recovery, plans, rounds, session, *, name_candidates
         if worker._cancel.is_set() or stopped:
             break
         worker.message.emit(f"GPU 批量第 {round_index}/{len(rounds)} 轮预设：{preset_name}。", "info")
-        for source in sources:
-            queue_index += 1
+        source_index = 0
+        while source_index < len(sources):
             if worker._cancel.is_set() or stopped:
                 break
+            source = sources[source_index]
+            queue_index += 1
             provenance = (path_key(source), "")
             live = [pos for pos in eligible if alive(pos) and plans[pos].mode == "22000"
                     and (not preset_id or preset_id not in worker._targets[pos].completed_preset_ids)
                     and not DictionaryCompletion(plans[pos], provenance).exists()]
             proofs = {pos: DictionaryCompletion(plans[pos], provenance) for pos in live}
-            run_source(source, live, proofs, queue_index)
+            wait_title = ("等待下一字典" if source_index + 1 < len(sources) else
+                          "等待下一轮" if round_index < len(rounds) else
+                          "等待掩码" if worker._mask else "等待本轮结束")
+            run_source(source, live, proofs, queue_index, wait_title=wait_title)
+            source_index += 1
 
     if worker._mask and not worker._cancel.is_set() and not stopped:
         for pos in eligible:

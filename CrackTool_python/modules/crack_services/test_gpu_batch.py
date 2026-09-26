@@ -28,7 +28,7 @@ def result(number=1, ssid=b"fixture", password=b"password"):
     return f"{number:032x}:021122334455:0266778899aa:".encode() + shown + b"\t" + password.hex().encode() + b"\n"
 
 
-class GpuBatchTests(CrackQueueFixture):
+class GpuBatchFixture(CrackQueueFixture):
     def setUp(self):
         super().setUp()
         patch.object(GpuBackendPolicy, "prepare", return_value=None).start()
@@ -44,6 +44,8 @@ class GpuBatchTests(CrackQueueFixture):
         self.messages = []
         self.service.messageGenerated.connect(lambda text, level: self.messages.append((text, level)))
 
+
+class GpuBatchTests(GpuBatchFixture):
     def test_one_launch_per_dictionary_and_per_target_markers(self):
         second = self.root / "second.txt"
         second.write_bytes(b"wrongpassword\n")
@@ -312,7 +314,8 @@ class GpuBatchTests(CrackQueueFixture):
         restored.recover()
         self.assertTrue(receipt_for(plans[0], pairs[0][0].target_id)["cracked"])
         restored.prepare(pairs[1:], str(self.root / "dict.txt"))
-        self.assertFalse(checkpoint.exists())
+        self.assertTrue(checkpoint.exists())
+        self.assertEqual(len(restored.data["members"]), 2)
         self.assertTrue(receipt_for(plans[0], pairs[0][0].target_id)["cracked"])
 
     def test_deleted_or_new_attempt_not_revived(self):

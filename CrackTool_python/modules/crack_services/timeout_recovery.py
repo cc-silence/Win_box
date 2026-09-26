@@ -16,6 +16,10 @@ class TimeoutRecovery:
         """逐工作项执行冻结计划；失败项保留，不能将部分完成报告为穷尽。"""
         total = len(plan.dictionaries) + bool(plan.mask)
         indexes = ([-1] if plan.ssid_candidate and not plan.dictionaries else []) + list(range(1, total + 1))
+        if plan.continuous_dictionaries:
+            if plan.cpu_only or plan.mask or plan.ssid_candidate or len(plan.dictionaries) < 2:
+                raise ValueError("Invalid continuous GPU dictionary plan")
+            indexes = [0]
         if not indexes:
             return {"recovery_complete": True, "stop_queue": False, "incomplete": True, "exhausted": False,
                     "note": "当前信号没有可用名称候选，且未选择可用字典或掩码，未执行计算。"}
@@ -27,6 +31,8 @@ class TimeoutRecovery:
                               ssid_candidate=plan.ssid_candidate if index in (-1, 1) else b"")
             label = ("信号名称" if index == -1 else f"字典 {index}/{total}（{Path(plan.dictionaries[index - 1]).name}）"
                      if 0 < index <= len(plan.dictionaries) else "掩码" if index else "信号准备")
+            if plan.continuous_dictionaries:
+                label = f"GPU 连续字典（{total} 个）"
             if self.checking_next:
                 worker.message.emit(f"正在验证下一工作项：{label}；只执行一次，仍失败才停止整队。", "warning")
             result = self._attempt(worker, current, runner_type, label)
@@ -80,6 +86,7 @@ class TimeoutRecovery:
                         runner.close()
                     except Exception as exc:
                         result = dict(result, cracked=False, exhausted=False, retry_allowed=False,
+                                      error_code="cleanup_failed", can_reduce_batch=False,
                                       error=f"{result.get('error', '')}\n工作项清理失败：{exc}；停止队列以避免残留执行。")
                 worker._runner = None
             if worker._cancel.is_set() or result.get("cancelled"):

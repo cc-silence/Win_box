@@ -1,4 +1,5 @@
 """Independent application settings and portable paths."""
+import functools
 import io
 import os
 import sys
@@ -74,7 +75,12 @@ def _join_token(token, relative_path):
 def resolve_portable_path(value):
     # 配置文件里允许保存占位符，运行时统一解析成当前电脑上的真实路径。
     # 兼容早期版本误保存的源码目录绝对路径。
-    text = str(value or '').strip()
+    return _cached_resolve_portable_path(str(value or ''))
+
+
+@functools.lru_cache(maxsize=8192)
+def _cached_resolve_portable_path(raw):
+    text = raw.strip()
     if not text:
         return Path()
     text = text.replace(APP_DIR_TOKEN, str(BASE_DIR))

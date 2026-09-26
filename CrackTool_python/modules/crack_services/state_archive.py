@@ -65,7 +65,13 @@ class StateArchive:
                 raise ValueError(f"Recovery link retained: {current}")
             current = current.parent
         with path.open("rb") as stream:
-            raw = stream.read(self.MAX_BYTES + 1)
+            # Bound by the opened file, not a 64 MiB allocation per small record.
+            size = os.fstat(stream.fileno()).st_size
+            if size > self.MAX_BYTES:
+                raise ValueError(f"Recovery object exceeds size limit: {path}")
+            raw = stream.read(size + 1)
+        if len(raw) != size:
+            raise ValueError(f"Recovery object changed during read: {path}")
         if len(raw) > self.MAX_BYTES or digest(raw) != expected:
             raise ValueError(f"Recovery checksum mismatch: {path}")
         return json.loads(raw.decode("utf-8"))

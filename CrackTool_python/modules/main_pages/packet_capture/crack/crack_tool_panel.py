@@ -36,7 +36,7 @@ class CrackToolPanel(QWidget):
         self.import_button = self._button(task_group, "导入握手包", "import")
         self.import_folder_button = self._button(task_group, "导入文件夹", "import_folder")
         self.import_folder_button.setToolTip("一次导入文件夹和子文件夹中的包，并放进同一个分组；不修改原文件。")
-        self.import_button.setToolTip("选择已抓到的包，软件会检查并自动转换。支持 cap、pcap、pcapng、22000、hccapx，可一次选多个。")
+        self.import_button.setToolTip("选择已抓到的包，软件会检查并自动转换。支持 cap、pcap、pcapng、22000、hccapx、wkp，可一次选多个。")
         self.start_button = self._button(task_group, "开始跑包", "start")
         self.start_button.setToolTip("先勾选要跑的信号和字典预设，再点击开始。按预设及字典的排列顺序尝试，已试完的字典自动跳过；未找到密码时可换其他字典继续。")
         self.pause_button = self._button(task_group, "暂停", "pause")

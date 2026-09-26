@@ -25,12 +25,9 @@ class HistoryStore(CrackStateStore):
                 raise ValueError("跑包记录的预设名称无效。")
 
 
-class CrackHistoryService(QObject):
+class HistoryData:
     """拥有独立 JSON、网络身份索引和只读表格快照；不启动计算任务。"""
-    changed = Signal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
+    def __init__(self):
         self.store = None
         self.records = ()
         self.groups = ()
@@ -68,14 +65,19 @@ class CrackHistoryService(QObject):
     def _accept(self, data):
         records = tuple(data["targets"])
         identities = frozenset(identity for record in records
-                               if (identity := network_identity(self.target(record))) is not None)
+                               if (identity := network_identity(SimpleNamespace(
+                                   ssid=record.get("ssid", ""), ssid_hex=record.get("ssid_hex", ""),
+                                   bssid=record.get("bssid", "")))) is not None)
         self.sequence = data.get("completion_sequence", 0)
         self.records = records
         self.groups = tuple(TargetGroup(**g) for g in data["groups"])
         self.root_order = tuple(data["root_order"])
         self.identities = identities
         self.error = ""
-        self.changed.emit()
+        self._changed()
+
+    def _changed(self):
+        pass
 
     def _commit(self, records, groups, sequence=None):
         if self.error:
@@ -132,3 +134,37 @@ class CrackHistoryService(QObject):
         ids, groups = set(identities), set(group_ids)
         records = [] if clear else [r for r in self.records if r["target_id"] not in ids and r["group_id"] not in groups]
         return self._commit(records, self.groups) or ""
+
+
+class CrackHistoryService(QObject, HistoryData):
+    """GUI projection; background writers use HistoryData without QObjects."""
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        QObject.__init__(self, parent)
+        HistoryData.__init__(self)
+        self.accepted_revision = 0
+
+    def _changed(self):
+        self.changed.emit()
+
+    def accept_committed(self, data, revision):
+        if revision >= self.accepted_revision:
+            self.accepted_revision = revision
+            self._accept(data)
+
+    def delete(self, identities=(), group_ids=(), *, clear=False):
+        if self.store is None:
+            return ""
+        # Serialize deletion with completion delivery and merge against disk,
+        # not a GUI projection whose queued update may still be in transit.
+        with self.store._snapshots._guard.lock:
+            latest = HistoryData()
+            latest.store = self.store
+            latest._accept(self.store.load_state())
+            warning = latest.delete(identities, group_ids, clear=clear)
+            self.accept_committed({"targets": latest.records,
+                "groups": [asdict(group) for group in latest.groups],
+                "root_order": latest.root_order, "completion_sequence": latest.sequence},
+                self.store._snapshots.revision)
+            return warning

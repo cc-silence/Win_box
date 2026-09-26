@@ -148,6 +148,18 @@ class CrackUiTests(unittest.TestCase):
                 self.assertNotEqual(table._items["1"].text(1), "批量跑包中")
         self.assertEqual(tuple(t.status for t in targets), ("running", "running"))
 
+    def test_batch_waiting_labels_survive_page_replay(self):
+        page = self.page({"hashcat_path": ""})
+        target = self.service.snapshot.targets[0]
+        for label in ("等待下一字典", "等待下一轮", "等待本轮结束"):
+            self.service.snapshot = replace(self.service.snapshot, targets=(replace(
+                target, status="waiting", progress=CrackProgress(title=label)),))
+            page.work_page.apply_snapshot(self.service.snapshot)
+            table = page.work_page.targets
+            self.assertEqual(table._items[target.target_id].text(1), label)
+            table.set_targets(table._targets, busy=True)
+            self.assertEqual(table._items[target.target_id].text(1), label)
+
     def test_wordlist_defaults_prefer_small_and_keep_saved_choice(self):
         settings = self.manager.normalize({})["crack"]
         self.assertFalse(settings["wordlist_tools"]["dedup_prefer_large"])

@@ -1,5 +1,6 @@
 """Task preferences, UI state and independent dual-copy storage."""
 import copy
+import functools
 import json
 from pathlib import Path
 from modules.config_manager import APP_DIR_TOKEN, CONFIG_DIR, USER_DOWNLOADS_TOKEN, make_portable_path, resolve_portable_path
@@ -7,6 +8,14 @@ from modules.config_services.config_store import ConfigPair, user_config_dir
 from modules.config_services.verified_result_paths import PATH_FIELDS, bounded_paths
 CRACK_UI_KEYS = frozenset({"last_tab", "settings_splitter_sizes", "info_splitter_sizes", "dictionary_table_height"})
 WORDLIST_UI_KEYS = frozenset({"input_table_height", "splitter_sizes"})
+
+
+@functools.lru_cache(maxsize=8192)
+def _cached_portable_optional_path(text):
+    stripped = text.strip()
+    if not stripped or stripped.startswith("{"):
+        return stripped
+    return make_portable_path(stripped)
 
 class CaptureSettingsManager:
     DEFAULTS = {"crack": {
@@ -421,10 +430,8 @@ class CaptureSettingsManager:
 
     @staticmethod
     def _portable_optional_path(value):
-        text = str(value or "").strip()
-        if not text or text.startswith("{"):
-            return text
-        return make_portable_path(text)
+        # 同一路径在全量序列化中反复出现；目录基准进程内不变，直接记忆。
+        return _cached_portable_optional_path(str(value or ""))
 
     @staticmethod
     def _clamp_int(value, minimum, maximum, default):

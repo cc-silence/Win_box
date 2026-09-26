@@ -61,22 +61,26 @@ class RestScheduleTests(unittest.TestCase):
         self.schedule._deadline()
         self.runner.request_pause.assert_called_with(True)
 
-    def test_counts_compute_only_and_waits_for_pause_ack(self):
+    def test_counts_preparation_but_waits_for_safe_pause_and_ack(self):
         self.report(phase_id="prepare")
+        self.now = 60
+        self.schedule._deadline()
+        self.assertEqual(self.schedule.worked, 60)
+        self.runner.request_pause.assert_not_called()
+        self.assertFalse(self.schedule.deadline.isActive())
         self.now = 200
         self.report(phase_id="job:compute")
-        self.now = 260
-        self.schedule._deadline()
+        self.runner.request_pause.assert_called_once_with(True)
         self.assertIsNone(self.schedule.rest_until)
-        self.now = 263
+        self.now = 203
         self.report(paused=True)
-        self.assertEqual(self.schedule.rest_until, 323)
-        self.now = 323
+        self.assertEqual(self.schedule.rest_until, 263)
+        self.now = 263
         self.schedule._deadline()
         self.runner.request_pause.assert_called_with(False)
         self.assertIsNone(self.schedule.active_since)
         self.report(paused=False)
-        self.assertEqual(self.schedule.active_since, 323)
+        self.assertEqual(self.schedule.active_since, 263)
 
     def test_manual_pause_prevents_auto_resume(self):
         self.due()
@@ -184,6 +188,48 @@ class RestScheduleTests(unittest.TestCase):
         next_runner = SimpleNamespace(gate=Event(), request_pause=Mock(return_value=True))
         self.schedule._ready(next_runner)
         self.assertFalse(next_runner.gate.is_set())
+
+    def test_result_query_counts_runtime_but_never_pauses_finished_engine(self):
+        self.report(phase_id="job:compute")
+        self.now = 25
+        self.report(event="execution_finished", phase_id="job:finalize")
+        self.assertEqual(self.schedule.worked, 25)
+        self.assertEqual(self.schedule.active_since, 25)
+        self.assertTrue(self.schedule.deadline.isActive())
+        self.now = 100
+        self.schedule._deadline()
+        self.schedule._finished(self.runner, self.now)
+        self.assertEqual(self.schedule.worked, 100)
+        self.runner.request_pause.assert_not_called()
+        self.assertFalse(self.owner._cancel.is_set())
+
+    def test_process_exits_between_pause_check_and_request(self):
+        finished = [False]
+        self.runner.pause_target_finished = lambda: finished[0]
+        def refuse_after_exit(paused):
+            finished[0] = True
+            return False
+        self.runner.request_pause.side_effect = refuse_after_exit
+        self.due()
+        self.assertFalse(self.owner._cancel.is_set())
+        self.assertEqual(self.schedule.pending, "")
+        self.assertFalse(self.schedule.deadline.isActive())
+
+    def test_process_exits_before_pause_ack_deadline(self):
+        self.due()
+        self.runner.pause_target_finished = lambda: True
+        self.now += 16
+        self.schedule._deadline()
+        self.assertFalse(self.owner._cancel.is_set())
+        self.assertEqual(self.schedule.pending, "")
+        self.assertFalse(self.schedule.deadline.isActive())
+
+    def test_running_process_rejected_pause_still_stops_queue(self):
+        self.runner.pause_target_finished = lambda: False
+        self.runner.request_pause.return_value = False
+        self.due()
+        self.assertTrue(self.owner._cancel.is_set())
+        self.assertTrue(self.owner.messages)
 
     def test_live_enable_counts_from_enable_not_queue_start(self):
         self.schedule.update_settings(False, 1, 1)

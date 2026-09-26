@@ -39,6 +39,11 @@ class HashcatOutputProtocol:
         """当前终端行；只用于有界解析及诊断长度，不持有无限输出。"""
         return self.rows.get(self.row, "")
 
+    def next_work_unit(self):
+        """Allow genuine preparation events for the next dictionary in one process."""
+        self.seen.clear()
+        self.cache_mark, self.cache_end = None, 0
+
     def feed(self, raw):
         """重建 ConPTY 的行和光标覆盖；分段控制码不丢失状态边界。"""
         self._consume(self.decoder.decode(raw))

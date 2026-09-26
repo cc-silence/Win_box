@@ -10,8 +10,11 @@ from ctypes import wintypes as wt
 class ConsoleProcess:
     """提供执行器需要的管道和有界 wait/kill；调用方持续排空输出并显式 close。"""
 
-    def __init__(self, args, cwd):
+    def __init__(self, args, cwd, *, columns=240):
         import msvcrt
+
+        if type(columns) is not int or not 240 <= columns <= 8192:
+            raise ValueError("Invalid pseudo-console width")
 
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self._kernel = kernel
@@ -65,7 +68,7 @@ class ConsoleProcess:
         try:
             self._require(kernel.CreatePipe(ctypes.byref(incoming), ctypes.byref(writer), None, 0))
             self._require(kernel.CreatePipe(ctypes.byref(reader), ctypes.byref(outgoing), None, 0))
-            code = kernel.CreatePseudoConsole(Coord(240, 40), incoming, outgoing, 0, ctypes.byref(self._console))
+            code = kernel.CreatePseudoConsole(Coord(columns, 40), incoming, outgoing, 0, ctypes.byref(self._console))
             if code < 0:
                 raise OSError(f"创建独立伪控制台失败：HRESULT 0x{code & 0xffffffff:08x}")
             size = ctypes.c_size_t()

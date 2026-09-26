@@ -508,10 +508,10 @@ class CrackTargetTable(QTreeWidget):
         self._sort_column = column
         self.header().setSortIndicator(column, Qt.DescendingOrder if self._descending else Qt.AscendingOrder)
         self.header().setSortIndicatorShown(True)
-        if not self._busy:
-            self.sortRequested.emit(column, self._descending, self._passwords)
-        if column == 1:
-            self.set_targets(self._targets, self._passwords, self._busy, self._groups, self._root_order)
+        # Display sorting must not depend on a successful disk transaction.
+        self.set_targets(self._targets, self._passwords, self._busy, self._groups, self._root_order)
+        if not self._busy and not self.read_only:
+            self.sortRequested.emit(column, self._descending, dict(self._passwords))
 
     def _drop_paths(self, event):
         """只接收外部本地文件 URL，正文校验留给现有后台导入。"""
@@ -714,9 +714,16 @@ class CrackTargetTable(QTreeWidget):
         self._groups = tuple(groups or ())
         from modules.crack_services.target_groups import ordered_targets, target_root_order
         self._root_order = target_root_order(self._targets, self._groups, root_order)
-        if self._sort_column == 1:
+        if self._sort_column in (1, 4):
             # 运行中只排序显示副本，不能重排后台按索引冻结的执行队列。
-            targets = sorted(self._targets, key=lambda target: target.status, reverse=self._descending)
+            if self._sort_column == 1:
+                targets = sorted(self._targets, key=lambda target: target.status, reverse=self._descending)
+            else:
+                def password(target):
+                    return secrets.get(target.target_id, secrets.get(target.hash_file, ""))
+                known = [target for target in self._targets if password(target)]
+                missing = [target for target in self._targets if not password(target)]
+                targets = sorted(known, key=password, reverse=self._descending) + missing
             ungrouped = iter(target.target_id for target in targets if not target.group_id)
             group_ids = {group.group_id for group in self._groups}
             self._root_order = tuple(identity if identity in group_ids else next(ungrouped)
@@ -782,7 +789,10 @@ class CrackTargetTable(QTreeWidget):
         tone = target.status if target.status in {"running", "cracked"} and not batch_running else ""
         values = (
             str(row + 1),
-            "批量跑包中" if batch_running else _STATUS_TEXT.get(target.status, target.status),
+            "批量跑包中" if batch_running else target.progress.title
+            if target.status == "waiting" and target.progress.title in {
+                "等待下一字典", "等待下一轮", "等待掩码", "等待本轮结束", "等待重新分批"}
+            else _STATUS_TEXT.get(target.status, target.status),
             target.ssid or "（未知信号）",
             target.bssid or "—",
             password if password else "未找到密码" if target.status == "exhausted" else _NO_PASSWORD,
@@ -807,7 +817,10 @@ class CrackTargetTable(QTreeWidget):
             if column == _PASSWORD_COLUMN:
                 item.setData(column, _REAL_PASSWORD_ROLE, password)
             if column == 1:
-                item.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled | (Qt.NoItemFlags if self._busy or self.read_only or target.status == "cracked" else Qt.ItemIsUserCheckable | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled))
+                flags = (Qt.ItemIsSelectable | Qt.ItemIsEnabled | (Qt.NoItemFlags if self._busy or self.read_only or target.status == "cracked" else Qt.ItemIsUserCheckable | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled))
+                # setFlags 会触发视图布局；值不变时跳过，避免突发完成时级联。
+                if item.flags() != flags:
+                    item.setFlags(flags)
                 if self.read_only:
                     item.setData(column, Qt.CheckStateRole, None)
                 else:

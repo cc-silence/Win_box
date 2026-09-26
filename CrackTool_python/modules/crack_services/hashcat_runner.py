@@ -56,6 +56,7 @@ class HashcatPlan:
     gpu_policy: object = field(default=None, repr=False)
     selected_job: int = 0
     ssid_candidate: bytes = field(default=b"", repr=False)
+    continuous_dictionaries: bool = False
 
     def skip_source(self, error):
         """同一路径只记录一次来源故障，供整轮队列汇总。"""
@@ -104,11 +105,12 @@ class HashcatRunner:
 
     回调 progress_callback(dict) 携带 title/current/total/speed/detail；message_callback
     携带 (text, level)，绝不含密码；run 返回结果字典，password 只在内存中传递一次。暂停走 stdin
-    的 p/r；Windows 停止经独立伪控制台发送 q，正常收尾提交引擎安全点，超时才强杀。
+    的 p/r；正常停止等待检查点退出，超时才回退到普通退出和有界强制清理。
     """
 
     STARTUP_TIMEOUT = 120
     EXIT_TIMEOUT = 8
+    CHECKPOINT_TIMEOUT = 60
     KILL_TIMEOUT = 10
     SUPPORTS_PAUSE = True
 
@@ -118,6 +120,7 @@ class HashcatRunner:
         self._message = message_callback or (lambda _text, _level: None)
         self._stop_event = Event()
         self._pause_event = Event()
+        self._process_finished = Event()
         self._process = None
         self._pump = None
         self._pump_stop = Event()
@@ -155,11 +158,15 @@ class HashcatRunner:
             self._last_activity = time.monotonic()
         return True
 
+    def pause_target_finished(self):
+        """Process completion is distinct from result-query and storage completion."""
+        process = self._process
+        return self._process_finished.is_set() or (process is not None and process.poll() is not None)
+
     def request_stop(self):
-        """请求停止；先发 q 优雅退出，超时再强杀。"""
+        """由输出监督循环完成检查点退出；暂停确认状态不能提前清除。"""
 
         self._stop_event.set()
-        self._pause_event.clear()
 
     def run(self):
         """按字典顺序执行，跑出即停；取消保留现场以便同会话续跑。"""
@@ -288,14 +295,16 @@ class HashcatRunner:
         # 已保存会话绑定输入版本及执行策略，字典改动后不能沿用旧偏移。
         inputs = [Path(plan.exe), Path(plan.hash_file)]
         candidate_path = ""
-        if kind == "dict":
-            inputs.append(Path(payload))
+        if kind in {"dict", "dicts"}:
+            dictionary_paths = tuple(payload) if kind == "dicts" else (payload,)
+            inputs.extend(Path(path) for path in dictionary_paths)
             if self._ssid_pending:
                 from .ssid_candidate import dictionary_for_plan
                 candidate_path = dictionary_for_plan(plan)
                 inputs.append(Path(candidate_path))
         def input_stamp(path):
-            source = kind == "dict" and path == Path(payload) and not provenance[1]
+            source = ((kind == "dict" and path == Path(payload) and not provenance[1])
+                      or (kind == "dicts" and path in tuple(Path(p) for p in payload)))
             self.error_scope = "job" if source else "target"
             stamp = source_call(path, path.stat) if source else path.stat()
             return str(path.resolve()), stamp.st_size, stamp.st_mtime_ns
@@ -324,27 +333,35 @@ class HashcatRunner:
             plan.exe, "--session", f"{plan.session_name}-{job_key}",
             "--restore-file-path", str(restore_file),
             "--potfile-path", str(plan.potfile),
-            "--status", "--status-timer", "2", "--logfile-disable", *self._output_arguments(),
+            *self._status_arguments(), "--logfile-disable", *self._output_arguments(),
             "--workload-profile", str(max(1, min(int(plan.workload or 3), 4))),
             "-m", mode_flag,
             plan.hash_file,
         ]
         args.extend(backend_arguments(plan.use_cuda, cpu_only=plan.cpu_only, device_ids=plan.device_ids))
-        if kind == "dict":
+        if kind in {"dict", "dicts"}:
             # 同一进程先读单条名称再读字典，避免重复初始化设备或复制大字典。
-            args.extend(["-a", "0", *([candidate_path] if candidate_path else []), payload])
+            args.extend(["-a", "0", *([candidate_path] if candidate_path else []), *dictionary_paths])
             # 名称尝试实际跑 ssid- 临时文件，进度只显示友好名，不暴露内部文件名。
-            title = f"字典：{job_text if plan.selected_job == -1 else Path(payload).name}"
+            title = (job_text if kind == "dicts" else
+                     f"字典：{job_text if plan.selected_job == -1 else Path(payload).name}")
         else:
             args.extend(["-a", "3", payload])
             title = f"掩码：{payload}"
-        if restore_file.exists():
+        resuming = restore_file.exists()
+        existing_checkpoints = any(plan.session_dir.glob(f"{plan.session_name}-*.restore*"))
+        if resuming:
             if not restore_file.is_file() or restore_file.stat().st_size == 0:
                 raise ValueError(f"恢复文件无效：{restore_file}，请检查会话文件。")
             args = [plan.exe, "--session", f"{plan.session_name}-{job_key}",
                     "--restore-file-path", str(restore_file), "--restore"]
         if self._stop_event.is_set():
             return {"cracked": False, "cancelled": True, "error": ""}
+        self._before_launch(f"{plan.session_name}-{job_key}", resuming)
+        if kind == "dicts":
+            for path in dictionary_paths:
+                with source_call(path, Path(path).open, "rb") as stream:
+                    source_call(path, stream.read, 1)
         if kind == "dict":
             if not provenance[1]:
                 with source_call(payload, Path(payload).open, "rb") as stream:
@@ -352,8 +369,10 @@ class HashcatRunner:
             else:
                 with Path(payload).open("rb") as stream:
                     stream.read(1)
+        self._process_finished.clear()
         try:
-            self._process = ConsoleProcess(args, cwd=str(Path(plan.exe).parent)) if is_windows() else subprocess.Popen(
+            console_options = {"columns": 8192} if plan.continuous_dictionaries else {}
+            self._process = ConsoleProcess(args, cwd=str(Path(plan.exe).parent), **console_options) if is_windows() else subprocess.Popen(
                 [str(item) for item in args],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -366,6 +385,7 @@ class HashcatRunner:
         except OSError as exc:
             return {"cracked": False, "password": "", "exhausted": False, "error": f"hashcat 启动失败：{exc}"}
         self._limit_cpu(plan, self._process)
+        self._process_launched(resuming)
         self._progress({"title": title, "detail": "hashcat 已启动，等待状态输出。",
                             "phase_id": job_key + ":startup",
                             "job_text": job_text, "job_index": self._job_index,
@@ -375,6 +395,7 @@ class HashcatRunner:
         pid = getattr(self._process, "pid", None)
         code = self._wait_exit()
         self._cleanup_process()
+        self._progress({"event": "execution_finished", "phase_id": job_key + ":finalize"})
         current_stamps = tuple(input_stamp(path) for path in inputs)
         if current_stamps != stamps:
             raise ValueError("输入或字典在运行期间发生变化；旧检查点不会用于新版本，请重新开始。")
@@ -384,6 +405,15 @@ class HashcatRunner:
             self._message("已保留引擎恢复文件，下次从安全检查点继续。" if available else
                           "当前字典没有可用恢复文件；下次需从该字典起点开始，此前已穷尽字典会跳过。", "info")
             return {"cracked": False, "cancelled": True, "error": ""}
+        fault = getattr(self, "_gpu_fault", "") if not plan.cpu_only else ""
+        if fault and code not in (0, 1):
+            # The process may have written a checkpoint before its first status line.
+            existing_checkpoints = existing_checkpoints or any(
+                plan.session_dir.glob(f"{plan.session_name}-*.restore*"))
+            return {"cracked": False, "exhausted": False, "retry_allowed": False,
+                    "error_code": fault,
+                    "can_reduce_batch": fault == "gpu_memory" and not self._compute_seen and not existing_checkpoints,
+                    "error": f"GPU 执行已停止（{code}）。{self._error_hint()}"}
         if cuda_failure_exit(code) and plan.use_cuda and cuda_initialization_error(
                 self._cuda_init_error) and not self._cuda_fallback_blocked and not self._thermal_abort:
             return {"cracked": False, "error_code": "cuda_initialization",
@@ -418,6 +448,7 @@ class HashcatRunner:
             raise InterruptedError()
         if plan.selected_job == -1:
             return {"cracked": False, "exhausted": True, "error": ""}
+        self._confirm_exhausted()
         if completion is not None:
             self.retry_allowed = False
             completion.commit()
@@ -434,7 +465,19 @@ class HashcatRunner:
         finally:
             temporary.unlink(missing_ok=True)
         self.retry_allowed = True
-        return {"cracked": False, "password": "", "exhausted": False, "error": ""}
+        return {"cracked": False, "password": "", "exhausted": True, "error": ""}
+
+    def _status_arguments(self):
+        return ["--status", "--status-timer", "2"]
+
+    def _before_launch(self, session_name, resuming):
+        pass
+
+    def _process_launched(self, resuming):
+        pass
+
+    def _confirm_exhausted(self):
+        pass
 
     @staticmethod
     def _limit_cpu(plan, process):
@@ -522,8 +565,10 @@ class HashcatRunner:
         self._last_activity = time.monotonic()
         self._last_bytes = self._last_activity
         self._running_status = False
+        self._compute_seen = False
         self._last_valid_status = {}
         self._runtime_fault = False
+        self._gpu_fault = ""
         self._thermal_abort = False
         self._cuda_init_error = ""
         self._cuda_fallback_blocked = False
@@ -533,7 +578,12 @@ class HashcatRunner:
         from .output_protocol import HashcatOutputProtocol
         protocol = HashcatOutputProtocol(lambda line: self._parse_status_line(line, title),
                                          lambda phase, mark, percent: self._preparing(title, phase, mark, percent))
+        self._output_protocol = protocol
         stopping_at = None
+        stop_timeout = self.EXIT_TIMEOUT
+        checkpoint_stop = False
+        checkpoint_sent = False
+        resume_sent = False
         timeout_error = ""
         protocol_failed = False
         self._status_timeout = False
@@ -556,12 +606,30 @@ class HashcatRunner:
         while True:
             if self._stop_event.is_set() and stopping_at is None:
                 stopping_at = time.monotonic()
+                checkpoint_stop = self._status_seen or self._pause_event.is_set() or self._pause_pending is not None
+                if checkpoint_stop:
+                    stop_timeout = self.CHECKPOINT_TIMEOUT
+                    self._message("正在等待引擎保存安全检查点后停止；暂停中的引擎会短暂继续以完成保存。", "info")
+                else:
+                    self._write_stdin("q")
+            if checkpoint_stop and not checkpoint_sent:
+                if self._pause_event.is_set() and not resume_sent:
+                    resume_sent = self._write_stdin("r")
+                    if resume_sent:
+                        self._pause_pending = (False, time.monotonic())
+                elif not self._pause_event.is_set() and self._pause_pending is None and self._running_status:
+                    checkpoint_sent = self._write_stdin("c")
+            if checkpoint_stop and time.monotonic() - stopping_at >= stop_timeout:
+                self._message("等待检查点超时，正在停止引擎；保留最近的安全检查点，下次可能重算部分内容，不跳过未确认进度。", "warning")
                 self._write_stdin("q")
-            if stopping_at is not None and not self._forced_stop and time.monotonic() - stopping_at >= self.EXIT_TIMEOUT:
+                checkpoint_stop = False
+                stop_timeout = self.EXIT_TIMEOUT
+                stopping_at = time.monotonic()
+            if stopping_at is not None and not self._forced_stop and time.monotonic() - stopping_at >= stop_timeout:
                 self._process.kill()
                 self._process.wait(timeout=self.KILL_TIMEOUT)
                 self._forced_stop = True
-            if stopping_at is not None and time.monotonic() - stopping_at >= self.EXIT_TIMEOUT + self.KILL_TIMEOUT + 2:
+            if stopping_at is not None and time.monotonic() - stopping_at >= stop_timeout + self.KILL_TIMEOUT + 2:
                 raise TimeoutError("停止后输出通道未关闭，请检查本次进程与终端清理。")
             if self._process.poll() is not None and hasattr(self._process, "close_console"):
                 self._process.close_console()
@@ -624,6 +692,10 @@ class HashcatRunner:
 
     def _parse_status_line(self, line, title):
         self._diagnostic.append(line)
+        from .gpu_faults import classify_gpu_fault
+        gpu_fault = classify_gpu_fault(line)
+        if gpu_fault and getattr(self, "_gpu_fault", "") != "gpu_device":
+            self._gpu_fault = gpu_fault
         if cuda_initialization_error(line):
             self._cuda_init_error = line
         if cuda_fallback_forbidden(line):
@@ -651,6 +723,9 @@ class HashcatRunner:
             key = match.group(1).strip().lower()
             if key == "status":
                 self._running_status = match[2].strip().lower() == "running"
+                self._compute_seen = self._compute_seen or self._running_status
+            if key == "progress" and re.match(r"[1-9][0-9]*\s*/", match[2].strip()):
+                self._compute_seen = True
             if key == "status" and match[2].strip().lower() in {"paused", "running"}:
                 paused = match[2].strip().lower() == "paused"
                 if not paused and (self._pause_pending is None or not self._pause_pending[0]):
@@ -776,6 +851,7 @@ class HashcatRunner:
         if process.poll() is None:
             process.kill()
             process.wait(timeout=self.KILL_TIMEOUT)
+        self._process_finished.set()
         if hasattr(process, "close_console"):
             process.close_console()
         if self._pump is not None:
