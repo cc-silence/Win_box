@@ -48,6 +48,25 @@ class PasswordVerifyCancelled(RuntimeError):
     """用户取消或 SSH 中断时的内部控制流，已试部分保留计数。"""
 
 
+def dictionary_paths(settings):
+    """返回按顺序去重、解析便携标记的字典列表，兼容旧单路径设置。"""
+    from modules.config_services.capture_settings_manager import CaptureSettingsManager
+    values = settings.get("password_dictionaries")
+    if not isinstance(values, (list, tuple)):
+        values = [settings.get("password_dictionary", "")]
+    paths = []
+    seen = set()
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        path = str(CaptureSettingsManager.resolve_path(value.strip()))
+        key = path.casefold()
+        if key not in seen:
+            paths.append(path)
+            seen.add(key)
+    return tuple(paths)
+
+
 class OpenWrtPasswordVerifier:
     """隔离高副作用密码验证，不与普通抓包或 WPS 实现混合。
 
@@ -69,16 +88,20 @@ class OpenWrtPasswordVerifier:
         seen = []
         unique = set()
         skipped = 0
-        with open(local_path, "r", encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise InterruptedError("字典统计已取消。")
-                text = line.strip().strip("\ufeff")
-                if len(seen) >= _MAX_CANDIDATES or not 8 <= len(text) <= 64 or text in unique:
-                    skipped += 1
-                    continue
-                seen.append(text)
-                unique.add(text)
+        paths = (local_path,) if isinstance(local_path, (str, Path)) else tuple(local_path)
+        for path in paths:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("字典统计已取消。")
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("字典统计已取消。")
+                    text = line.strip().strip("\ufeff")
+                    if len(seen) >= _MAX_CANDIDATES or not 8 <= len(text) <= 64 or text in unique:
+                        skipped += 1
+                        continue
+                    seen.append(text)
+                    unique.add(text)
         return tuple(seen), skipped
 
     def verify_targets(

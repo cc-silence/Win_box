@@ -8,6 +8,8 @@ from modules.main_pages.page_action_buttons import create_page_icon_button
 from modules.common_widgets.combo_box import CommonComboBox
 from modules.main_pages.packet_capture.ui_helpers import create_capture_card, create_form_row, create_path_row
 from .resource_picker import OpenWrtResourcePicker
+from .password_dictionary_editor import PasswordDictionaryEditor
+from modules.capture_services.openwrt.password_verification import dictionary_paths
 
 
 class CaptureSettingsPage(QWidget):
@@ -47,7 +49,6 @@ class CaptureSettingsPage(QWidget):
         self._build_common_options(content, root, settings)
         self._build_handshake_options(content, root, settings)
         self._build_pmkid_options(content, root, settings)
-        self._build_auto_options(content, root, settings)
         self._build_password_options(content, root, settings)
         root.addStretch(1)
 
@@ -121,7 +122,7 @@ class CaptureSettingsPage(QWidget):
     def _build_handshake_options(self, parent, root, settings):
         """创建常规抓包专用设置：只管手动「常规抓包」按钮。"""
 
-        card, layout = create_capture_card(parent, "常规抓包", "只管手动「常规抓包」按钮；不管 PMKID。自动抓包固定只跑 1 轮、不主动断连，也不受这里影响。")
+        card, layout = create_capture_card(parent, "常规抓包", "用于勾选目标后的常规抓包；不影响 PMKID。")
         self.handshake_rounds_mode = CommonComboBox(card)
         self.handshake_rounds_mode.addItem("按固定轮数", "fixed")
         self.handshake_rounds_mode.addItem("无限循环（无进展时结束）", "infinite")
@@ -158,6 +159,17 @@ class CaptureSettingsPage(QWidget):
         """创建 PMKID 抓包专用设置：只管「PMKID 抓包」按钮。"""
 
         card, layout = create_capture_card(parent, "PMKID 抓包", "只管「PMKID 抓包」按钮；不管常规抓包。")
+        self.pmkid_duration_seconds = QSpinBox(card)
+        self.pmkid_duration_seconds.setObjectName("captureSpinBox")
+        self.pmkid_duration_seconds.setRange(0,3600)
+        self.pmkid_duration_seconds.setSuffix(" 秒")
+        self.pmkid_duration_seconds.setSpecialValueText("不限时")
+        self.pmkid_duration_seconds.setToolTip(
+            "只控制 PMKID 总采集时长，与常规抓包时间无关。设为 0 表示不限时；"
+            "手动过滤在所有目标已有可用结果时结束，全局模式等待手动停止。"
+            "无新数据超时仍独立生效；连接失效或临时数据达到安全上限时会明确报错并收尾。")
+        layout.addLayout(create_form_row(card,"PMKID 总采集时长",
+            self.pmkid_duration_seconds,self.pmkid_duration_seconds.toolTip()))
         self.pmkid_idle_seconds = QSpinBox(card)
         self.pmkid_idle_seconds.setObjectName("captureSpinBox")
         self.pmkid_idle_seconds.setRange(0, 3600)
@@ -167,32 +179,22 @@ class CaptureSettingsPage(QWidget):
             "建议保留 180 秒。收到过数据后，连续这么久没有新增数据就提前结束，避免空等。"
             "想等久一些就调高；设为 0 关闭这项提前结束规则。全程没收到数据时，仍按任务总时长等待。"
         )
-        self.pmkid_beacon = QCheckBox("PMKID 主动发射（默认关闭）", card)
+        self.pmkid_beacon = QCheckBox("主动请求 PMKID（默认关闭）", card)
         self.pmkid_beacon.setObjectName("captureCheckBox")
         self.pmkid_beacon.setToolTip(
-            "通常保持关闭，只接收数据。开启后会主动发出无线信号，可能被周围设备发现，开始前仍需确认授权。只支持特定工具版本的全局模式，不兼容时会拒绝启动；它不负责断开目标连接。"
+            "关闭时只监听。开启时向手动过滤中勾选的授权目标发送认证和关联请求，尝试获取 PMKID；"
+            "不发送断连帧或全局信标，不诱导客户端。当前仅适配 hcxdumptool 6.3.4，"
+            "需要驱动支持发送，开始前需确认目标授权。不保证目标返回 PMKID，全局模式需关闭。"
         )
         layout.addLayout(create_form_row(card, "PMKID 无新数据超时", self.pmkid_idle_seconds, self.pmkid_idle_seconds.toolTip()))
         layout.addWidget(self.pmkid_beacon)
         root.addWidget(card)
+        self.pmkid_duration_seconds.setValue(int(settings.get("pmkid_duration_seconds",0)))
+        self.pmkid_duration_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
         self.pmkid_idle_seconds.setValue(int(settings.get("pmkid_idle_timeout_seconds", 180)))
         self.pmkid_beacon.setChecked(bool(settings.get("pmkid_active_beacon", False)))
         self.pmkid_idle_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
         self.pmkid_beacon.toggled.connect(lambda _checked: self.settingsChanged.emit())
-
-    def _build_auto_options(self, parent, root, settings):
-        """创建自动抓包专用设置：只管「自动抓包」按钮。"""
-
-        card, layout = create_capture_card(parent, "自动抓包", "只管「自动抓包」按钮；手动常规抓包和 PMKID 不用多块网卡，同时只用一块。")
-        self.auto_parallel_radios = QCheckBox("自动抓包使用多块空闲网卡（默认关闭）", card)
-        self.auto_parallel_radios.setObjectName("captureCheckBox")
-        self.auto_parallel_radios.setToolTip(
-            "通常保持关闭。路由器有多块支持所选频段的空闲网卡、且要抓多个信号时，可开启来同时处理，减少总等待时间，但会增加路由器负担。只有一块可用时仍逐个处理。只影响下次自动常规抓包，扫描仍使用所选频段。"
-        )
-        layout.addWidget(self.auto_parallel_radios)
-        root.addWidget(card)
-        self.auto_parallel_radios.setChecked(bool(settings.get("auto_parallel_radios", False)))
-        self.auto_parallel_radios.toggled.connect(lambda _checked: self.settingsChanged.emit())
 
     def _apply_rounds_mode_visible(self):
         """按当前轮数模式显示或隐藏轮数输入框整行，不触发保存。"""
@@ -225,26 +227,23 @@ class CaptureSettingsPage(QWidget):
         """创建在线密码验证的独立设置分组；这里只保存字典路径，不运行验证。"""
 
         card, layout = create_capture_card(parent, "猜密码设置", "这是会修改路由器无线/网络配置的高风险功能。字典路径只保存位置，执行前必须再次确认并完成备份。")
-        self.password_dictionary = QLineEdit(card)
-        self.password_dictionary.setObjectName("captureLineEdit")
-        self.password_dictionary.setPlaceholderText("选择密码字典文件")
-        self.password_dictionary_button = create_page_icon_button(
-            card,
-            ":/icons/images/icons/cil-file.png",
-            "选择 Windows 本地密码字典文件。",
-        )
-        layout.addLayout(create_path_row(card, "字典路径", self.password_dictionary, self.password_dictionary_button, "选择文本字典，每行一个可能的密码。会逐个尝试连接，字典越大等待越久；建议先用最可能命中的小字典。"))
+        self.password_dictionary = PasswordDictionaryEditor(card)
+        self.password_dictionary.setPlainText("\n".join(dictionary_paths(settings)))
+        layout.addWidget(self.password_dictionary)
         self.password_count_label = QLabel(card)
         self.password_count_label.setObjectName("captureDescription")
         layout.addWidget(self.password_count_label)
         root.addWidget(card)
-        self.password_dictionary.setText(self._display_local_path(settings.get("password_dictionary", "")))
         self._refresh_dictionary_count()
-        self.password_dictionary.textChanged.connect(lambda _text: self._refresh_dictionary_count())
-        self.password_dictionary.editingFinished.connect(self.settingsChanged)
-        self.password_dictionary_button.clicked.connect(
-            lambda: self.resource_picker.choose_password_dictionary(self.password_dictionary)
-        )
+        self.password_dictionary.pathsChanged.connect(self._dictionaries_changed)
+
+    def _dictionary_paths(self):
+        return dictionary_paths({"password_dictionaries":
+            self.password_dictionary.toPlainText().splitlines()})
+
+    def _dictionaries_changed(self):
+        self._refresh_dictionary_count()
+        self.settingsChanged.emit()
 
     def _request(self, action):
         """把设置分组动作转发给页面主线程协调器。"""
@@ -268,7 +267,7 @@ class CaptureSettingsPage(QWidget):
         if self._dictionary_job is not None:
             self._dictionary_job.cancel.set()
             return
-        job = DictionaryPreview(self.password_dictionary.text().strip())
+        job = DictionaryPreview(self._dictionary_paths())
         self._dictionary_job = job
         self.password_count_label.setText("正在统计字典候选数...")
         job.completed.connect(self._dictionary_count_ready, Qt.QueuedConnection)
@@ -287,10 +286,11 @@ class CaptureSettingsPage(QWidget):
             return
         self.destroyed.disconnect(job.cancel.set)
         self._dictionary_job = None
-        if job.path != self.password_dictionary.text().strip() or job.cancel.is_set():
+        if job.path != self._dictionary_paths() or job.cancel.is_set():
             self._refresh_dictionary_count()
         else:
             self.password_count_label.setText(job.text)
+            self.password_dictionary.apply_metadata(job.metadata)
 
     def cancel_preview(self):
         """页面释放时取消统计，已发出的回调不再更新控件。"""
@@ -320,9 +320,10 @@ class CaptureSettingsPage(QWidget):
             "auto_open_dir": self.auto_open.isChecked(),
             "active_deauth": self.active_deauth.isChecked(),
             "pmkid_active_beacon": self.pmkid_beacon.isChecked(),
-            "auto_parallel_radios": self.auto_parallel_radios.isChecked(),
             "pmkid_idle_timeout_seconds": self.pmkid_idle_seconds.value(),
-            "password_dictionary": self.password_dictionary.text().strip(),
+            "pmkid_duration_seconds": self.pmkid_duration_seconds.value(),
+            "password_dictionaries": list(self._dictionary_paths()),
+            "password_dictionary": next(iter(self._dictionary_paths()), ""),
         }
         return result
 

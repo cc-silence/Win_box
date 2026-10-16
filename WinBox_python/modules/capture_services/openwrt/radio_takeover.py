@@ -12,7 +12,8 @@ from typing import Tuple
 from uuid import uuid4
 
 from modules.capture_services.openwrt.command_builder import quote_argument
-from modules.capture_services.openwrt.device_probe import read_iwdev_complete
+from modules.capture_services.openwrt.device_probe import read_iwdev_complete, probe_monitor_capability
+from modules.capture_services.openwrt.radio_identity import status_radio_ifnames, uci_radio_bands
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,9 @@ class OpenWrtRadioTakeover:
         """先备份原始配置与运行接口；此步骤不禁用信号。"""
         if self.pending_record is not None:
             raise RuntimeError("上次信号接管尚未恢复，不能开始新的接管。")
+        supported, reason = probe_monitor_capability(self.command_runner, phy, cancel_event)
+        if supported is not True:
+            raise RuntimeError("当前无线驱动的监听能力未通过检查，未接管无线：" + reason)
         record = RadioTakeoverRecord(str(session_id), radio, phy,
             self._phy_interfaces(phy, "read_takeover_before", cancel_event), uuid4().hex)
         self._config_command("takeover_prepare", record, cancel_event)
@@ -98,7 +102,7 @@ class OpenWrtRadioTakeover:
             raise RuntimeError("无线快照抓取失败，拒绝接管无线网卡。")
         text = result.stdout or ""
         head = text.split("__WINBOX_SNAP_IWDEV__")[0]
-        if "wireless.radio" not in head:
+        if not uci_radio_bands(head):
             raise RuntimeError("无线快照中没有无线配置，拒绝接管无线网卡。")
         return text
 
@@ -499,39 +503,9 @@ def _parse_status_ifnames(text):
 
 def _parse_status_radio_ifnames(text):
     """解析 `wifi status`，返回 {radio: {ifname}}；无完整归属时返回空集合。"""
-    payload = text.split("__WINBOX_SNAP_WIFISTATUS__")[-1]
-    result = {}
-    try:
-        data = json.loads(payload)
-    except (ValueError, AttributeError):
-        return result
-    for radio, status in data.items() if isinstance(data, dict) else ():
-        if not isinstance(radio, str) or not isinstance(status, dict):
-            continue
-        names = {str(item.get("ifname")) for item in (status.get("interfaces") or ())
-                 if isinstance(item, dict) and item.get("ifname")}
-        result[radio] = names
-    return result
+    return status_radio_ifnames(text)
 
 
 def _parse_uci_radio_bands(text):
     """解析 wifi-device 的 band/hwmode，返回 {radio: 2g/5g/6g/空}。"""
-    radios = {}
-    for raw in (text or "").split("__WINBOX_SNAP_IWDEV__", 1)[0].splitlines():
-        line = raw.strip()
-        if not line.startswith("wireless.radio") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        rest = key[len("wireless."):]
-        radio, dot, prop = rest.partition(".")
-        if not radio.startswith("radio"):
-            continue
-        if not dot and value.strip() == "wifi-device":
-            radios.setdefault(radio, "")
-            continue
-        val = value.strip().strip("'\"").lower()
-        if prop == "band" and val in {"2g", "5g", "6g"}:
-            radios[radio] = val
-        elif prop == "hwmode" and not radios.get(radio):
-            radios[radio] = "5g" if val == "11a" else "2g" if val == "11g" else ""
-    return radios
+    return uci_radio_bands((text or "").split("__WINBOX_SNAP_IWDEV__", 1)[0])

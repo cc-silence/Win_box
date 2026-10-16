@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 from modules.capture_services.capture_service import CaptureService
 from modules.capture_services.openwrt.models import AccessPointInfo, CaptureTaskType
 from modules.capture_services.openwrt.password_reporting import PasswordVerificationReporter
@@ -23,6 +23,7 @@ from modules.capture_services.task_pause import TaskPauseControl
 from modules.capture_services.privacy_mask import MASKED_TEXT
 from modules.capture_services.task_worker import CaptureTaskWorker
 from modules.main_pages.info_panel import InfoPanel
+from modules.display_privacy import DisplayPrivacy, masker_for
 
 
 class PasswordReportingTests(unittest.TestCase):
@@ -66,7 +67,11 @@ class PasswordReportingTests(unittest.TestCase):
         )
         self.messages, self.failures, self.updates = [], [], []
         self.service.messageGenerated.connect(lambda text, level: self.messages.append((text, level)))
-        self.panel = InfoPanel(color_success_messages=True)
+        self.privacy_owner = QWidget()
+        self.privacy_owner.display_privacy = DisplayPrivacy(self.privacy_owner)
+        self.privacy_owner.display_privacy.register_snapshot(self.backend.snapshot)
+        self.panel = InfoPanel(self.privacy_owner, color_success_messages=True)
+        self.addCleanup(self.privacy_owner.deleteLater)
         self.service.messageGenerated.connect(self.panel.append_info)
         self.addCleanup(self.panel.deleteLater)
         self.addCleanup(self.service.deleteLater)
@@ -90,7 +95,11 @@ class PasswordReportingTests(unittest.TestCase):
             worker.run()
         self.app.processEvents()
         self.verifier.command_runner.run.assert_not_called()
-        self.verifier._restore.assert_called_once()
+        if self.verifier._backup_configs.called:
+            self.verifier._restore.assert_called_once()
+        else:
+            self.verifier._restore.assert_not_called()
+            self.verifier._setup_environment.assert_not_called()
         text = self.panel.info_box.toPlainText()
         for secret in self.candidates:
             self.assertNotIn(secret, text + repr(self.failures) + repr(self.updates))
@@ -135,6 +144,16 @@ class PasswordReportingTests(unittest.TestCase):
         self.assertIn("找到 1 个，未找到 0 个，跳过 0 个，取消 1 个，出错 0 个，尚未开始 1 个", text)
         self.assertNotIn("第 3/3 个", text)
         self.service._notify_task_result.assert_not_called()
+
+    def test_multiple_dictionary_executor_uses_all_unique_candidates(self):
+        first,second=self.root/"one.txt",self.root/"two.txt"
+        first.write_text("\n".join(self.candidates[:15]),encoding="utf-8")
+        second.write_text("\n".join(self.candidates[14:]),encoding="utf-8")
+        self.settings["password_dictionaries"]=[str(first),str(second)]
+        self.settings["password_dictionary"]="old-path-must-not-be-used"
+        self.run_worker()
+        self.assertEqual(self.verifier._set_credentials.call_count,87)
+        self.assertEqual(self.updates[0].total,29)
 
     def test_pre_start_cancellation(self):
         self.event.set()
@@ -186,15 +205,20 @@ class PasswordReportingTests(unittest.TestCase):
         self.assertIn("找到 3 个", text)
         self.assertIn("远端临时目录未清理", text)
 
-    def test_masked_backend_messages_and_progress_reach_panel(self):
+    def test_display_masks_raw_backend_messages_and_progress(self):
         self.settings.update(mask_ssid_column=True, mask_bssid_column=True)
         self.service.set_privacy_mask(True, True)
+        self.panel.set_local_masker(masker_for(value for target in self.targets for value in (target.ssid, target.bssid)))
         self.verifier._verify_connection.return_value = True
         text = self.run_worker()
         self.assertIn(MASKED_TEXT, text)
         for target in self.targets:
             self.assertNotIn(target.ssid, text)
             self.assertNotIn(target.bssid, text)
+        self.assertIn(self.targets[0].ssid, repr(self.panel.export_entries()))
+        self.panel.set_local_masker(None)
+        self.assertIn(self.targets[0].ssid, self.panel.info_box.toPlainText())
+        self.assertIn(self.targets[0].ssid, self.updates[0].target_label)
 
     def test_independent_masks_and_live_queued_message(self):
         for ssid_mask in (False, True):
@@ -207,16 +231,23 @@ class PasswordReportingTests(unittest.TestCase):
                     reporter.target_event(0)
                     value = ssid or target.bssid
                     masked = ssid_mask if ssid else bssid_mask
-                    self.assertIn(MASKED_TEXT if masked else value, messages[0])
+                    self.assertIn(value, messages[0])
+                    values = ([target.ssid] if ssid_mask else []) + ([target.bssid] if bssid_mask else [])
+                    projected = masker_for(values, mask_mac=bssid_mask).text(messages[0])
+                    self.assertIn(MASKED_TEXT if masked else value, projected)
                     if masked:
-                        self.assertNotIn(value, messages[0])
+                        self.assertNotIn(value, projected)
         worker = CaptureTaskWorker(lambda _: None, self.event)
         worker.messageChannel.connect(self.service._on_openwrt_password_message, Qt.QueuedConnection)
         worker.messageChannel.emit(f"{self.targets[0].ssid} {self.targets[0].bssid}", "info")
-        self.service.set_privacy_mask(True, True)
+        self.privacy_owner.display_privacy.set_enabled(True)
         self.app.processEvents()
-        self.assertNotIn(self.targets[0].ssid, self.messages[-1][0])
-        self.assertNotIn(self.targets[0].bssid, self.messages[-1][0])
+        self.assertIn(self.targets[0].ssid, self.messages[-1][0])
+        self.assertIn(self.targets[0].bssid, self.messages[-1][0])
+        self.assertNotIn(self.targets[0].ssid, self.panel.info_box.toPlainText())
+        self.assertNotIn(self.targets[0].bssid, self.panel.info_box.toPlainText())
+        self.privacy_owner.display_privacy.set_enabled(False)
+        self.assertIn(self.targets[0].ssid, self.panel.info_box.toPlainText())
 
     def test_progress_is_bounded_at_dictionary_limit(self):
         messages, updates = [], []

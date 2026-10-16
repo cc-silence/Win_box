@@ -69,8 +69,14 @@ class RouterLoginPage(QWidget):
         self.device_status = DeviceStatusPanel(device_card)
         device_layout.addWidget(self.device_status)
         root.addWidget(device_card)
-        self.dependencies = DependencySection(content, settings, self._request)
+        self.dependencies = DependencySection(content, settings, self._request,service.dependency_service)
         root.addWidget(self.dependencies.card)
+        from .compatible_tool_section import CompatibleToolSection
+        self.compatible_tools=CompatibleToolSection(content,service.router_management)
+        root.addWidget(self.compatible_tools.card)
+        from .common_tool_section import CommonToolSection
+        self.common_tools=CommonToolSection(content,service)
+        root.addWidget(self.common_tools.card)
         root.addStretch(1)
 
         service.openwrtSnapshotChanged.connect(self._apply_snapshot)

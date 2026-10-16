@@ -1,9 +1,13 @@
 """OpenWrt 抓包依赖检查和安装边界。"""
 
 import base64
+
 import hashlib
 import re
 from pathlib import Path
+
+from .package_manager import PackageManager, package_error_reason, compare_opkg_versions
+from .common_tool_dependencies import TOOLS, TOOL_KEYS, check_tools
 
 from modules.capture_services.openwrt.command_builder import quote_argument
 from modules.capture_services.openwrt.models import DependencyInfo, DependencyState
@@ -34,15 +38,18 @@ def _removable_packages():
 
 
 class OpenWrtDependencyManager:
-    """集中管理 opkg 依赖，不修改软件源协议、不在检测阶段安装软件。"""
+    """集中管理 opkg/apk 依赖，不修改软件源协议、不在检测阶段安装软件。"""
 
     FEATURE_PACKAGES = {
+        **{tool.key: (tool.package,) for tool in TOOLS},
+        "terminal": ("tmux",),
         "scan": ("aircrack-ng",),
         "handshake": ("aircrack-ng",),
         "pmkid": ("hcxdumptool", "aircrack-ng"),
         "wps": ("reaver", "aircrack-ng"),
     }
     FEATURE_COMMANDS = {
+        "terminal": ("tmux",),
         "scan": ("airodump-ng",),
         "handshake": ("airodump-ng", "aireplay-ng"),
         "pmkid": ("hcxdumptool",),
@@ -65,7 +72,7 @@ class OpenWrtDependencyManager:
         return tuple(packages)
 
     # 系统自带命令不查版本（无意义），只确认存在且可执行。
-    _BASE_COMMANDS = frozenset({"uci", "wifi", "ip"})
+    _BASE_COMMANDS = frozenset({"uci", "wifi", "ip", "iw"})
 
     def check(self, enabled_features, sftp_available, cancel_event=None):
         """检查启用功能的真实命令：存在、可执行、版本号。
@@ -77,6 +84,7 @@ class OpenWrtDependencyManager:
         """
 
         results = []
+        probes = {}
         for feature, display_name in (
             ("scan", "信号扫描"),
             ("handshake", "常规抓包"),
@@ -88,18 +96,33 @@ class OpenWrtDependencyManager:
                 results.append(DependencyInfo(feature, display_name, DependencyState.DISABLED))
                 continue
             commands = self.FEATURE_COMMANDS.get(feature, ())
+            if feature in {"scan", "handshake", "pmkid", "wps"}:
+                commands += ("iw", "ip")
             missing_commands = []
+            missing_names = []
+            unknown_commands = []
             versions = []
             for command in commands:
-                state, version = self._probe_command(command, cancel_event)
+                if command not in probes:
+                    probes[command] = self._probe_command(command, cancel_event)
+                state, version = probes[command]
                 if state == "missing":
                     missing_commands.append(command)
+                    missing_names.append(command)
                 elif state == "broken":
                     missing_commands.append(f"{command}（存在但不可执行）")
+                    missing_names.append(command)
+                elif state != "ready":
+                    unknown_commands.append(command)
                 elif version:
                     versions.append(f"{command} {version}")
-            packages = self.FEATURE_PACKAGES.get(feature, ()) if missing_commands else ()
-            if missing_commands:
+            packages = list(self.FEATURE_PACKAGES.get(feature, ())) if any(name not in {"iw", "ip"} for name in missing_names) else []
+            for name, package in (("iw", "iw"), ("ip", "ip-tiny")):
+                if name in missing_names and package not in packages:
+                    packages.append(package)
+            if unknown_commands:
+                detail = "检测结果未确认：" + "、".join(unknown_commands)
+            elif missing_commands:
                 detail = "缺少命令：" + "、".join(missing_commands)
             elif versions:
                 detail = "命令可用：" + "、".join(versions)
@@ -115,18 +138,23 @@ class OpenWrtDependencyManager:
                 DependencyInfo(
                     feature,
                     display_name,
-                    DependencyState.MISSING if missing_commands else DependencyState.READY,
-                    tuple(packages),
+                    DependencyState.UNKNOWN if unknown_commands else DependencyState.MISSING if missing_commands else DependencyState.READY,
+                    () if unknown_commands else tuple(packages),
                     detail,
                 )
             )
+        common_keys = TOOL_KEYS.intersection(key for key, enabled in enabled_features.items() if enabled)
+        if common_keys:
+            results.extend(check_tools(self.command_runner, common_keys, cancel_event))
+        if enabled_features.get('terminal'):
+            results.append(self.check_terminal(cancel_event))
         results.append(
             DependencyInfo(
                 "sftp",
                 "SFTP 同步",
-                DependencyState.READY if sftp_available else DependencyState.MISSING,
-                () if sftp_available else ("openssh-sftp-server",),
-                "SFTP 可用" if sftp_available else "SSH 可登录，但 SFTP 子系统不可用",
+                DependencyState.READY if sftp_available is True else DependencyState.MISSING if sftp_available is False else DependencyState.UNKNOWN,
+                ("openssh-sftp-server",) if sftp_available is False else (),
+                "SFTP 可用" if sftp_available is True else "文件传输支持未安装" if sftp_available is False else "文件传输检测失败，请重新检查",
             )
         )
         results.append(
@@ -159,12 +187,12 @@ class OpenWrtDependencyManager:
         if result.timed_out:
             raise RuntimeError(f"检测 OpenWrt 命令 {command} 超时。")
         lines = [line.strip() for line in (result.stdout or "").splitlines()]
-        if "MISSING" in lines or not lines:
+        if "MISSING" in lines and result.exit_code == 0:
             return "missing", ""
         if "BROKEN" in lines:
             return "broken", ""
-        if result.exit_code != 0:
-            return "missing", ""
+        if result.exit_code != 0 or not any(line.startswith("OK:") for line in lines):
+            return "unknown", ""
         if command in self._BASE_COMMANDS:
             return "ready", "系统自带"
         version = self._probe_version(command, cancel_event)
@@ -192,7 +220,7 @@ class OpenWrtDependencyManager:
     @offline_cache_transaction(lambda result: bool(result) and all(
         item.state in (DependencyState.READY, DependencyState.DISABLED) for item in result if item.key != "converter"))
     def install_all(self, enabled_features, sftp_available, device, cache_dir,
-                    cancel_event, message=None, uploader=None):
+                    cancel_event, message=None, uploader=None, *, include_sftp=True):
         """确认后安装缺失的抓包依赖，装完复测返回最新清单。
 
         message 为播报回调 (text, level)；缺项为零直接返回复测结果。
@@ -201,11 +229,13 @@ class OpenWrtDependencyManager:
         """
         tell = message or (lambda _text, _level: None)
         tell("正在检查缺失依赖…", "info")
-        wanted = self._missing_packages(
-            self.check(enabled_features, sftp_available, cancel_event))
+        def checked():
+            return tuple(item for item in self.check(enabled_features, sftp_available, cancel_event)
+                         if include_sftp or item.key != "sftp")
+        wanted = self._missing_packages(checked())
         if not wanted:
             tell("依赖齐全，无需安装。", "success")
-            return self.check(enabled_features, sftp_available, cancel_event)
+            return checked()
         tell("本次安装：" + "、".join(wanted) + "。", "info")
         try:
             self._install_online(wanted, cancel_event, tell)
@@ -217,11 +247,12 @@ class OpenWrtDependencyManager:
                 wanted, device, cache_dir, sftp_available, cancel_event, tell,
                 uploader)
         tell("正在复测依赖…", "info")
-        sftp_available = self._probe_sftp(cancel_event, sftp_available)
-        return self.check(enabled_features, sftp_available, cancel_event)
+        if include_sftp:
+            sftp_available = self._probe_sftp(cancel_event, sftp_available)
+        return checked()
 
     def uninstall_packages(self, enabled_features, sftp_available, cancel_event,
-                           message=None, selected=None):
+                           message=None, selected=None, *, include_sftp=True):
         """确认后卸载选中的抓包依赖，卸完复测返回最新清单。
 
         selected 为空表示全卸已装项；非空时只卸其中已装的，未知包名直接拒绝。
@@ -229,8 +260,13 @@ class OpenWrtDependencyManager:
         """
         tell = message or (lambda _text, _level: None)
         tell("正在检查已装依赖…", "info")
+        if not include_sftp and selected and "openssh-sftp-server" in selected:
+            raise ValueError("文件传输不属于抓包依赖，不能从此分组卸载。")
+        def checked():
+            return tuple(item for item in self.check(enabled_features, sftp_available, cancel_event)
+                         if include_sftp or item.key != "sftp")
         installed = []
-        for item in self.check(enabled_features, sftp_available, cancel_event):
+        for item in checked():
             if item.state.value != "ready":
                 continue
             if item.key == "sftp":
@@ -254,39 +290,83 @@ class OpenWrtDependencyManager:
                 tell(f"{name} 未安装，跳过。", "info")
         if not targets:
             tell("没有可卸载的抓包依赖。", "success")
-            return self.check(enabled_features, sftp_available, cancel_event)
+            return checked()
         tell("本次卸载：" + "、".join(targets) + "。", "info")
         if "openssh-sftp-server" in targets:
             tell("注意：卸载后文件同步不可用，重装即恢复；SSH 命令通道不受影响。", "warning")
-        self._preflight(0, cancel_event)
+        package_manager = self._preflight(0, cancel_event)
         total = len(targets)
         for position, package in enumerate(targets, start=1):
             tell(f"正在卸载 {package}（第 {position}/{total} 个）…", "info")
+            command = self._package_change(package_manager, (package,), cancel_event, remove=True)
             self._execute_stage(
                 "dependency_uninstall_" + package,
-                "opkg remove " + quote_argument(package),
+                command,
                 120, cancel_event, f"卸载 {package}")
             tell(f"{package} 卸载完成。", "success")
-        sftp_available = self._probe_sftp(cancel_event, sftp_available)
+        if include_sftp:
+            sftp_available = self._probe_sftp(cancel_event, sftp_available)
         tell("正在复测依赖…", "info")
-        return self.check(enabled_features, sftp_available, cancel_event)
+        return checked()
+
+    def check_terminal(self, cancel_event=None):
+        """只读检查会话保留工具；超时不冒充未安装。"""
+        from .command_runner import require_command_completion
+        try:
+            probe=self.command_runner.run('dependency_tmux',
+                'p=$(command -v tmux 2>/dev/null); test -n "$p" && test -x "$p" || exit 44; tmux -V',
+                timeout=10,cancel_event=cancel_event)
+            require_command_completion(probe)
+            state=(DependencyState.MISSING if probe.exit_code==44 else
+                   DependencyState.READY if probe.exit_code==0 and (probe.stdout or '').strip().startswith('tmux ') else DependencyState.UNKNOWN)
+            detail=(probe.stdout or '').strip() if state==DependencyState.READY else '会话保留工具未安装' if state==DependencyState.MISSING else '工具存在性或版本检测未通过'
+        except Exception as exc:
+            ssh=getattr(self.command_runner,'ssh_client',None)
+            if cancel_event is not None and cancel_event.is_set():raise
+            if ssh is not None and ssh.connected is False:raise
+            state=DependencyState.UNKNOWN
+            detail='会话保留支持检测失败：'+type(exc).__name__
+        return DependencyInfo('terminal','终端会话保留',state,
+            ('tmux',) if state==DependencyState.MISSING else (),detail)
+
+    def check_sftp(self, cancel_event=None, *, fresh=False):
+        """实际协商文件传输；仅确认服务程序缺失时判未安装，超时等错误保留未知状态。"""
+        ssh=getattr(self.command_runner,"ssh_client",None)
+        if ssh is None:
+            return DependencyInfo("sftp","文件传输",DependencyState.UNKNOWN,detail="无法检测文件传输，请重新检查。")
+        connection=ssh._client
+        try:
+            if fresh:ssh.drop_sftp()
+            ssh.open_sftp(timeout=10,cancel_event=cancel_event)
+            if ssh._client is not connection:raise RuntimeError("连接已变化。")
+            return DependencyInfo("sftp","文件传输",DependencyState.READY,detail="文件传输可用")
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("文件传输检测已取消。") from exc
+            if not ssh.connected or ssh._client is not connection:
+                raise SignalError("transport","路由器远程连接已变化或断开。") from exc
+            detail="文件传输检测失败："+str(exc)+"；请重新检查。"
+            if not isinstance(exc,(TimeoutError,OSError)):
+                try:
+                    result=self.command_runner.run("dependency_sftp_presence",
+                        'p=$(command -v sftp-server 2>/dev/null); '
+                        'for f in "$p" /usr/lib/sftp-server /usr/libexec/sftp-server /usr/lib/openssh/sftp-server; do '
+                        '[ -n "$f" ] && [ -x "$f" ] && { echo PRESENT; exit 0; }; done; echo MISSING',
+                        timeout=10,cancel_event=cancel_event)
+                    if cancel_event is not None and cancel_event.is_set():raise InterruptedError("文件传输检测已取消。")
+                    if ssh._client is not connection or not ssh.connected:raise SignalError("transport","路由器远程连接已变化或断开。")
+                    if not result.cancelled and not result.timed_out and result.exit_code==0 and result.stdout.strip()=="MISSING":
+                        return DependencyInfo("sftp","文件传输",DependencyState.MISSING,
+                                              ("openssh-sftp-server",),"文件传输服务程序未安装")
+                except (InterruptedError,SignalError):raise
+                except Exception as query_error:detail+=" "+str(query_error)
+            return DependencyInfo("sftp","文件传输",DependencyState.UNKNOWN,detail=detail)
 
     def _probe_sftp(self, cancel_event, default):
-        """重探 SFTP 子系统；拿不到执行器时沿用旧值，不瞎判。"""
-        ssh_client = getattr(self.command_runner, "ssh_client", None)
-        if ssh_client is None:
-            return bool(default)
-        try:
-            ssh_client.open_sftp(timeout=10, cancel_event=cancel_event)
-            return True
-        except Exception:
-            try:
-                connected = bool(ssh_client.connected)
-            except Exception:
-                connected = False
-            if not connected:
-                raise SignalError("transport", "路由器远程连接已断开。") from None
-            return False
+        """安装后重新协商，不能把包管理器成功当作服务可用。"""
+        if getattr(self.command_runner,"ssh_client",None) is None:return default
+        item=self.check_sftp(cancel_event,fresh=True)
+        return True if item.state==DependencyState.READY else False if item.state==DependencyState.MISSING else None
 
     @staticmethod
     def _missing_packages(checked):
@@ -300,12 +380,12 @@ class OpenWrtDependencyManager:
         return wanted
 
     def _install_online(self, packages, cancel_event, tell):
-        """opkg 更新源后逐包安装；联网失败转 offline_retry，其他失败诚实报错。"""
-        self._preflight(ONLINE_MIN_OVERLAY_KB, cancel_event)
+        """按实际包管理器更新源后逐包安装；联网失败转 offline_retry，其他失败诚实报错。"""
+        package_manager = self._preflight(ONLINE_MIN_OVERLAY_KB, cancel_event)
         tell("正在更新软件源…", "info")
         try:
             self._execute_stage(
-                "dependency_update", "opkg update", 180, cancel_event, "更新软件源")
+                "dependency_update", package_manager.update(), 180, cancel_event, "更新软件源")
         except SignalError as exc:
             if exc.code == "transport" and _looks_like_network(str(exc)):
                 raise SignalError("offline_retry", str(exc)) from None
@@ -314,9 +394,10 @@ class OpenWrtDependencyManager:
         for position, package in enumerate(packages, start=1):
             tell(f"正在下载安装 {package}（第 {position}/{total} 个）…", "info")
             try:
+                command = self._package_change(package_manager, (package,), cancel_event)
                 self._execute_stage(
                     "dependency_install_" + package,
-                    "opkg install " + quote_argument(package),
+                    command,
                     600, cancel_event, f"安装 {package}")
             except SignalError as exc:
                 if exc.code == "transport" and _looks_like_network(str(exc)):
@@ -345,7 +426,8 @@ class OpenWrtDependencyManager:
             paths = download_profile_packages(
                 profile, parse_installed(installed_text),
                 cache_dir or default_cache_dir(), cancel_event=cancel_event,
-                wanted=tuple(wanted), message=tell)
+                wanted=tuple(wanted), message=tell,
+                version_check=lambda a, op, b: compare_opkg_versions(self.command_runner, a, op, b, cancel_event))
         except ValueError as exc:
             raise SignalError("environment", str(exc)) from None
         except RuntimeError as exc:
@@ -353,7 +435,7 @@ class OpenWrtDependencyManager:
         if not paths:
             return
         total_kb = sum(path.stat().st_size for path in paths) // 1024
-        self._preflight(max(ONLINE_MIN_OVERLAY_KB, total_kb * 2), cancel_event)
+        package_manager = self._preflight(max(ONLINE_MIN_OVERLAY_KB, total_kb * 2), cancel_event)
         sftp_ok = bool(sftp_available) and self._sftp_usable()
         if not sftp_ok:
             tell("文件传输通道不可用，改用命令通道传输安装包（较慢）。", "warning")
@@ -384,13 +466,18 @@ class OpenWrtDependencyManager:
                     else:
                         self._exec_push(str(path), DEPENDENCY_PACKAGE_DIR + "/" + path.name,
                                         cancel_event, tell)
-            for position, path in enumerate(paths, start=1):
-                tell(f"正在安装 {path.name}（第 {position}/{total} 个）…", "info")
-                self._execute_stage(
-                    "dependency_offline_install",
-                    "opkg install " + quote_argument(DEPENDENCY_PACKAGE_DIR + "/" + path.name),
-                    300, cancel_event, f"安装 {path.name}")
-                tell(f"{path.name} 安装完成。", "success")
+            remote_paths = [DEPENDENCY_PACKAGE_DIR + "/" + path.name for path in paths]
+            plan = self._execute_stage("dependency_local_plan",
+                package_manager.local_install(remote_paths, simulate=True),
+                90, cancel_event, "核对离线安装计划")
+            try:
+                package_manager.verify_plan(plan, ())
+            except ValueError as exc:
+                raise SignalError("environment", str(exc)) from exc
+            tell(f"正在安装 {len(paths)} 个已校验离线包…", "info")
+            self._execute_stage("dependency_offline_install",
+                package_manager.local_install(remote_paths),
+                600, cancel_event, "安装离线依赖")
         finally:
             try:
                 self._execute(
@@ -407,15 +494,14 @@ class OpenWrtDependencyManager:
             data = json.loads(self._execute(
                 "dependency_preflight", signal_probe_command(), 20, cancel_event))
             result = data["result"]
-            opkg = result["opkg"] == 1
             root = result["root"] == 1
             overlay_kb = result.get("overlay_kb", -1)
         except (ValueError, TypeError, KeyError, AttributeError):
             raise SignalError("internal", "路由器环境探针响应异常；请检查连接后重试。") from None
-        if not opkg:
-            raise SignalError(
-                "environment",
-                "该固件没有 opkg 包管理器，无法自动安装；请换用带 opkg 的固件或手动处理。")
+        try:
+            package_manager = PackageManager.from_probe(result)
+        except ValueError as exc:
+            raise SignalError("environment", str(exc)) from exc
         if not root:
             raise SignalError(
                 "environment",
@@ -424,6 +510,21 @@ class OpenWrtDependencyManager:
             raise SignalError(
                 "environment",
                 f"路由器剩余空间不足（需要至少 {min_overlay_kb // 1024}MB）；请清理空间后重试。")
+
+        if min_overlay_kb > 0 and (type(overlay_kb) is not int or overlay_kb < 0):
+            raise SignalError("environment", "无法确认路由器可写空间，未执行安装。")
+        return package_manager
+
+    def _package_change(self, package_manager, packages, cancel_event, *, remove=False):
+        """两种包管理器都先预演，避免替换旧库或连带卸载。"""
+        try:
+            plan = self._execute_stage("dependency_package_plan",
+                package_manager.change(packages, remove=remove, simulate=True),
+                60, cancel_event, "检查软件包操作计划")
+            package_manager.verify_plan(plan, packages, remove=remove)
+            return package_manager.change(packages, remove=remove)
+        except ValueError as exc:
+            raise SignalError("environment", str(exc)) from exc
 
     def _sftp_usable(self):
         """执行器 SSH 客户端是否存在；真连通性在首次上传时验证。"""
@@ -498,20 +599,7 @@ class OpenWrtDependencyManager:
     @staticmethod
     def _stage_reason(stderr):
         """按 opkg 常见错误关键字给具体原因；只做子串匹配，不回传原始输出。"""
-        text = (stderr or "")[-2048:].lower()
-        if "could not lock" in text:
-            return "opkg 正被其他任务占用，稍后重试"
-        if "no space left on device" in text:
-            return "路由器空间不足"
-        if "unknown package" in text:
-            return "软件源中没有该软件包，固件源可能过旧"
-        if any(key in text for key in (
-                "bad address", "couldn't resolve", "failed to download",
-                "wget returned", "connection timed out", "network is unreachable")):
-            return "路由器联网或 DNS 异常"
-        if "permission denied" in text:
-            return "当前用户权限不足"
-        return "请检查联网、空间与 opkg 状态"
+        return package_error_reason(stderr)
 
     def _execute(self, command_name, command, timeout, cancel_event):
         """执行单条命令返回 stdout；取消/超时/非零退出转脱敏错误。"""
@@ -542,8 +630,8 @@ class OpenWrtDependencyManager:
         try:
             result = self.command_runner.run(
                 command_name, command, timeout=timeout, cancel_event=cancel_event)
-        except Exception:
-            raise SignalError("transport", "路由器远程连接异常；请重新登录后刷新核对。") from None
+        except Exception as exc:
+            raise SignalError("transport", stage+"时远程连接异常；请重新登录后核对安装状态。") from exc
         if result.cancelled:
             raise SignalError("cancelled", "依赖安装已取消。")
         if result.timed_out:
@@ -551,10 +639,10 @@ class OpenWrtDependencyManager:
                 "transport", f"{stage}超时；请检查路由器负载与网速后重试。")
         if result.exit_code != 0:
             raise SignalError(
-                "transport", f"{stage}失败：{self._stage_reason(result.stderr)}；请处理后重试。")
-        return result.stdout
+                "transport", f"{stage}失败：{self._stage_reason(result.stderr or result.stdout)}；请处理后重试。")
+        return (result.stdout or "") + "\n" + (result.stderr or "") if command_name.endswith("_plan") else result.stdout
 
 
 def _looks_like_network(message):
-    """判断在线安装失败是否像没网：更新源阶段失败或明确联网原因。"""
-    return "更新软件源" in message or "联网或 DNS" in message
+    """仅明确联网错误才转代下载，不用离线重试掩盖签名或依赖冲突。"""
+    return "联网或 DNS" in message

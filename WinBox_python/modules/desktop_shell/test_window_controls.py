@@ -33,7 +33,7 @@ class Shell(MainWindow):
         config.read_dict(ConfigManager.DEFAULTS)
         self.config_manager = SimpleNamespace(load=lambda: config)
         r = SimpleNamespace(main_window=self, _exiting=False, _tray_resident_requested=False,
-            tray_controller=SimpleNamespace(available=True), _capture_service=None, _crack_service=None,
+            tray_controller=SimpleNamespace(available=True), _capture_service=None,
             _timer=Mock(), has_features=lambda: False, _memory_optimization_enabled=lambda: True,
             idle_blockers=lambda: [], _standby_cleanup_milliseconds=lambda: 30000, exit_application=Mock())
         r.notify_activity_finished = lambda: ResidentRuntime.notify_activity_finished(r)

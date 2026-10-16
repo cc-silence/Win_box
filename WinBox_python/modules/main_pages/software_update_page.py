@@ -162,7 +162,7 @@ class SoftwareUpdatePage(QFrame):
 
         saved_font_delta = int(self.config_manager.load().get("ui", "info_font_delta", fallback="0"))
         self.info_panel = InfoPanel(
-            self,
+            self, log_category="\u66f4\u65b0",
             placeholder_text="更新信息会显示在这里。",
             default_text=(
                 "软件更新使用说明\n\n"
@@ -376,6 +376,7 @@ class SoftwareUpdatePage(QFrame):
             self._update_cancel_path = workspace / "WinBox_WindowsPatch.cancel"
             from user_scripts.update.diagnostic_paths import diagnostic_log_path
             self._update_log_path = diagnostic_log_path(workspace, "WinBox_WindowsPatch.log")
+            self.info_panel.add_diagnostic_reference(self._update_log_path, workspace)
             try:
                 self._update_cancel_path.unlink(missing_ok=True)
             except OSError:
@@ -432,6 +433,7 @@ class SoftwareUpdatePage(QFrame):
         if row_data:
             if log_path:
                 self._update_log_paths[software_id] = Path(log_path)
+                self.info_panel.add_diagnostic_reference(log_path)
             self._set_rows_status(software_id, STATUS_SUCCESS if success else STATUS_FAILED)
             self._append_info(f"{row_data.get('name')}：{message}", level="success" if success else "error")
             if success and restart_reasons:

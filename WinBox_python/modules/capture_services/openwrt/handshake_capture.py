@@ -3,8 +3,9 @@
 import re
 import sys
 import time
-from dataclasses import dataclass
-from pathlib import PurePosixPath
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
+import shutil
 
 from modules.capture_services.openwrt.command_builder import (
     normalize_bssid,
@@ -15,7 +16,7 @@ from modules.capture_services.openwrt.device_probe import monitor_lost_note
 from modules.capture_services.openwrt.models import CaptureCleanupError
 from modules.capture_services.openwrt.command_runner import require_command_completion
 from modules.capture_services.openwrt.radio_policy import IdleRadioUnavailable
-from modules.capture_services.openwrt.result_converter import analyze_handshake_cap, handshake_content_fingerprint
+from modules.capture_services.openwrt.result_converter import analyze_handshake_cap, handshake_content_fingerprint, CONVERTIBLE_VERDICTS, convertible_pairs
 from modules.capture_services.openwrt.wifi_scanner import OpenWrtWifiScanner
 from modules.capture_services.openwrt.wireless_diagnostics import (
     collect_tool_failure_diagnostics,
@@ -70,6 +71,65 @@ class HandshakeCaptureUpdate:
     # 当前采集目标 BSSID（调用方归一化后比较）；清理/分析等无目标阶段留空，
     # 服务层收到空值时保持上一次的绿行，避免闪烁。
     target_bssid: str = ""
+    target_bssids: tuple = ()
+
+
+@dataclass(frozen=True)
+class DownloadedHandshake:
+    """Immutable local artifacts; analysis never touches the remote connection."""
+
+    local_cap: Path
+    targets: tuple
+    auxiliary_paths: tuple
+    deauth_rounds: int
+    grouped: bool
+
+    def analyze(self):
+        from .channel_capture import split_channel_cap
+        local_cap, targets = self.local_cap, self.targets
+        auxiliary_paths = dict(self.auxiliary_paths)
+        bssid = normalize_bssid(targets[0].bssid)
+        incomplete_tail = False
+        if len(targets) > 1:
+            try:
+                paths, incomplete_tail = split_channel_cap(local_cap, targets, None, with_metadata=True)
+            finally:
+                local_cap.unlink(missing_ok=True)
+        else:
+            paths = {bssid: local_cap}
+        results = []
+        for item in targets:
+            key = normalize_bssid(item.bssid)
+            analysis, pairs = analyze_handshake_cap(paths[key], key)
+            auxiliary = auxiliary_paths.get(key)
+            if auxiliary is not None and analysis.status not in CONVERTIBLE_VERDICTS:
+                auxiliary_analysis, auxiliary_pairs = analyze_handshake_cap(auxiliary, key)
+                if auxiliary_analysis.status in CONVERTIBLE_VERDICTS or (not pairs and auxiliary_pairs):
+                    # The auxiliary stream can serve several targets; each saved result owns its file.
+                    owned = local_cap.with_name(local_cap.stem + "-" + key.replace(":", "") + "-assist.pcapng")
+                    shutil.copyfile(auxiliary, owned)
+                    paths[key] = owned
+                    analysis, pairs = auxiliary_analysis, auxiliary_pairs
+            if incomplete_tail:
+                analysis = replace(analysis, content_complete=False)
+            results.append(HandshakeCaptureResult(
+                str(paths[key]), key, str(item.ssid or ""), analysis.status,
+                analysis.detail, self.deauth_rounds,
+                has_usable_frames=bool(pairs),
+                content_fingerprint=handshake_content_fingerprint(analysis, pairs)))
+        if len(targets) > 1:
+            local_cap.unlink(missing_ok=True)
+        return tuple(results) if self.grouped else results[0]
+    def release(self):
+        """Release only this downloaded group's known disposable files after successful saving."""
+        paths = {self.local_cap, *(Path(path) for _, path in self.auxiliary_paths)}
+        for target in self.targets:
+            stem = self.local_cap.stem + "-" + normalize_bssid(target.bssid).replace(":", "")
+            paths.add(self.local_cap.with_name(stem + ".cap"))
+            paths.add(self.local_cap.with_name(stem + "-assist.pcapng"))
+        for path in paths:
+            path.unlink(missing_ok=True)
+
 
 
 class OpenWrtHandshakeCapture:
@@ -92,6 +152,8 @@ class OpenWrtHandshakeCapture:
         active_deauth=False,
         file_tag="",
         heal_link=None,
+        *, group_targets=(),
+        defer_analysis=False,
     ):
         """采集单个目标的原始 CAP，默认被动等待。
 
@@ -105,19 +167,26 @@ class OpenWrtHandshakeCapture:
         不修改 UCI，调用方负责 M 接口和工作目录的最终清理。
         """
 
+        from .channel_capture import group_channel_targets
+        targets = tuple(group_targets) or (target,)
+        groups = group_channel_targets(targets)
+        if len(groups) != 1:
+            raise ValueError('Capture group must share a verified band/channel.')
+        bssids = tuple(normalize_bssid(t.bssid) for t in targets)
         bssid = normalize_bssid(target.bssid)
         channel = normalize_channel(target.channel)
         duration = max(5, min(int(seconds), 3600))
         client_macs = self._ordered_client_macs(target)
-        tag = "".join(char for char in str(file_tag) if char.isalnum())[:8]
+        tag = "".join(char for char in str(file_tag) if char.isalnum())[:32]
         prefix = PurePosixPath(workspace.remote_dir) / (f"handshake-{tag}" if tag else "handshake")
         remote_cap = PurePosixPath(f"{prefix}-01.cap")
         # 同时写 CSV：扫描快照几分钟就过期（手机休眠/漫游），去认证必须打当前
         # 在线的设备；每轮去认证前现读这份 CSV 刷新名单，读不到就沿用旧名单。
         remote_csv = PurePosixPath(f"{prefix}-01.csv")
+        receive_filter = f"--bssid {quote_argument(bssid)} " if len(targets) == 1 else ""
         command = (
-            "airodump-ng "
-            f"--bssid {quote_argument(bssid)} --channel {channel} "
+            "airodump-ng --background 1 "
+            f"{receive_filter}--channel {channel} "
             "--write-interval 1 --output-format pcap,csv "
             f"--write {quote_argument(str(prefix))} {quote_argument(monitor_interface)}"
         )
@@ -137,10 +206,13 @@ class OpenWrtHandshakeCapture:
             started = time.monotonic()
             deadline = started + duration
             last_second = -1
+            next_content_check = started + 15
             # 开关打开就每轮都尝试：初始名单可能为空（扫描时无客户端），但中途
             # 可能有设备上线，现读 CSV 后再决定打谁；全程无客户端则自然空转。
             next_deauth = started + _DEAUTH_INTERVAL if active_deauth else None
             deauth_rounds = 0
+            deauth_index = 0
+            clients_by_target = {t.bssid: self._ordered_client_macs(t) for t in targets}
             while time.monotonic() < deadline:
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError("定向握手抓包已取消。")
@@ -160,14 +232,39 @@ class OpenWrtHandshakeCapture:
                         + ("；无线诊断已一并保留。" if diag_name else "")
                     )
                 now = time.monotonic()
+                if now >= next_content_check:
+                    completed = set()
+                    exists = self.command_runner.run(
+                        "check_live_handshake", f"test -s {quote_argument(str(remote_cap))}",
+                        timeout=8, cancel_event=cancel_event,
+                    )
+                    require_command_completion(exists)
+                    if exists.exit_code == 0:
+                        live = workspace.local_dir / "handshake-live.cap"
+                        try:
+                            workspace_manager.download_atomic(remote_cap, live, cancel_event)
+                            _, live_pairs = analyze_handshake_cap(live)
+                            completed.update(ap.upper() for ap, _ in convertible_pairs(live_pairs))
+                            if set(bssids).issubset(completed):
+                                break
+                        finally:
+                            live.unlink(missing_ok=True)
+                    if set(bssids).issubset(completed):
+                        break
+                    next_content_check = time.monotonic() + 15
                 if next_deauth is not None and now >= next_deauth:
+                    active_target = targets[deauth_index % len(targets)]
+                    deauth_index += 1
+                    active_bssid = normalize_bssid(active_target.bssid)
+                    client_macs = clients_by_target[active_target.bssid]
                     live = self._refresh_live_clients(
-                        workspace, workspace_manager, remote_csv, tag, bssid, cancel_event
+                        workspace, workspace_manager, remote_csv, tag, active_bssid, cancel_event
                     )
                     if live:
                         client_macs = live
+                        clients_by_target[active_target.bssid] = live
                     sent = self._deauth_clients(
-                        bssid, client_macs, monitor_interface, cancel_event
+                        active_bssid, client_macs, monitor_interface, cancel_event
                     )
                     # 只统计真正发出过帧的轮数，空转（无在线客户端）不计入。
                     if sent:
@@ -175,19 +272,22 @@ class OpenWrtHandshakeCapture:
                     next_deauth = now + _DEAUTH_INTERVAL
                 elapsed = min(duration, int(time.monotonic() - started))
                 if progress_callback is not None and elapsed != last_second:
-                    progress_callback(HandshakeCaptureUpdate(elapsed, duration))
+                    progress_callback(HandshakeCaptureUpdate(elapsed, duration, target_bssids=bssids))
                     last_second = elapsed
                 time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
         finally:
             primary_error = sys.exc_info()[1]
+            cleanup_errors = []
             try:
                 self.process_manager.stop(handle)
             except Exception as exc:
-                note = f"停止本任务抓包进程失败：{exc}"
+                cleanup_errors.append(f"停止本任务抓包进程失败：{exc}")
+            if cleanup_errors:
+                note = "；".join(cleanup_errors)
                 raise CaptureCleanupError(
-                    f"{primary_error}；{note}" if primary_error else note, (note,),
+                    f"{primary_error}；{note}" if primary_error else note, tuple(cleanup_errors),
                     primary_error=primary_error if primary_error is not None else "",
-                ) from exc
+                ) from primary_error
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("定向握手抓包已取消。")
         exists = self.command_runner.run(
@@ -202,19 +302,19 @@ class OpenWrtHandshakeCapture:
             )
         local_cap = workspace.local_dir / (f"handshake-{tag}.cap" if tag else "handshake.cap")
         workspace_manager.download_atomic(remote_cap, local_cap, cancel_event)
+        if defer_analysis:
+            # Both producers have stopped and the atomic local download succeeded.
+            removed = self.command_runner.run("release_downloaded_handshake",
+                "rm -f -- " + quote_argument(str(remote_cap)) + " " + quote_argument(str(remote_csv)),
+                timeout=5, cancel_event=cancel_event)
+            require_command_completion(removed)
+            if removed.exit_code != 0:
+                raise RuntimeError("Downloaded capture could not be released on the router.")
         if progress_callback is not None:
             progress_callback(HandshakeCaptureUpdate(duration, duration, stage="analyzing"))
-        analysis, pairs = analyze_handshake_cap(local_cap, bssid)
-        return HandshakeCaptureResult(
-            str(local_cap),
-            bssid,
-            str(target.ssid or ""),
-            analysis.status,
-            analysis.detail,
-            deauth_rounds,
-            has_usable_frames=bool(pairs),
-            content_fingerprint=handshake_content_fingerprint(analysis, pairs),
-        )
+        downloaded = DownloadedHandshake(local_cap, targets,
+            (), deauth_rounds, bool(group_targets))
+        return downloaded if defer_analysis else downloaded.analyze()
 
     def _monitor_lost_note(self, monitor_interface, cancel_event):
         """抓包进程意外退出时复核 M 接口状态，丢失或被关闭则返回定因后缀。

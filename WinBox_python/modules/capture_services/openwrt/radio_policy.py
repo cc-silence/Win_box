@@ -49,3 +49,31 @@ def require_idle_phy(command_runner, phy, cancel_event=None, owned_interface="")
             f"{phy} 存在其他无线接口（未连接 STA 也算占用），仅使用空闲网卡模式已拒绝使用；"
             "不会接管或停用原业务。请更换有空闲射频的频段/设备。"
         )
+
+
+def phy_supports_channel(command_runner, phy, channel, cancel_event=None):
+    """只读核实目标信道可用性；未知、超时或取消不允许猜测选卡。"""
+    import re
+
+    if not re.fullmatch(r"phy\d+", phy) or not isinstance(channel, int) or channel <= 0:
+        raise ValueError("无线网卡或目标信道无效。")
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("无线信道能力检查已取消。")
+    result = command_runner.run(
+        "probe_phy_channel", f"iw phy {quote_argument(phy)} info 2>/dev/null",
+        timeout=10, cancel_event=cancel_event,
+    )
+    if result.cancelled or (cancel_event is not None and cancel_event.is_set()):
+        raise RuntimeError("无线信道能力检查已取消。")
+    if result.timed_out or result.exit_code != 0:
+        raise RuntimeError("无法核实无线网卡的目标信道能力，请刷新无线信息后再试。")
+    from .device_probe import _parse_supported_modes
+    modes = _parse_supported_modes(result.stdout)
+    if modes and "monitor" not in modes:
+        return False
+    entries = re.findall(r"(?m)^.*?\b(\d+) MHz \[(\d+)\]([^\r\n]*)", result.stdout)
+    if not entries:
+        raise RuntimeError("无线网卡未提供信道清单，无法安全选择；请刷新无线信息。")
+    frequency = 2484 if channel == 14 else 2407 + 5 * channel if channel < 14 else 5000 + 5 * channel
+    return any(int(number) == channel and int(mhz) == frequency and "disabled" not in flags.lower()
+               for mhz, number, flags in entries)

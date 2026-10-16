@@ -16,7 +16,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 
 _MAX_STEM_LENGTH = 80
-CONVERTIBLE_VERDICTS = frozenset({"complete", "m1m2", "m2m3", "pmkid"})
+CONVERTIBLE_VERDICTS = frozenset({"complete", "m1m2", "m2m3", "m1m4", "m3m4", "pmkid"})
 
 
 def safe_result_stem(ssid, bssid):
@@ -127,6 +127,7 @@ class HandshakeAnalysis:
     detail: str
     ap: str = ""
     sta: str = ""
+    content_complete: bool = True
 
 
 @dataclass
@@ -241,6 +242,8 @@ def _parse_eapol_key_frame(frame, has_radiotap):
     # 出现全零 nonce 说明不是正常握手帧，仍不计入。
     if nonce == bytes(32) and kind != "m4":
         return {"kind": "other"}
+    if mic_flag and mic == bytes(16):
+        return {"kind": "other"}
     has_pmkid = False
     pmkid_hex = ""
     if kind == "m1":
@@ -292,7 +295,7 @@ def handshake_content_fingerprint(analysis, pairs):
     忽略包时间戳、无关流量及相同帧重传，只比较解析出的 EAPOL 密钥内容。
     调用方仅保存摘要；空的有效集合也有指纹，可在完整超时后比较两次无结果。
     """
-    if analysis.status == "unknown":
+    if analysis.status == "unknown" or not analysis.content_complete:
         return ""
     frames = set()
     for (ap, sta), entry in pairs.items():
@@ -444,6 +447,10 @@ class _PcapngFormatError(ValueError):
     """pcapng 块结构损坏，调用方转 unknown 结论。"""
 
 
+class _PcapngTailError(_PcapngFormatError):
+    """尾部未写完，不否定前部完整记录。"""
+
+
 def _frame_by_linktype(data, linktype):
     """按链路类型返回 (帧字节, 是否 radiotap)；不支持的类型返回空帧占位。"""
 
@@ -454,7 +461,7 @@ def _frame_by_linktype(data, linktype):
     return b"", False
 
 
-def _iter_pcapng_frames(blob):
+def _iter_pcapng_frames(blob, with_timestamp=False):
     """解析 pcapng 块，逐个产出 (帧字节, 是否 radiotap)。
 
     IDB 记链路类型（接口按出现顺序编号）；EPB/PB/SPB 取包。块长度非法或包体
@@ -472,6 +479,7 @@ def _iter_pcapng_frames(blob):
         raise _PcapngFormatError("原始包不是可识别的 pcapng 格式。")
     ifaces = {}
     snaplens = {}
+    clocks = {}
     offset = 0
     size = len(blob)
     while offset + 12 <= size:
@@ -482,19 +490,40 @@ def _iter_pcapng_frames(blob):
             endian = "<" if magic == b"\x4d\x3c\x2b\x1a" else ">"
             ifaces = {}
             snaplens = {}
+            clocks = {}
         try:
             block_type, block_len = struct.unpack(endian + "II", blob[offset:offset + 8])
         except struct.error:
             raise _PcapngFormatError("原始包中部损坏，无法继续判断。")
-        if block_len < 12 or block_len % 4 or offset + block_len > size:
-            raise _PcapngFormatError("pcapng 块长度无效或文件不完整。")
+        if block_len < 12 or block_len % 4:
+            raise _PcapngFormatError("pcapng 块长度无效。")
+        if offset + block_len > size:
+            raise _PcapngTailError("pcapng 尾部未写完。")
         if struct.unpack(endian + "I", blob[offset + block_len - 4:offset + block_len])[0] != block_len:
             raise _PcapngFormatError("pcapng 块尾长度不一致。")
         body = blob[offset + 8:offset + block_len - 4]
         if block_type == 0x00000001 and len(body) >= 8:
             linktype, _reserved, snaplen = struct.unpack(endian + "HHI", body[:8])
-            snaplens[len(ifaces)] = snaplen
-            ifaces[len(ifaces)] = linktype
+            iface_id = len(ifaces)
+            snaplens[iface_id] = snaplen
+            ifaces[iface_id] = linktype
+            resolution, shift = 1e-6, 0
+            cursor = 8
+            while cursor + 4 <= len(body):
+                code, length = struct.unpack(endian + "HH", body[cursor:cursor + 4])
+                cursor += 4
+                value = body[cursor:cursor + length]
+                if len(value) != length:
+                    raise _PcapngFormatError("Invalid interface option")
+                if code == 0:
+                    break
+                if code == 9 and length == 1:
+                    resolution = (2.0 ** -(value[0] & 127) if value[0] & 128
+                                  else 10.0 ** -value[0])
+                if code == 14 and length == 8:
+                    shift = struct.unpack(endian + "q", value)[0]
+                cursor += (length + 3) & ~3
+            clocks[iface_id] = resolution, shift
         elif block_type == 0x00000006 and len(body) >= 20:
             iface, _ts_hi, _ts_lo, caplen, _origlen = struct.unpack(endian + "IIIII", body[:20])
             data = body[20:20 + caplen]
@@ -502,7 +531,10 @@ def _iter_pcapng_frames(blob):
                 raise _PcapngFormatError("pcapng 包长度无效。")
             if iface not in ifaces:
                 raise _PcapngFormatError("pcapng 缺少包所引用的接口。")
-            yield _frame_by_linktype(data, ifaces[iface])
+            frame = _frame_by_linktype(data, ifaces[iface])
+            resolution, shift = clocks[iface]
+            timestamp = ((_ts_hi << 32) | _ts_lo) * resolution + shift
+            yield (*frame, timestamp) if with_timestamp else frame
         elif block_type == 0x00000002 and len(body) >= 20:
             iface, _drops, _ts_hi, _ts_lo, caplen, _origlen = struct.unpack(endian + "HHIIII", body[:20])
             data = body[20:20 + caplen]
@@ -510,7 +542,10 @@ def _iter_pcapng_frames(blob):
                 raise _PcapngFormatError("pcapng 包长度无效。")
             if iface not in ifaces:
                 raise _PcapngFormatError("pcapng 缺少包所引用的接口。")
-            yield _frame_by_linktype(data, ifaces[iface])
+            frame = _frame_by_linktype(data, ifaces[iface])
+            resolution, shift = clocks[iface]
+            timestamp = ((_ts_hi << 32) | _ts_lo) * resolution + shift
+            yield (*frame, timestamp) if with_timestamp else frame
         elif block_type == 0x00000003 and len(body) >= 4:
             (origlen,) = struct.unpack(endian + "I", body[:4])
             caplen = min(origlen, snaplens.get(0, 0) or origlen)
@@ -519,10 +554,11 @@ def _iter_pcapng_frames(blob):
                 raise _PcapngFormatError("pcapng 包长度无效。")
             if 0 not in ifaces:
                 raise _PcapngFormatError("pcapng 缺少包所引用的接口。")
-            yield _frame_by_linktype(data, ifaces[0])
+            frame = _frame_by_linktype(data, ifaces[0])
+            yield (*frame, None) if with_timestamp else frame
         offset += block_len
     if offset != size:
-        raise _PcapngFormatError("pcapng 文件尾部不完整，无法完整判断。")
+        raise _PcapngTailError("pcapng 尾部未写完。")
 
 
 def _analyze_pcapng_detailed(blob, target, truncated):
@@ -533,16 +569,18 @@ def _analyze_pcapng_detailed(blob, target, truncated):
 
     frames = []
     parse_error = ""
+    tail_only = False
     try:
-        for frame in _iter_pcapng_frames(blob):
+        for frame in _iter_pcapng_frames(blob, with_timestamp=True):
             frames.append(frame)
     except _PcapngFormatError as exc:
         # 增长中的快照可能只有尾块不完整，前部完整组合仍是有效证据。
         parse_error = str(exc)
+        tail_only = isinstance(exc, _PcapngTailError)
     pairs = {}
     eapol_total = 0
     records = 0
-    for body, radiotap in frames:
+    for body, radiotap, timestamp in frames:
         parsed = _parse_eapol_key_frame(body, radiotap)
         records += 1
         if parsed is None:
@@ -563,6 +601,7 @@ def _analyze_pcapng_detailed(blob, target, truncated):
                 "eapol": parsed["eapol"],
                 "keyver": parsed["keyver"],
                 "pmkid_hex": parsed["pmkid_hex"],
+                "timestamp": timestamp,
             }
         )
         if parsed["has_pmkid"]:
@@ -574,21 +613,24 @@ def _analyze_pcapng_detailed(blob, target, truncated):
     if best is not None:
         return best, pairs
     if parse_error:
+        if tail_only and records and not truncated:
+            return HandshakeAnalysis("partial" if eapol_total else "none",
+                                     "本轮未抓到可用包。", content_complete=False), pairs
         return HandshakeAnalysis("unknown", parse_error), pairs
     if truncated:
         return HandshakeAnalysis(
             "unknown",
             f"只分析了文件前部（超 64MB）：前部共 {records} 条记录、{eapol_total} 帧 EAPOL，"
             "未凑出可跑包组合，无法判断完整结果或无进展。"), pairs
-    if any(not body for body, _radiotap in frames):
+    if any(not body for body, _radiotap, _timestamp in frames):
         return HandshakeAnalysis("unknown", "原始包包含不支持的链路类型，无法完整判断。"), pairs
     if eapol_total > 0:
         return HandshakeAnalysis(
-            "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出当前支持的可跑包组合。"
+            "partial", "本轮未抓到可用包。"
         ), pairs
     if records == 0:
         return HandshakeAnalysis("unknown", "原始包损坏，无法判断。"), {}
-    return HandshakeAnalysis("none", "本次包中未发现 EAPOL，无有效结果。"), pairs
+    return HandshakeAnalysis("none", "本轮未抓到可用包。"), pairs
 
 
 def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
@@ -659,6 +701,7 @@ def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
                 "eapol": parsed["eapol"],
                 "keyver": parsed["keyver"],
                 "pmkid_hex": parsed["pmkid_hex"],
+                "timestamp": _ts_sec + _ts_frac / (1e9 if blob[:4] in (b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d") else 1e6),
             }
         )
         if parsed["has_pmkid"]:
@@ -670,24 +713,38 @@ def _analyze_detailed(cap_path, bssid="", max_bytes=64 * 1024 * 1024):
     best = _rank_pairs(pairs)
     if best is not None:
         return best, pairs
-    if truncated or incomplete_tail or offset != len(blob):
-        if incomplete_tail:
-            tail = "尾部有 1 条写了一半的记录（多半是停止抓包时打断了写入）"
-        elif offset != len(blob):
-            tail = f"尾部有 {len(blob) - offset} 字节解析不出"
-        else:
-            tail = "文件超 64MB 只看了前部"
+    if truncated:
+        return HandshakeAnalysis("unknown", "包文件超出分析上限，本次无法确认结果。"), pairs
+    if records and (incomplete_tail or offset != len(blob)):
         return HandshakeAnalysis(
-            "unknown",
-            f"文件不完整或只分析了前部：共 {records} 条完整记录、{eapol_total} 帧 EAPOL，"
-            f"未凑出可跑包组合；{tail}，无法判断完整结果或无进展。"), pairs
+            "partial" if eapol_total else "none",
+            "本轮未抓到可用包。", content_complete=False), pairs
     if eapol_total > 0:
         return HandshakeAnalysis(
-            "partial", f"包中共 {eapol_total} 帧 EAPOL，但未凑出当前支持的可跑包组合。"
+            "partial", "本轮未抓到可用包。"
         ), pairs
     if records == 0 and incomplete_tail:
         return HandshakeAnalysis("unknown", "原始包损坏，无法判断。"), {}
-    return HandshakeAnalysis("none", "本次包中未发现 EAPOL，无有效结果。"), pairs
+    return HandshakeAnalysis("none", "本轮未抓到可用包。"), pairs
+
+
+def _same_exchange(first, second):
+    """核对版本和时间关联，防止将不同会话的帧拼成消息对。"""
+    if first["keyver"] != second["keyver"]:
+        return False
+    a, b = first.get("timestamp"), second.get("timestamp")
+    return a is None or b is None or abs(a - b) <= 10.0
+
+
+def _find_m4_pair(frames, kind):
+    """仅接受携带非零客户端 nonce 的 M4。"""
+    for first in getattr(frames, kind):
+        for fourth in frames.m4:
+            expected = first["replay"] + (1 if kind == "m1" else 0)
+            if (fourth["nonce"] != bytes(32) and fourth["replay"] == expected
+                    and _same_exchange(first, fourth)):
+                return first, fourth
+    return None
 
 
 def _find_m1m2(frames):
@@ -700,7 +757,7 @@ def _find_m1m2(frames):
     for first in frames.m1:
         for second in frames.m2:
             if (first["replay"] == second["replay"]
-                    and first["keyver"] == second["keyver"]):
+                    and _same_exchange(first, second)):
                 return first, second
     return None
 
@@ -718,6 +775,8 @@ def _find_complete(frames):
             if (
                 third["replay"] == second["replay"] + 1
                 and fourth["replay"] == third["replay"]
+                and _same_exchange(second, third)
+                and _same_exchange(third, fourth)
                 and third["nonce"] == first["nonce"]
                 and fourth["nonce"] in (bytes(32), second["nonce"])
             ):
@@ -730,7 +789,7 @@ def _find_m2m3(frames):
     for second in frames.m2:
         for third in frames.m3:
             if (third["replay"] == second["replay"] + 1
-                    and third["keyver"] == second["keyver"]):
+                    and _same_exchange(third, second)):
                 return third, second
     return None
 
@@ -755,6 +814,10 @@ def _select_best(pairs):
         pair = _find_m2m3(entry)
         if pair is not None:
             return ("m2m3", ap, sta, pair)
+        for kind, verdict in (("m1", "m1m4"), ("m3", "m3m4")):
+            pair = _find_m4_pair(entry, kind)
+            if pair is not None:
+                return verdict, ap, sta, pair
         if entry.pmkid and best_pmkid is None:
             pmkid_frame = next(
                 (frame for frame in entry.m1 if frame.get("pmkid_hex")), None
@@ -793,6 +856,8 @@ def _rank_pairs(pairs):
             ap,
             sta,
         )
+    if verdict in {"m1m4", "m3m4"}:
+        return HandshakeAnalysis(verdict, "已抓到可用消息对，可生成 22000。", ap, sta)
     return HandshakeAnalysis(
         "pmkid",
         f"发现 PMKID（{short}），可以跑包，最终以跑包为准。",
@@ -856,12 +921,20 @@ def iter_22000_lines(pairs, ssid, check):
         for second in entry.m2:
             for first in entry.m1:
                 check()
-                if first["replay"] == second["replay"] and first["keyver"] == second["keyver"]:
+                if first["replay"] == second["replay"] and _same_exchange(first, second):
                     yield _eapol_22000_line(ssid, ap, sta, first, second, "00")
             for third in entry.m3:
                 check()
-                if third["replay"] == second["replay"] + 1 and third["keyver"] == second["keyver"]:
+                if third["replay"] == second["replay"] + 1 and _same_exchange(third, second):
                     yield _eapol_22000_line(ssid, ap, sta, third, second, "02")
+        for kind, mp in (("m1", "01"), ("m3", "05")):
+            for first in getattr(entry, kind):
+                for fourth in entry.m4:
+                    check()
+                    expected = first["replay"] + (1 if kind == "m1" else 0)
+                    if (fourth["nonce"] != bytes(32) and fourth["replay"] == expected
+                            and _same_exchange(first, fourth)):
+                        yield _eapol_22000_line(ssid, ap, sta, first, fourth, mp)
 
 
 def write_22000(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
@@ -890,25 +963,17 @@ def write_22000(cap_path, ssid, bssid, out_path, max_bytes=64 * 1024 * 1024):
             ssid_text = ssid_names.get(str(ap).upper(), "")
             if not ssid_text or ssid_text == "__hidden__" or len(ssid_text.encode("utf-8")) > 32:
                 continue
-        combo = _find_complete(entry)
-        if combo is not None:
-            first, second, third, fourth = combo
-            lines.append(_eapol_22000_line(ssid_text, ap, sta, first, second, "00"))
-            if third["replay"] == second["replay"] + 1:
-                lines.append(_eapol_22000_line(ssid_text, ap, sta, third, second, "02"))
+        selected = _select_best({(ap, sta): entry})
+        if selected is None:
             continue
-        pair = _find_m1m2(entry)
-        if pair is not None:
-            first, second = pair
-            lines.append(_eapol_22000_line(ssid_text, ap, sta, first, second, "00"))
-            continue
-        pair = _find_m2m3(entry)
-        if pair is not None:
-            third, second = pair
-            lines.append(_eapol_22000_line(ssid_text, ap, sta, third, second, "02"))
-            continue
-        if entry.pmkid and entry.pmkid_hex:
-            lines.append(_pmkid_22000_line(ssid_text, ap, sta, entry.pmkid_hex))
+        verdict, _ap, _sta, frames = selected
+        if verdict == "pmkid":
+            lines.append(_pmkid_22000_line(ssid_text, ap, sta, frames[0]["pmkid_hex"]))
+        else:
+            message_pair = {"complete": "00", "m1m2": "00", "m2m3": "02", "m1m4": "01", "m3m4": "05"}[verdict]
+            lines.append(_eapol_22000_line(ssid_text, ap, sta, frames[0], frames[1], message_pair))
+            if verdict == "complete":
+                lines.append(_eapol_22000_line(ssid_text, ap, sta, frames[2], frames[1], "02"))
     seen = []
     for line in lines:
         if line not in seen:

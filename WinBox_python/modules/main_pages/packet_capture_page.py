@@ -1,3 +1,4 @@
+from modules.capture_services.openwrt.password_verification import dictionary_paths
 """WinBox 抓包主页面。"""
 
 from pathlib import Path
@@ -65,9 +66,14 @@ class PacketCapturePage(QFrame):
             "等待登录 OpenWrt 路由器。\n\n"
             "登录后会显示设备探测、SFTP 和抓包依赖检查结果。\n"
             "依赖安装失败时，详细原因和处理建议也会保留在这里。",
+            log_category="\u8def\u7531\u5668\u767b\u5f55",
         )
         self.signal_info_panel = self._create_info_panel(
             saved_font_delta, "路由器信号管理信息", "",
+            log_category="\u4fe1\u53f7\u7ba1\u7406",
+        )
+        self.file_info_panel = self._create_info_panel(
+            saved_font_delta, "\u6587\u4ef6\u7ba1\u7406\u548c\u4f20\u8f93\u4fe1\u606f", "", log_category="\u6587\u4ef6\u7ba1\u7406",
         )
         self.openwrt_tab = OpenWrtPage(
             self.capture_service,
@@ -76,6 +82,7 @@ class PacketCapturePage(QFrame):
             self.settings_info_panel,
             self,
             signal_info_panel=self.signal_info_panel,
+            file_info_panel=self.file_info_panel,
         )
         self.root_layout.addWidget(self.openwrt_tab, 1)
         self.openwrt_tab.settingsChanged.connect(self._save_openwrt_settings)
@@ -92,6 +99,7 @@ class PacketCapturePage(QFrame):
             self._on_verified_history_changed
         )
         self.capture_service.taskFinishedNotice.connect(self._show_task_result_notice)
+        self.capture_service.compatibleToolSuggested.connect(self._suggest_compatible_tool)
         self.capture_service.takeoverProbeFinished.connect(self._on_takeover_probe_finished)
         # 射频预检的待认领请求（probe_id, 设置副本, 勾选快照），结果过期直接丢弃。
         self._pending_takeover_probe = None
@@ -104,11 +112,11 @@ class PacketCapturePage(QFrame):
         self.capture_service.settingsMessageGenerated.connect(
             self.settings_info_panel.append_info
         )
-        self.info_panels = (self.info_panel, self.settings_info_panel, self.signal_info_panel)
+        self.info_panels = (self.info_panel, self.settings_info_panel, self.signal_info_panel, self.file_info_panel)
         self.style_mgr.set_light_theme(self.light_theme)
 
 
-    def _create_info_panel(self, font_delta, placeholder, default_text):
+    def _create_info_panel(self, font_delta, placeholder, default_text, log_category="\u6293\u5305"):
         """创建抓包页统一样式的信息窗口，不连接服务信号。"""
 
         return InfoPanel(
@@ -121,13 +129,32 @@ class PacketCapturePage(QFrame):
             save_font_delta_callback=self._save_info_font_delta,
             floating_zoom_controls=True,
             color_success_messages=True,
+            log_category=log_category,
+            export_context_provider=self._router_export_context,
         )
 
+
+    def _router_export_context(self, masker):
+        """四个路由器信息窗口共用当前连接的冻结诊断，不持有旧设备缓存。"""
+        from modules.capture_services.openwrt.diagnostic_context import router_context_json
+        backend=self.capture_service.openwrt_backend
+        selected=backend.pmkid_capture.tool_selection
+        compatible=bool(selected and selected[0] is backend.ssh_client._client)
+        return router_context_json(self.capture_service.openwrt_snapshot,masker,compatible)
+
+    def _suggest_compatible_tool(self):
+        """\u786e\u8ba4\u540e\u68c0\u67e5\u517c\u5bb9\u5305\uff0c\u4e0d\u81ea\u52a8\u4fee\u6539\u8def\u7531\u5668\u3002"""
+        if ConfirmDialog("\u68c0\u67e5\u517c\u5bb9\u5de5\u5177", "\u672c\u6b21 PMKID \u542f\u52a8\u5931\u8d25\u53ef\u80fd\u6d89\u53ca\u5de5\u5177\u7248\u672c\u6216\u63a5\u53e3\u517c\u5bb9\u6027\u3002\u662f\u5426\u5e2e\u4f60\u68c0\u67e5\u5f53\u524d\u56fa\u4ef6\u7684\u5b98\u65b9\u517c\u5bb9\u5305\uff1f\u5b89\u88c5\u524d\u4f1a\u663e\u793a\u7248\u672c\u548c\u786e\u8ba4\u3002", self).exec() != ConfirmDialog.Accepted:
+            return
+        self.openwrt_tab.tabs.setCurrentWidget(self.openwrt_tab.login_page)
+        section = self.openwrt_tab.login_page.compatible_tools
+        self.openwrt_tab.login_page.scroll_area.ensureWidgetVisible(section.card)
+        section.check()
 
     def _show_task_result_notice(self, title, text):
         """任务终局弹窗告知最终结果，主线程调用，不展示敏感内容。"""
 
-        MessageDialog(str(title), str(text), self).exec()
+        MessageDialog(self.info_panel.display_text(title), self.info_panel.display_text(text), self).exec()
 
 
     def _save_openwrt_settings(self):
@@ -188,10 +215,6 @@ class PacketCapturePage(QFrame):
         if action == "handshake":
             self._start_openwrt_handshake()
             return
-        if action == "auto_handshake":
-            from modules.main_pages.packet_capture.openwrt.auto_handshake_action import start_auto_handshake
-            start_auto_handshake(self)
-            return
         if action == "password":
             self._start_openwrt_password()
             return
@@ -225,8 +248,6 @@ class PacketCapturePage(QFrame):
                     task_name = "PMKID 任务"
                 elif task_type == "handshake":
                     task_name = "定向任务"
-                elif task_type == "auto_handshake":
-                    task_name = "自动抓包"
                 elif task_type == "password_verify":
                     task_name = "猜密码任务"
                 elif task_type == "wps":
@@ -424,7 +445,7 @@ class PacketCapturePage(QFrame):
             self.info_panel.append_info("当前未连接路由器或已有任务运行，不能开始扫描。", "warning")
 
     def _start_openwrt_pmkid(self):
-        """验证连接和目标后，在主线程确认授权并启动被动 PMKID 任务。"""
+        """验证连接和目标后，在主线程确认授权范围并启动 PMKID 任务。"""
 
         snapshot = self.capture_service.openwrt_snapshot
         if snapshot.connection_state.value != "connected":
@@ -437,6 +458,13 @@ class PacketCapturePage(QFrame):
         if self._require_feature_dependencies("pmkid", "PMKID"):
             return
         settings = self.openwrt_tab.connection_settings()
+        from modules.capture_services.openwrt.hcx_capabilities import validate_pmkid_mode, HcxCompatibilityError
+        try:
+            validate_pmkid_mode(settings.get("mode", "filter"), bool(settings.get("pmkid_active_beacon", False)))
+        except HcxCompatibilityError as exc:
+            self.info_panel.append_info(str(exc), "warning")
+            MessageDialog("PMKID 尚未开始", str(exc), self).exec()
+            return
         selected = tuple(point.bssid for point in snapshot.access_points if point.selected)
         if settings.get("mode") != "global" and not selected:
             message = "当前为手动过滤模式，请先在扫描结果表中勾选至少一个目标。"
@@ -474,14 +502,14 @@ class PacketCapturePage(QFrame):
                 settings["allow_radio_takeover"] = True
         if bool(settings.get("pmkid_active_beacon", False)):
             if ConfirmDialog(
-                "开始 PMKID 任务（主动发射）",
-                f"本次选择对{mode_text}进行限定时间的 PMKID 主动发射（beacon）采集。\n\n"
-                "6.2.4 全局模式发射开放/隐藏及采集 ESSID 的信标，会暴露自身，需要驱动支持注入；"
-                "关闭 AP/客户端交互，不发送去认证或解除关联帧。目标 beacon 会超出所选范围，"
-                "6.3.5 wildcard beacon 与现有行为不等价，这两类组合会明确拒绝。\n\n"
-                "接收白名单会漏收接收方属工具内置 16 个随机 OUI 的 M1，以及重放计数为 "
-                "0xf000..0xfffe 的 M3；需要这些帧时请使用被动常规握手。\n\n"
-                "请确认你拥有相关设备和网络的管理或测试授权。",
+                "开始 PMKID 任务（主动请求）",
+                f"本次选择对{mode_text}按设置进行 PMKID 主动请求采集。\n\n"
+                "向下面勾选的授权目标发送认证和关联请求，尝试获取 PMKID。不发送断连帧、"
+                "全局信标或客户端诱导；需要 hcxdumptool 6.3.4 和驱动发送支持。"
+                "目标可能不返回 PMKID，无效结果不保存。\n\n"
+                + "\n".join(self.capture_service._masked_target(p.ssid,p.bssid)
+                            for p in snapshot.access_points if p.selected)
+                + "\n\n请确认你拥有以上设备和网络的管理或测试授权。",
                 self,
                 yes_text="确认并开始",
                 no_text="取消",
@@ -489,13 +517,13 @@ class PacketCapturePage(QFrame):
                 return
         elif not takeover["needed"] and ConfirmDialog(
             "开始 PMKID 任务",
-            f"将对{mode_text}进行限定时间的被动 PMKID 数据采集。\n\n"
+            f"将对{mode_text}按设置进行被动 PMKID 数据采集。\n\n"
             "后台核对 6.2.4/6.3.5 精确版本与能力；目标模式最多 32 个 BSSID。"
             "两版必需接收白名单仅保留信标、探测响应及普通/QoS EAPOL-Key，阻断主动响应触发帧。"
             "6.2.4 会漏收接收方属工具内置 16 个随机 OUI 的 M1，以及重放计数为 "
             "0xf000..0xfffe 的 M3；需要这些帧时请使用被动常规握手。"
             "接收 BPF 不等于发射过滤，不保证原始包及元数据只含目标；本地结果再次按目标整理。"
-            "通过准入后不主动发射，不修改 UCI；任务结束后保留原始 PCAPNG，"
+            "通过准入后不主动发射，不修改 UCI；任务结束后仅保存含可用组合的 PCAPNG，"
             "但在转换验证完成前不代表已经获得有效 PMKID。\n\n"
             "请确认你拥有相关设备和网络的管理或测试授权。",
             self,
@@ -693,7 +721,7 @@ class PacketCapturePage(QFrame):
             else:
                 dialog = ConfirmDialog(
                     "开始定向任务",
-                    f"将对{scope_text}进行限定时间的定向数据采集，逐个抓取，最多循环指定轮数。\n\n"
+                    f"将对{scope_text}进行限定时间的定向数据采集。同信道的目标同时抓取，不同信道分组轮换，最多循环指定轮数。\n\n"
                     "当前实现为被动等待，不执行主动断连，不修改 UCI；任务结束后只保留含可跑包组合的原始 CAP，"
                     "凑不出组合的不保留，在转换验证完成前不代表已经获得有效结果。\n\n"
                     "请确认你拥有相关设备和网络的管理或测试授权。",
@@ -749,12 +777,12 @@ class PacketCapturePage(QFrame):
         for task_band in bands:
             if task_band and self._blocked_by_same_band(task_band, "猜密码"):
                 return
-        dictionary = str(settings.get("password_dictionary") or "").strip()
-        if not dictionary or not Path(dictionary).is_file():
+        dictionary = dictionary_paths(settings)
+        if not dictionary or any(not Path(path).is_file() for path in dictionary):
             message = "密码字典不存在，请先在“设置 → 猜密码设置”中选择字典文件。"
             self.info_panel.append_info(message, "warning")
             MessageDialog("请选择字典", message, self).exec()
-            self.openwrt_tab.tabs.setCurrentIndex(3)
+            self.openwrt_tab.tabs.setCurrentWidget(self.openwrt_tab.settings_page)
             return
         names = [
             point.ssid or point.bssid
@@ -849,22 +877,24 @@ class PacketCapturePage(QFrame):
 
         snapshot = self.capture_service.openwrt_snapshot
         if snapshot.connection_state.value != "connected":
-            message = "安装路由器依赖前，请先在“路由器登录”中登录 OpenWrt 路由器。"
+            message = "安装抓包依赖前，请先在“路由器登录”中登录 OpenWrt 路由器。"
             self.settings_info_panel.append_info(message, "warning")
             MessageDialog("请先登录路由器", message, self).exec()
             return
+        settings = self.openwrt_tab.connection_settings()
         missing = []
         for item in snapshot.dependencies:
+            if item.key=="sftp":continue
             for package in item.missing_packages or ():
                 if package not in missing:
                     missing.append(str(package))
         if not missing:
-            self.settings_info_panel.append_info("路由器依赖齐全，无需安装。", "success")
+            self.settings_info_panel.append_info("抓包依赖齐全，无需安装。", "success")
             return
         settings = self.openwrt_tab.connection_settings()
         if ConfirmDialog(
-            "安装路由器依赖",
-            "将在路由器上安装：" + "、".join(missing) + "。\n\n"
+            "安装抓包依赖",
+            "将检查以下路由器软件，仅安装缺失项：" + "、".join(missing) + "。\n\n"
             "抓包包体积较大，逐包安装耗时较长（数分钟）；安装中不要断电或重启路由器，"
             "也不要在其他界面操作路由器。只装列表中的包，不升级已有软件、不改任何配置。\n\n"
             "路由器能上网时直接安装；上不了网时自动改用本机下载安装"
@@ -874,8 +904,8 @@ class PacketCapturePage(QFrame):
             no_text="取消",
         ).exec() != ConfirmDialog.Accepted:
             return
-        features = settings.get("enabled_features", {})
-        if not self.capture_service.dependency_service.install_async(features):
+        features = dict(settings.get("enabled_features", {}))
+        if not self.capture_service.dependency_service.install_async(features,scope="capture"):
             self.settings_info_panel.append_info(
                 "当前已有任务运行或连接已断开，不能开始安装。", "warning")
 
@@ -884,12 +914,12 @@ class PacketCapturePage(QFrame):
 
         snapshot = self.capture_service.openwrt_snapshot
         if snapshot.connection_state.value != "connected":
-            message = "卸载路由器依赖前，请先在“路由器登录”中登录 OpenWrt 路由器。"
+            message = "卸载抓包依赖前，请先在“路由器登录”中登录 OpenWrt 路由器。"
             self.settings_info_panel.append_info(message, "warning")
             MessageDialog("请先登录路由器", message, self).exec()
             return
         installed = self.capture_service.dependency_service.installed_packages(
-            snapshot.dependencies)
+            snapshot.dependencies,include_sftp=False)
         if not installed:
             self.settings_info_panel.append_info("路由器上没有可卸载的抓包依赖。", "success")
             return
@@ -901,7 +931,7 @@ class PacketCapturePage(QFrame):
             extra = "\n\n注意：卸掉文件同步后它不可用，重装即恢复；SSH 命令通道不受影响。"
         items = [(name, _PACKAGE_PURPOSES.get(name, "")) for name in installed]
         dialog = PackageSelectDialog(
-            "卸载路由器依赖",
+            "卸载抓包依赖",
             "勾选要卸载的软件包，只卸这几个具名工具包，不碰依赖库、不升级其他软件、"
             "不改任何配置；卸载中不要断电或重启路由器。" + extra,
             items,
@@ -915,7 +945,7 @@ class PacketCapturePage(QFrame):
             return
         settings = self.openwrt_tab.connection_settings()
         features = settings.get("enabled_features", {})
-        if not self.capture_service.dependency_service.uninstall_async(features, selected):
+        if not self.capture_service.dependency_service.uninstall_async(features, selected,scope="capture"):
             self.settings_info_panel.append_info(
                 "当前已有任务运行或连接已断开，不能开始卸载。", "warning")
     def _report_unhandled_action(self, action):
@@ -1050,12 +1080,12 @@ class PacketCapturePage(QFrame):
         self.style_mgr.apply_scale()
 
     def has_background_activity(self):
-        """返回常驻抓包或跑包服务是否忙，用于页面空闲回收判断。"""
+        """返回常驻抓包服务是否忙，用于页面空闲回收判断。"""
 
-        return self.capture_service.is_busy
+        return self.capture_service.is_busy or self.capture_service.router_terminal.active
 
     def dispose(self):
-        """页面级空闲释放前断开长期服务信号，不停止后台抓包与跑包会话。"""
+        """页面级空闲释放前断开长期服务信号，不停止后台抓包会话。"""
 
         self.openwrt_tab.settings_page.cancel_preview()
         self.openwrt_tab.dispose()

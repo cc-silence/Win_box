@@ -154,7 +154,8 @@ class ProbeBackendTests(unittest.TestCase):
         with patch(BACKEND + ".read_iwdev_complete",
                    return_value=(interfaces, channels, {"expected": ("phy0", "phy1")})), patch(
                        BACKEND + ".require_idle_phy", return_value=None), patch.object(
-                       OpenWrtCaptureBackend, "_phy_supports_band", return_value=True):
+                       OpenWrtCaptureBackend, "_phy_supports_band", return_value=True), patch.object(
+                       OpenWrtCaptureBackend, "_phy_supports_channel", return_value=True):
             entries = backend.probe_handshake_takeover(
                 (AccessPointInfo("02:00:00:00:00:01", channel=44),), {"idle_radio_only": True})
         self.assertEqual(len(entries), 1)

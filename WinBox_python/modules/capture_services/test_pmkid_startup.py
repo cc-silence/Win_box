@@ -66,19 +66,58 @@ class PmkidStartupTests(unittest.TestCase):
         self.recover.assert_not_called()
         status.assert_not_called()
         message = str(caught.exception)
-        self.assertIn(KNOWN_LOG, message)
-        self.assertIn('WEXT API（SIOCGIWNAME）初始化失败', message)
-        self.assertIn('不能单独证明缺少某项内核配置', message)
-        self.assertIn('无线诊断已一并保留', message)
-        self.assertIn('路由器端 hcxdumptool 与当前 OpenWrt 固件/无线驱动', message)
-        self.assertIn('不是 Windows/WinBox 的结果转换失败', message)
-        self.assertIn('若无可用的兼容包', message)
-        self.assertIn('官方支持且已验证工具与固件兼容的路由器环境', message)
-        self.assertIn('不要求用户逐台编译', message)
-        self.assertIn('不能据此认定驱动崩溃或整台路由器不具备抓包能力', message)
+        self.assertNotIn(KNOWN_LOG, message)
+        self.assertNotIn('WEXT', message)
+        self.assertIn('PMKID', message)
+        self.assertEqual(caught.exception.diagnostic_detail, KNOWN_LOG)
         saved = self.diag.read_text(encoding='utf-8')
         self.assertIn('===== tool-log =====\n' + KNOWN_LOG, saved)
         self.assertIn('state DOWN', saved)
+
+    def test_plain_message_export_keeps_original_tool_diagnostic(self):
+        import zipfile
+        from modules.log_services import DiagnosticReference, export_logs
+        with self.assertRaises(RuntimeError) as caught:
+            self.probe()
+        output = self.workspace.local_dir / "diagnostics.zip"
+        reference = DiagnosticReference(self.diag, self.workspace.local_dir)
+        result = export_logs(output, "PMKID", [(str(caught.exception), "error")],
+                             references=((reference, 1),))
+        self.assertEqual(result["diagnostics_included"], 1)
+        with zipfile.ZipFile(output) as archive:
+            self.assertNotIn(KNOWN_LOG, archive.read("information.txt").decode("utf-8"))
+            saved = archive.read("diagnostics/diagnostic-001.txt").decode("utf-8")
+            self.assertIn(KNOWN_LOG, saved)
+
+    def test_static_mode_rejected_before_backend_preparation(self):
+        from modules.capture_services.backends.openwrt_backend import OpenWrtCaptureBackend
+        from modules.capture_services.openwrt.hcx_capabilities import HcxCompatibilityError
+        backend = OpenWrtCaptureBackend()
+        backend.ssh_client = SimpleNamespace(connected=True)
+        backend.pmkid_capture = Mock()
+        backend.radio_session = Mock()
+        settings = {"mode": "global", "pmkid_active_beacon": True,
+                    "resolved_output_dir": str(self.workspace.local_dir)}
+        with self.assertRaises(HcxCompatibilityError):
+            backend.capture_pmkid("mock-session", settings, ())
+        self.assertTrue(settings["pmkid_active_beacon"])
+        backend.pmkid_capture.prepare.assert_not_called()
+        backend.radio_session.create.assert_not_called()
+
+    def test_page_rejects_mode_before_takeover_confirmation(self):
+        from modules.main_pages.packet_capture_page import PacketCapturePage
+        page = SimpleNamespace(
+            capture_service=Mock(), openwrt_tab=Mock(), info_panel=Mock(),
+            _require_feature_dependencies=Mock(return_value=False),
+            _pmkid_takeover_need=Mock(), _blocked_by_same_band=Mock())
+        page.capture_service.openwrt_snapshot.connection_state.value = "connected"
+        page.openwrt_tab.connection_settings.return_value = {
+            "mode": "global", "pmkid_active_beacon": True}
+        with patch("modules.main_pages.packet_capture_page.MessageDialog") as dialog:
+            PacketCapturePage._start_openwrt_pmkid(page)
+        dialog.return_value.exec.assert_called_once()
+        page._pmkid_takeover_need.assert_not_called()
+        page.capture_service.capture_openwrt_pmkid_async.assert_not_called()
 
     def test_unrelated_missing_interface_keeps_one_recovery(self):
         self.process.early_exit_detail.return_value = 'No such device'
@@ -103,7 +142,7 @@ class PmkidStartupTests(unittest.TestCase):
                 self.assertIs(type(caught.exception), RuntimeError)
                 self.assertNotIn('兼容性问题', str(caught.exception))
                 self.assertNotIn('WEXT', str(caught.exception))
-                self.assertIn(detail or '无远端日志', str(caught.exception))
+                self.assertEqual(caught.exception.diagnostic_detail, detail or 'No remote tool log')
         self.recover.assert_not_called()
 
     def test_failure_message_chain_preserves_attribution_and_cancellation(self):
@@ -143,8 +182,8 @@ class PmkidStartupTests(unittest.TestCase):
                     self.assertIn('已取消', message)
                     self.assertNotIn('兼容性问题', message)
                 else:
-                    self.assertIn('路由器端 hcxdumptool', message)
-                    self.assertIn(KNOWN_LOG, message)
+                    self.assertIn('PMKID', message)
+                    self.assertNotIn(KNOWN_LOG, message)
 
     def test_installed_dependency_tooltip_does_not_claim_compatibility(self):
         from modules.capture_services.openwrt.dependency_manager import OpenWrtDependencyManager
@@ -181,7 +220,7 @@ class PmkidStartupTests(unittest.TestCase):
                 with patch.object(pmkid, 'collect_tool_failure_diagnostics', **options):
                     with self.assertRaises(RuntimeError) as caught:
                         self.probe()
-                self.assertIn(KNOWN_LOG, str(caught.exception))
+                self.assertEqual(caught.exception.diagnostic_detail, KNOWN_LOG)
                 self.assertNotIn('无线诊断已一并保留', str(caught.exception))
         self.assertEqual(self.process.start.call_count, 2)
         self.recover.assert_not_called()

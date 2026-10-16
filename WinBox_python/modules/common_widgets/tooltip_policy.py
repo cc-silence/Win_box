@@ -104,6 +104,7 @@ def install_tooltip_policy(app) -> TooltipPolicyFilter | None:
     if existing is not None:
         return existing
     policy = TooltipPolicyFilter(app)
-    app.installEventFilter(policy)
+    from .widget_event_filters import install_widget_event_filter
+    install_widget_event_filter(app, policy, lambda widget: True)
     app._winbox_tooltip_policy = policy
     return policy

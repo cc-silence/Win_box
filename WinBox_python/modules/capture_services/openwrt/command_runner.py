@@ -77,7 +77,7 @@ class OpenWrtCommandRunner:
     def __init__(self, ssh_client):
         self.ssh_client = ssh_client
 
-    def run(self, command_name, command, timeout, cancel_event=None):
+    def run(self, command_name, command, timeout, cancel_event=None, *, output_limit=None):
         """执行短命令，按超时或取消关闭 channel 并返回结构化结果。
 
         参数：command_name 仅用于日志和 UI；command 必须由 command_builder 生成；timeout
@@ -111,6 +111,13 @@ class OpenWrtCommandRunner:
         input_offset = 0
         out_chunks = []
         err_chunks = []
+        output_bytes = 0
+        def append_output(target, chunk):
+            nonlocal output_bytes
+            output_bytes += len(chunk)
+            if output_limit is not None and output_bytes > output_limit:
+                raise ValueError("\u547d\u4ee4\u8f93\u51fa\u8d85\u8fc7\u4e0a\u9650\uff0c\u5df2\u5173\u95ed\u672c\u6b21\u901a\u9053\uff1b\u5df2\u6267\u884c\u7684\u4fee\u6539\u4e0d\u4f1a\u56de\u6eda\u3002")
+            target.append(chunk.decode("utf-8", errors="replace"))
         deadline = time.monotonic() + timeout
         try:
             while not channel.exit_status_ready():
@@ -137,9 +144,9 @@ class OpenWrtCommandRunner:
                             channel.shutdown_write()
                             input_data = None
                 if channel.recv_ready():
-                    out_chunks.append(channel.recv(65536).decode("utf-8", errors="replace"))
+                    append_output(out_chunks, channel.recv(65536))
                 if channel.recv_stderr_ready():
-                    err_chunks.append(channel.recv_stderr(65536).decode("utf-8", errors="replace"))
+                    append_output(err_chunks, channel.recv_stderr(65536))
                 time.sleep(0.05)
             # 退出后收尾：输出可能分多个 TCP 段到达，单次排空会截断；连续两次无新数据
             # 才认定结束，最多 grace 秒，避免把飞行中的分段误判为结束。
@@ -150,10 +157,10 @@ class OpenWrtCommandRunner:
                     return RemoteCommandResult(command_name, -1, "".join(out_chunks), "".join(err_chunks), cancelled=True)
                 drained = False
                 while channel.recv_ready():
-                    out_chunks.append(channel.recv(65536).decode("utf-8", errors="replace"))
+                    append_output(out_chunks, channel.recv(65536))
                     drained = True
                 while channel.recv_stderr_ready():
-                    err_chunks.append(channel.recv_stderr(65536).decode("utf-8", errors="replace"))
+                    append_output(err_chunks, channel.recv_stderr(65536))
                     drained = True
                 if not drained:
                     time.sleep(0.1)

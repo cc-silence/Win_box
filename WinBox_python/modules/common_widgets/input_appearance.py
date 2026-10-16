@@ -66,7 +66,8 @@ def install_input_appearance(app):
     if appearance is None:
         appearance = InputAppearance(app)
         app._winbox_input_appearance = appearance
-        app.installEventFilter(appearance)
+        from .widget_event_filters import install_widget_event_filter
+        install_widget_event_filter(app, appearance, lambda widget: isinstance(widget, appearance._INPUTS))
         for widget in app.allWidgets():
             appearance.refresh(widget)
     return appearance

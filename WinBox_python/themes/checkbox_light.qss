@@ -16,8 +16,7 @@ QCheckBox::indicator:checked, QAbstractItemView::indicator:checked {
     background-position: center;
     background-repeat: no-repeat;
 }
-QCheckBox::indicator:indeterminate, QAbstractItemView::indicator:indeterminate,
-QTreeWidget#crackTargetTable::indicator:indeterminate {
+QCheckBox::indicator:indeterminate, QAbstractItemView::indicator:indeterminate {
     background: #b8d4f0;
     background-image: none;
     border: 1px solid #7eaed2;

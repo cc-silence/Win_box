@@ -269,3 +269,23 @@
 
 默认隐藏轨道和滑块，鼠标悬停或键盘聚焦时显示，适合设置页中不希望持续抢视觉注意力的数值滑条。
 `DiscreteTickSlider` 已继承此组件，新增滑条也应优先继承它；控件仍保留原尺寸和操作区域。
+
+## TaskProgressDialog
+
+源码：modules/common_widgets/task_progress_dialog.py。后台任务共用的无边框进度弹窗，复用主题配色和 6px 细进度条，随缩放调整。
+
+- TaskProgressDialog(title, detail='', parent=None, show_immediately=True, cancel_text='取消任务', progress_formatter=None)；后三项是关键字参数。默认立即显示；可延迟到收到超过一秒的进度更新时显示，无计时轮询。
+- 主线程调用 update_progress({'completed': 已完成数, 'total': 总数})；默认显示百分比，可传入 progress_formatter(completed, total) 格式化文字。计量单位由调用方决定。
+- 连接 cancelRequested 到所属任务的取消入口；关闭运行中的弹窗也只请求取消。等待后台真正收尾后调用 finish(success, message='')，不强杀线程。
+- 成功或取消收尾后回收弹窗；失败显示原因及关闭按钮。组件不访问服务、文件或路由器，不创建后台线程。
+- 公共样式键 taskDialogProgressBar 在 light_page_base.qss / dark_page_base.qss；文件传输只保留大小阈值及 MB 文字适配。
+
+- TaskProgressDialog.update_stage(message) 用于未知总进度的后台阶段，显示忙碌细条而非虚构百分比；收到有总数的 update_progress 后切回确定进度。
+
+## RoundedProgressBar
+
+使用 `rounded_progress_bar.RoundedProgressBar` 替代细条 `QProgressBar`，接口相同。保留 Qt 主题、数值和忙碌动画，通过半圆边界裁切修正满进度及动画两端出现直角；不创建额外定时器。公共任务弹窗及隐私进度条已复用。
+
+## Widget Event Filters
+
+`widget_event_filters.install_widget_event_filter(app, filter, accepts)` 通过原生 QWidget polish 注册现有与后建控件的过滤器，保留平台样式和 QSS。不使用应用级 Python 过滤器，避免 WebEngine 内部对象包装崩溃；弱引用不延长页面生命周期，无定时器或控件缓存。

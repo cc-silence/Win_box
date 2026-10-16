@@ -25,11 +25,19 @@ class RouterOnlyTests(unittest.TestCase):
             page = PacketCapturePage(service, scale_manager=UiScaleManager(), settings_manager=manager)
             self.assertFalse(hasattr(page, "tabs"))
             self.assertFalse(hasattr(page, "crack_service"))
-            self.assertEqual(page.openwrt_tab.tabs.count(), 4)
+            self.assertEqual(page.openwrt_tab.tabs.count(), 6)
             self.assertEqual(page.openwrt_tab.tabs.currentIndex(), 0)
+            self.assertEqual([page.openwrt_tab.tabs.tabText(i) for i in range(6)],
+                ["路由器登录","信号管理","抓包","抓包设置","文件管理","路由器终端"])
+            login=page.openwrt_tab.login_page
+            layout=login.scroll_area.widget().layout()
+            self.assertEqual(layout.indexOf(login.compatible_tools.card),layout.indexOf(login.dependencies.card)+1)
+            self.assertFalse(page.openwrt_tab.files_page.isWindow())
             for light in (True, False):
                 page.set_light_theme(light, force=True)
-                page.apply_scale()
+                for scale in UiScaleManager.GLOBAL_LEVELS:
+                    page.scale_manager.global_scale = scale
+                    page.apply_scale()
             page.dispose()
             service.shutdown()
             page.deleteLater()
@@ -54,3 +62,27 @@ class RouterOnlyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_file_icons_keep_actual_theme_after_view_toggle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            service=CaptureService()
+            page=PacketCapturePage(service,scale_manager=UiScaleManager(),settings_manager=settings.CaptureSettingsManager(Path(temp)/'router.json'),light_theme=True)
+            files=page.openwrt_tab.files_page
+            try:
+                for light in (True,False,True):
+                    page.set_light_theme(light,force=True)
+                    self.assertEqual(files.light_theme,light)
+                    keys=[button.icon().cacheKey() for button in files.buttons]
+                    for _ in range(2):files._toggle_view(False)
+                    for index,button in enumerate(files.buttons):
+                        if button is not files._view_buttons[False]:
+                            self.assertEqual(button.icon().cacheKey(),keys[index])
+                        image=button.icon().pixmap(20,20).toImage()
+                        colors=[image.pixelColor(x,y).red() for x in range(image.width()) for y in range(image.height()) if image.pixelColor(x,y).alpha()>128]
+                        self.assertTrue(colors)
+                        if light:self.assertLess(max(colors),160)
+                        else:self.assertGreater(max(colors),220)
+            finally:
+                page.dispose();service.shutdown();page.deleteLater();service.deleteLater()
+                self.app.processEvents()

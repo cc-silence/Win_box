@@ -1,6 +1,8 @@
 """基础回归：只使用本地模型及 mock，不连接设备或启动外部工具。"""
 
 import unittest
+import tempfile
+from pathlib import Path
 from dataclasses import replace
 from threading import Event
 from types import MethodType, SimpleNamespace
@@ -18,30 +20,52 @@ BACKEND = "modules.capture_services.backends.openwrt_backend"
 
 
 class PmkidResultTests(unittest.TestCase):
-    def test_no_convertible_result_retains_analysis_status_and_raw_path(self):
+    def test_no_convertible_result_is_not_published(self):
         backend = OpenWrtCaptureBackend()
-        for status in ("none", "partial", "unknown"):
+        for status in ("none", "partial"):
             with self.subTest(status=status), patch(
                 BACKEND + ".analyze_handshake_cap",
                 return_value=(SimpleNamespace(status=status), {}),
-            ):
+            ), patch(BACKEND + ".finalize_result_file") as publish:
                 result = backend._analyze_pmkid_result(
-                    PmkidCaptureResult("input.pcapng"), "saved.pcapng", ".", {}
+                    PmkidCaptureResult("input.pcapng"), "input.pcapng", ".", {},
+                    result_stem="fixture",
                 )
                 self.assertEqual(result.verdict, status)
-                self.assertEqual(result.pcapng_path, "saved.pcapng")
+                self.assertEqual(result.pcapng_path, "")
                 self.assertEqual(result.convertible_count, 0)
                 self.assertEqual(result.hc22000_files, ())
-                self.assertIn(status, result.verdict_detail)
+                self.assertNotIn(status, result.verdict_detail)
+                publish.assert_not_called()
 
-    def test_analysis_exception_preserves_raw_result(self):
+    def test_unknown_analysis_is_reported_as_check_failure(self):
+        with patch(BACKEND + ".analyze_handshake_cap",
+                   return_value=(SimpleNamespace(status="unknown"), {})):
+            with self.assertRaises(RuntimeError):
+                OpenWrtCaptureBackend()._analyze_pmkid_result(
+                    PmkidCaptureResult("input.pcapng"), "input.pcapng", ".", {})
+
+    def test_analysis_exception_is_not_a_no_result_success(self):
         with patch(BACKEND + ".analyze_handshake_cap", side_effect=ValueError("bad data")):
-            result = OpenWrtCaptureBackend()._analyze_pmkid_result(
-                PmkidCaptureResult("input.pcapng"), "saved.pcapng", ".", {}
-            )
-        self.assertEqual(result.verdict, "unknown")
-        self.assertEqual(result.pcapng_path, "saved.pcapng")
-        self.assertIn("bad data", result.verdict_detail)
+            with self.assertRaisesRegex(RuntimeError,"bad data"):
+                OpenWrtCaptureBackend()._analyze_pmkid_result(
+                    PmkidCaptureResult("input.pcapng"), "input.pcapng", ".", {})
+
+    def test_valid_content_publishes_only_after_analysis(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder=Path(temporary)
+            source=folder/"input.pcapng";source.write_bytes(b"fixture")
+            destination=folder/"results"
+            with patch(BACKEND+".analyze_handshake_cap",return_value=(None,{})), patch(
+                BACKEND+".convertible_pairs",return_value={("AP","STA"):"pmkid"}
+            ):
+                result=OpenWrtCaptureBackend()._analyze_pmkid_result(
+                    PmkidCaptureResult(str(source)),str(source),str(destination),{},
+                    result_stem="verified",
+                )
+            self.assertEqual(Path(result.pcapng_path).read_bytes(),b"fixture")
+            self.assertFalse(source.exists())
+            self.assertEqual(result.verdict,"convertible")
 
     def test_convertible_result_still_completes(self):
         with patch(BACKEND + ".analyze_handshake_cap", return_value=(None, {})), patch(
@@ -59,6 +83,7 @@ class RadioPolicyTests(unittest.TestCase):
         self.backend = OpenWrtCaptureBackend()
         self.backend._takeover_phy_for_session = Mock(return_value="owned")
         self.backend._phy_supports_band = Mock(return_value=True)
+        self.backend._phy_supports_channel = Mock(return_value=True)
         self.interfaces = {"phy0": ["ap0"], "phy1": ["ap1"]}
         self.channels = {"phy0": 1, "phy1": 6}
         self.reader = patch(

@@ -228,4 +228,4 @@ class CaptureWorkspaceManager:
             timeout=10,
             cancel_event=cancel_event,
         )
-        return result.exit_code == 0
+        return result.exit_code == 0 and not result.timed_out and not result.cancelled

@@ -16,6 +16,7 @@ class DeviceStatusPanel(QWidget):
         self.value_label = QLabel("尚未连接 OpenWrt。", self)
         self.value_label.setObjectName("captureDescription")
         self.value_label.setWordWrap(True)
+        self.value_label.setTextFormat(Qt.PlainText)
         # 允许鼠标/键盘选中文本，方便用户复制设备信息发给技术支持。
         self.value_label.setTextInteractionFlags(
             Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard
@@ -33,16 +34,23 @@ class DeviceStatusPanel(QWidget):
         for r in device.radios:
             band_text = "/".join(r.bands) or "未知频段"
             if r.free:
-                state = "空闲可用"
+                state = "空闲"
+            elif r.free is None:
+                state = "状态未知"
             elif r.channel:
                 state = f"占用(信道 {r.channel})"
             else:
                 state = "占用"
-            radios_lines.append(f"{r.name}({band_text})：{state}")
+            monitor = "支持监听" if r.monitor_supported is True else "当前驱动不支持监听" if r.monitor_supported is False else "监听能力未确认"
+            driver = r.driver or "驱动未知"
+            radios_lines.append(f"{r.name}({band_text})：{state}；{driver}；{monitor}")
         radios = "\n".join(radios_lines) or "未知"
         memory = "未知" if device.free_memory_mb is None else f"{device.free_memory_mb} MB 可用"
         storage = "未知" if device.free_storage_mb is None else f"{device.free_storage_mb} MB 可用"
         self.value_label.setText(
+            f"设备型号：{getattr(device, 'model', '') or '未知'}\n"
+            f"硬件标识：{getattr(device, 'board_name', '') or '未知'}\n"
+            f"固件发行：{getattr(device, 'distribution', '') or '未知'}\n"
             f"系统版本：{device.version or '未知'}\n"
             f"固件目标：{device.target or '未知'}\n"
             f"CPU 架构：{device.architecture or '未知'}\n"

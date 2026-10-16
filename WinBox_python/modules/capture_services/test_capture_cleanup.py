@@ -222,5 +222,43 @@ class TransferDeadlineTests(unittest.TestCase):
                 self.sftp.put.assert_called_once()
 
 
+class LogTailPortabilityTests(unittest.TestCase):
+    """精简固件可能没有 tail：读日志命令必须自带 dd/cat 兜底。"""
+
+    def test_tail_command_falls_back_without_tail(self):
+        from modules.capture_services.openwrt.remote_process import _log_tail_command
+        command = _log_tail_command("/tmp/owned/hcxdumptool.log", 20)
+        self.assertIn("tail -n 20", command)
+        self.assertIn("||", command)
+        self.assertIn("dd", command)
+        self.assertIn("cat", command)
+        self.assertIn("/tmp/owned/hcxdumptool.log", command)
+
+    def test_read_returns_last_lines_and_truncates_python_side(self):
+        from modules.capture_services.openwrt.command_runner import RemoteCommandResult
+        from modules.capture_services.openwrt.remote_process import RemoteProcessManager, RemoteProcessHandle
+        runner = Mock()
+        body = "\n".join(f"line{i}" for i in range(1, 51))
+        runner.run.return_value = RemoteCommandResult("read_hcxdumptool_log", 0, body)
+        manager = RemoteProcessManager(runner)
+        handle = RemoteProcessHandle(1, "2", "hcxdumptool", "s", "/tmp/owned", "/tmp/owned/hcxdumptool.log")
+        tail = manager.read_log_tail(handle, 20)
+        lines = tail.splitlines()
+        self.assertEqual(len(lines), 20)
+        self.assertEqual(lines[0], "line31")
+        self.assertEqual(lines[-1], "line50")
+
+    def test_session_diag_note_points_at_existing_diag(self):
+        from modules.capture_services.backends.openwrt_backend import _session_diag_note
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(_session_diag_note(SimpleNamespace(local_dir=Path(d))), "")
+            target = Path(d) / "hcxdumptool-wireless-diag.txt"
+            target.write_text("fixture", encoding="utf-8")
+            note = _session_diag_note(SimpleNamespace(local_dir=Path(d)))
+            self.assertIn("现场诊断已保存", note)
+            self.assertIn("hcxdumptool-wireless-diag.txt", note)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,7 @@ class IdlePolicyTests(unittest.TestCase):
         self.backend.command_runner = Mock()
         self.backend.command_runner.run.return_value = response()
         self.backend._phy_supports_band = Mock(return_value=True)
+        self.backend._phy_supports_channel = Mock(return_value=True)
         self.backend._find_idle_sta_phy = Mock(return_value="phy0")
         self.backend._takeover_phy_for_session = Mock(return_value="owned")
         self.interfaces = {"phy0": ("sta0",), "phy1": ("ap1",)}
@@ -193,6 +194,7 @@ class BackendEntryTests(unittest.TestCase):
         self.backend.radio_takeover = Mock()
         self.backend._notify_signal_changed = Mock()
         self.backend._phy_supports_band = Mock(return_value=True)
+        self.backend._phy_supports_channel = Mock(return_value=True)
         self.backend._takeover_phy_for_session = Mock()
         self.backend.handshake_capture = Mock()
         self.backend.pmkid_capture.prepare = Mock(return_value=("-o", "--silent"))

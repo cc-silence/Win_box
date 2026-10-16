@@ -37,9 +37,6 @@ class CacheCleanupTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.cancel = Event()
         self.warn = Mock()
-        self.work = self.root / "AppData/Local/WinBox/crack-work"
-        self.work.mkdir(parents=True)
-        # 跑包工作根已迁到软件目录；测试沿用旧布局夹具时把新根指向同一临时目录。
 
     def wait(self, predicate):
         deadline = time.monotonic() + 5

@@ -1,6 +1,7 @@
 """抓包页面主题和缩放样式管理器。"""
 
 from pathlib import Path
+import re
 
 from modules.config_manager import BASE_DIR, THEMES_DIR
 from modules.dialog_theme import combo_popup_stylesheet, spin_box_stylesheet, extract_selector_property, replace_light_theme_qss_icons
@@ -42,6 +43,7 @@ class CapturePageStyleManager:
         page = self.page
         page.light_theme = bool(enabled)
         self._apply_styles()
+        page.openwrt_tab.set_light_theme(page.light_theme)
         for panel in page.info_panels:
             panel.set_light_theme(enabled)
         from modules.common_widgets.sweep_button import SweepButton
@@ -86,6 +88,13 @@ class CapturePageStyleManager:
             body_pt,
             self.page.scale_manager,
         ).replace("__FONT_FAMILY__", font_family(self.page.scale_manager))
+        # 文件列表与信号表格共用现有主题规则，不另定颜色或选中样式。
+        file_rules = []
+        for selector in ("QTableWidget#captureAccessPointTable", "QTableWidget#captureAccessPointTable::item"):
+            match = re.search(re.escape(selector) + r"\s*\{([^{}]*)\}", stylesheet)
+            if match:
+                file_rules.append(selector.replace("QTableWidget#captureAccessPointTable", "QTreeWidget#routerFileList") + ", " + selector.replace("QTableWidget#captureAccessPointTable", "QListView#routerFileIcons") + " {" + match[1] + "}")
+        stylesheet += "\n" + "\n".join(file_rules)
         base = (light_base_page_stylesheet("", self.page.scale_manager) if light else
                 dark_base_page_stylesheet(self.page.scale_manager))
         header_background = extract_selector_property(base, "QHeaderView::section", "background-color", "palette(button)")

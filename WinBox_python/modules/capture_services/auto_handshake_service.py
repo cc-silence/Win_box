@@ -11,7 +11,6 @@ from modules.capture_services.auto_handshake import (
 from modules.capture_services.backends.openwrt_backend import HandshakeBatchResult, HandshakeTargetResult
 from modules.capture_services.models import CaptureSessionState
 from modules.capture_services.openwrt.models import AccessPointCaptureState, CaptureProgress, CaptureTaskType
-from modules.capture_services.privacy_mask import mask_text
 from modules.capture_services.parallel_handshake import ParallelProgress, capture_parallel
 from modules.capture_services.verified_results import VerifiedResultCheck, check_verified_results
 from modules.config_services.capture_settings_manager import CaptureSettingsManager
@@ -169,16 +168,7 @@ class AutoHandshakeService(QObject):
         self.owner.messageGenerated.emit(self._safe_text(text), level)
 
     def _safe_text(self, text):
-        """按当前隐私开关处理已确认和重扫后的显示名，快照/弹窗同口径。"""
-        values = set()
-        points = self._request.authorized + (self._plan.targets if self._plan else ())
-        for point in points:
-            if self.owner._mask_ssid and point.ssid:
-                values.add(point.ssid)
-            if self.owner._mask_bssid and point.bssid:
-                values.add(point.bssid)
-        for value in sorted(values, key=len, reverse=True):
-            text = str(text).replace(value, mask_text(value, True))
+        """\u4fdd\u7559\u539f\u59cb\u64ad\u62a5\uff0c\u9875\u9762\u7edf\u4e00\u6295\u5f71\u3002"""
         return str(text)
 
     @Slot(object)
@@ -289,6 +279,9 @@ class AutoHandshakeService(QObject):
                    f"符合 {len(plan.targets)} 个，跳过 {len(plan.skipped)} 个，"
                    f"已处理 {attempted} 个，可用结果 {good} 个，"
                    f"尚未处理 {max(0, len(plan.targets) - attempted)} 个。")
+        if plan.status not in {"ready", "no_targets"} and not attempted:
+            summary = (f"自动抓包未开始：本次授权 {len(self._request.authorized)} 个，"
+                       f"尚未处理 {len(self._request.authorized)} 个。")
         detail = batch.note if batch else plan.detail
         if detail:
             summary += "\n" + detail
@@ -306,7 +299,8 @@ class AutoHandshakeService(QObject):
         # 结果已写入快照；finish 的状态信号一次回放终态，避免回放途中又被取消。
         session_id = self._session_id
         owner.task_controller.finish(failed=failed)
-        level = "error" if failed else "info" if cancelled else "success" if good else "warning"
+        level = ("warning" if outcome == "idle_radio_unavailable" and not errors else
+                 "error" if failed else "info" if cancelled else "success" if good else "warning")
         owner.messageGenerated.emit(self._safe_text(summary + ("\n" + "\n".join(lines) if lines else "")), level)
         if not cancelled and owner.openwrt_snapshot.session_id == session_id:
             if not failed:

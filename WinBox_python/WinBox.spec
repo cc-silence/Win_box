@@ -93,8 +93,6 @@ datas = [
 ]
 
 excludes = [
-    'modules.crack_services',
-    'modules.main_pages.packet_capture.crack',
     'tkinter',
     'matplotlib',
     'numpy',

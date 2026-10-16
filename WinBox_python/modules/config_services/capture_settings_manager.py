@@ -59,6 +59,7 @@ class CaptureSettingsManager:
             "refresh_seconds": 10,
             "idle_timeout_seconds": 180,
             "pmkid_idle_timeout_seconds": 180,
+            "pmkid_duration_seconds": 0,
             "handshake_rounds": 3,
             "handshake_rounds_infinite": False,
             "remote_work_root": "/tmp/winbox-capture",
@@ -67,7 +68,6 @@ class CaptureSettingsManager:
             "keep_raw_capture": True,
             "generate_22000": True,
             "pmkid_active_beacon": False,
-            "auto_parallel_radios": False,
             "active_deauth": True,
             "online_dependency_install": True,
             "memory_warning_mb": 32,
@@ -94,6 +94,7 @@ class CaptureSettingsManager:
                 "resume_file": "",
                 "mode": "normal",
             },
+            "password_dictionaries": None,
             "password_dictionary": f"{APP_DIR_TOKEN}\\bin\\crack_password.txt",
         }}
 
@@ -370,6 +371,7 @@ class CaptureSettingsManager:
         openwrt["refresh_seconds"] = self._clamp_int(openwrt.get("refresh_seconds"), 1, 60, 10)
         openwrt["idle_timeout_seconds"] = self._clamp_int(openwrt.get("idle_timeout_seconds"), 0, 3600, 180)
         openwrt["pmkid_idle_timeout_seconds"] = self._clamp_int(openwrt.get("pmkid_idle_timeout_seconds"), 0, 3600, 180)
+        openwrt["pmkid_duration_seconds"] = self._clamp_int(openwrt.get("pmkid_duration_seconds"), 0, 3600, 0)
         openwrt["handshake_rounds"] = self._clamp_int(openwrt.get("handshake_rounds"), 1, 99, 3)
         openwrt["handshake_rounds_infinite"] = self._bool(openwrt.get("handshake_rounds_infinite"), False)
         remote_root = str(openwrt.get("remote_work_root", "/tmp/winbox-capture")).strip()
@@ -379,7 +381,9 @@ class CaptureSettingsManager:
         openwrt["keep_raw_capture"] = self._bool(openwrt.get("keep_raw_capture"), True)
         openwrt["generate_22000"] = self._bool(openwrt.get("generate_22000"), True)
         openwrt["pmkid_active_beacon"] = self._bool(openwrt.get("pmkid_active_beacon"), False)
-        openwrt["auto_parallel_radios"] = self._bool(openwrt.get("auto_parallel_radios"), False)
+        openwrt.pop("auto_parallel_radios", None)
+        # 模拟热点辅助已整体移除；旧配置里的开关不再有执行路径，直接丢弃。
+        openwrt.pop("handshake_hotspot_assist", None)
         openwrt["active_deauth"] = self._bool(openwrt.get("active_deauth"), True)
         openwrt["online_dependency_install"] = self._bool(openwrt.get("online_dependency_install"), True)
         openwrt["memory_warning_mb"] = self._clamp_int(openwrt.get("memory_warning_mb"), 8, 4096, 32)
@@ -414,7 +418,19 @@ class CaptureSettingsManager:
         wps["resume_file"] = self._portable_optional_path(wps.get("resume_file"))
         wps["mode"] = wps.get("mode") if wps.get("mode") in {"normal", "quick", "offline"} else "normal"
         openwrt["wps_defaults"] = wps
-        openwrt["password_dictionary"] = self._portable_optional_path(openwrt.get("password_dictionary"))
+        dictionaries = openwrt.get("password_dictionaries")
+        if not isinstance(dictionaries, (list, tuple)):
+            dictionaries = [openwrt.get("password_dictionary")]
+        paths, seen = [], set()
+        for value in dictionaries:
+            if not isinstance(value, str):
+                continue
+            path = self._portable_optional_path(value)
+            if path and path.casefold() not in seen:
+                paths.append(path)
+                seen.add(path.casefold())
+        openwrt["password_dictionaries"] = paths
+        openwrt["password_dictionary"] = paths[0] if paths else ""
         openwrt["verified_bssids"] = self._verified_history(openwrt.get("verified_bssids"))
         return result
 

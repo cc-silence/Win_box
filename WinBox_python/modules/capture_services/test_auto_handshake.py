@@ -216,8 +216,8 @@ class AutoScanTests(unittest.TestCase):
         request = AutoHandshakeRequest.from_selection((point(),), {})
         with patch("modules.capture_services.backends.openwrt_backend.local_session_root", return_value="fixture-root"):
             result = prepare_auto_scan(backend, request, self.event, self.progress, self.message)
-        self.assertEqual(result.status, "failed")
-        self.assertIn("no idle radio", result.detail)
+        self.assertEqual(result.status, "idle_radio_unavailable")
+        self.assertIn("尚未开始", result.detail)
         backend.wifi_scanner.scan.assert_not_called()
         backend._finish_capture_task.assert_called_once()
 

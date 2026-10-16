@@ -1,38 +1,51 @@
-"""TOC、目录及 ZIP 的缓存排除回归，源文件全部为临时夹具。"""
-
+"""Retired resource guards; all archives and directories are temporary."""
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
-
-from scripts import build_release
-from scripts.release_resources import filter_resource_toc, is_hashcat_runtime_cache
+from scripts import build_release, release_pipeline
+from scripts.release_resources import filter_resource_toc, is_removed_crack_resource
 
 
 class ReleaseResourceTests(unittest.TestCase):
+    def test_toc_excludes_entire_engine_scripts_and_cracking_configs(self):
+        forbidden = ["bin/hashcat", "bin/hashcat/hashcat.exe", "resources/BIN/HASHCAT/OpenCL/kernel.cl",
+                     "WinBox/bin/hashcat/modules/module_22000.dll", "config/capture/crack_ui.json",
+                     "config/capture_settings.crack-state.json",
+                     "user_scripts/download_link/python/\u4e0b\u8f7d_hashcat.py",
+                     "user_scripts/download_link/python/__pycache__/\u4e0b\u8f7d_hashcat.cpython-310.pyc",
+                     "user_scripts/update/hashcat_\u66f4\u65b0.bat"]
+        retained = ["bin/crack_password.txt", "bin/other/hashcat.exe", "bin/hashcat-other/tool",
+                    "config/capture/openwrt_settings.json", "config/capture_settings.json",
+                    "user_scripts/update/other.bat", "captures/target.22000", "captures/target.hccapx"]
+        self.assertTrue(all(is_removed_crack_resource(p) for p in forbidden))
+        self.assertTrue(all(not is_removed_crack_resource(p) for p in retained))
+        self.assertEqual([e[0] for e in filter_resource_toc([(p, "source", "DATA") for p in forbidden+retained])],retained)
 
-
-    def test_exact_policy_and_toc_preserve_runtime_resources(self):
-        forbidden = ["bin/hashcat/hashcat.dictstat2", "resources\\BIN\\HASHCAT\\kernels\\cache.kernel",
-                     "WinBox/bin/hashcat/kernels/"]
-        retained = ["bin/hashcat/OpenCL/kernel.cl", "bin/hashcat/hashcat.hcstat2",
-                    "bin/hashcat/modules/module_22000.dll", "bin/hashcat/kernels-other/cache",
-                    "bin/other/hashcat.dictstat2", "bin/hashcat/hashcat.dictstat2.new"]
-        entries = [(path, "source", "DATA") for path in forbidden + retained]
-        self.assertEqual([e[0] for e in filter_resource_toc(entries)], ["bin/other/hashcat.dictstat2"])
-        self.assertTrue(all(is_hashcat_runtime_cache(p) for p in forbidden))
-
-
-    def test_zip_rejects_forbidden_cache_before_config_validation(self):
+    def test_zip_rejects_engine_not_only_cache(self):
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "fixture.zip"
-            with zipfile.ZipFile(path, "w") as archive:
-                archive.writestr("WinBox/bin/hashcat/kernels/cache.kernel", b"cache")
-            with self.assertRaisesRegex(build_release.BuildError, "Forbidden Hashcat"):
-                build_release.verify_zip(path)
+            path = Path(temporary)/"fixture.zip"
+            for name in ("WinBox/bin/hashcat/hashcat.exe", "WinBox/user_scripts/update/hashcat_\u66f4\u65b0.bat"):
+                with zipfile.ZipFile(path,"w") as archive:archive.writestr(name,b"fixture")
+                with self.assertRaisesRegex(build_release.BuildError,"Forbidden retired cracking"):
+                    build_release.verify_zip(path)
+
+    def test_directory_rejects_retired_resource_before_required_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);(root/"bin/hashcat").mkdir(parents=True)
+            with patch.object(build_release,"PACKAGE_DIR",root):
+                with self.assertRaisesRegex(build_release.BuildError,"Forbidden retired cracking"):
+                    build_release.verify_required_paths()
+
+    def test_source_inventory_uses_same_retired_policy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);(root/"bin/hashcat").mkdir(parents=True)
+            (root/"bin/hashcat/hashcat.exe").write_bytes(b"retired")
+            (root/"bin/crack_password.txt").write_bytes(b"retained")
+            with patch.object(build_release,"ROOT_DIR",root):
+                inventory=release_pipeline.source_inventory(build_release)
+            self.assertEqual(set(inventory),{"bin/crack_password.txt"})
 
 
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__":unittest.main()

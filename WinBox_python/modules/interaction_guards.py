@@ -24,6 +24,7 @@ def install_interaction_guards(app):
     # 在 QApplication 创建后调用一次。
     # 把过滤器对象挂到 app 上，避免 Python 垃圾回收后过滤器失效。
     guard = ParameterWheelGuard(app)
-    app.installEventFilter(guard)
+    from modules.common_widgets.widget_event_filters import install_widget_event_filter
+    install_widget_event_filter(app, guard, lambda widget: isinstance(widget, (QAbstractSpinBox, QComboBox, QSlider)))
     app._winbox_parameter_wheel_guard = guard
     return guard

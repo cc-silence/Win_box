@@ -71,7 +71,7 @@ class OpenWrtWifiScanner:
         remote_csv = f"{prefix}-01.csv"
         local_csv = workspace.local_dir / "scan.csv"
         command = (
-            "airodump-ng "
+            "airodump-ng --background 1 "
             f"--band {band_argument} --write-interval 1 --output-format csv "
             f"--write {quote_argument(str(prefix))} {quote_argument(monitor_interface)}"
         )

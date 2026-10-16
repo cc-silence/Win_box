@@ -30,10 +30,11 @@ class OpenWrtCapturePage(QWidget):
     def __init__(self, service, settings, info_panel=None, parent=None):
         super().__init__(parent)
         self.service = service
+        self.info_panel = info_panel
         self.settings = settings
         self.setObjectName("openwrtCaptureWorkPage")
         root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(0, 0, 4, 0)
         root.setSpacing(8)
         left_splitter = QSplitter(Qt.Vertical, self)
         left_splitter.setObjectName("captureContentSplitter")
@@ -43,7 +44,7 @@ class OpenWrtCapturePage(QWidget):
         upper_panel.setObjectName("openwrtCaptureUpperPanel")
         upper_layout = QVBoxLayout(upper_panel)
         upper_layout.setContentsMargins(0, 0, 0, 0)
-        # 表格贴顶、进度条钉底：中间弹性空白吸收 QSplitter 多余高度，进度条固定在
+        # 表格使用 QSplitter 分配的高度，进度条固定在
         # 表格区最下方，不随表格行数上下漂移。
         upper_layout.setSpacing(0)
         self.access_points = AccessPointTable(upper_panel)
@@ -54,10 +55,11 @@ class OpenWrtCapturePage(QWidget):
             notify=False,
         )
         self.access_points.maskingChanged.connect(self._on_masking_changed)
+        self.access_points.maskingChanged.connect(self._sync_display_privacy)
+        self.access_points.privacyDisplayChanged.connect(self._sync_display_privacy)
         self.progress = CaptureTaskProgress(upper_panel)
         self.access_points.setSizeAdjustPolicy(AccessPointTable.AdjustToContents)
-        upper_layout.addWidget(self.access_points)
-        upper_layout.addStretch(1)
+        upper_layout.addWidget(self.access_points, 1)
         upper_layout.addWidget(self.progress)
         left_splitter.addWidget(upper_panel)
         if info_panel is not None:
@@ -79,6 +81,15 @@ class OpenWrtCapturePage(QWidget):
         service.openwrtSnapshotChanged.connect(self.apply_snapshot)
         self.apply_snapshot(service.openwrt_snapshot)
 
+    def _sync_display_privacy(self):
+        if not hasattr(self, "progress"):
+            return
+        masker = self.access_points.local_masker()
+        self.progress.title_label.set_local_masker(masker)
+        self.progress.progress_bar.set_local_masker(masker)
+        if self.info_panel is not None:
+            self.info_panel.set_local_masker(masker)
+
     def _selection_changed(self, bssids):
         """把 AP 选择交给常驻服务，多个功能共用同一集合。"""
 
@@ -93,14 +104,14 @@ class OpenWrtCapturePage(QWidget):
         """从常驻快照刷新表格、进度和动作状态。"""
 
         self.access_points.set_access_points(snapshot.access_points)
+        self._sync_display_privacy()
         # 仅握手类任务进行中才点亮“正在抓包”行；其它任务或空闲一律清空，
         # 即使快照残留旧值也不显示，避免绿行与任务状态脱节。
         capturing = ()
         if (snapshot.task_state in {"starting", "capturing", "stopping"}
-                and snapshot.task_type.value in {"handshake", "auto_handshake"}):
+                and snapshot.task_type.value == "handshake"):
             capturing = tuple(snapshot.capturing_bssids or ())
         self.access_points.set_capturing_bssids(capturing)
-        self.access_points.setEnabled(snapshot.task_type.value != "auto_handshake")
         self.progress.apply_progress(snapshot.progress, snapshot.task_state)
         enabled = {
             "scan": False,
@@ -154,7 +165,7 @@ class OpenWrtPage(QWidget):
     actionRequested = Signal(str)
     settingsChanged = Signal()
 
-    def __init__(self, service, settings, info_panel=None, settings_info_panel=None, parent=None, signal_info_panel=None):
+    def __init__(self, service, settings, info_panel=None, settings_info_panel=None, parent=None, signal_info_panel=None, file_info_panel=None):
         super().__init__(parent)
         self.service = service
         self.setObjectName("openwrtCapturePage")
@@ -178,8 +189,15 @@ class OpenWrtPage(QWidget):
         self.signal_page = RouterSignalPage(service.router_signals, signal_info_panel, self.tabs)
         self.tabs.addTab(self.login_page, "路由器登录")
         self.tabs.addTab(self.signal_page, "信号管理")
+        from .router_files_page import RouterFilesPage
+        self.files_page=RouterFilesPage(service.router_management,file_info_panel,self.tabs)
         self.tabs.addTab(self.capture_page, "抓包")
-        self.tabs.addTab(self.settings_page, "设置")
+        self.tabs.addTab(self.settings_page, "抓包设置")
+        self.tabs.addTab(self.files_page,"\u6587\u4ef6\u7ba1\u7406")
+        from .router_terminal_page import RouterTerminalPage
+        self.terminal_page=RouterTerminalPage(service.router_terminal,self.tabs)
+        self.tabs.addTab(self.terminal_page,"路由器终端")
+        self.files_page.terminalRequested.connect(self._open_terminal_path)
         # 每次进入路由器抓包都先停在路由器登录，方便用户直接登录；页内切换仍会记住位置。
         self.tabs.setCurrentIndex(0)
         root.addWidget(self.tabs)
@@ -197,7 +215,13 @@ class OpenWrtPage(QWidget):
     def _tab_changed(self, index):
         """内部标签切换只触发保存；每次进入默认回登录，不再记忆位置。"""
 
+        if self.tabs.widget(index) is self.files_page:self.files_page.enter()
+        if self.tabs.widget(index) is self.terminal_page:self.terminal_page.enter()
         self.settingsChanged.emit()
+
+    def _open_terminal_path(self,path,script):
+        if self.terminal_page.open_path(path,script):
+            self.tabs.setCurrentWidget(self.terminal_page)
 
     def _on_advanced_wps_requested(self):
         """高级 PIN 入口先过依赖门禁；缺依赖弹窗指引去登录页。"""
@@ -238,8 +262,13 @@ class OpenWrtPage(QWidget):
 
     def set_light_theme(self, enabled):
         """由父页面统一切换主题；具体颜色由页面 QSS 负责。"""
+        self.files_page.set_light_theme(enabled)
+        self.terminal_page.set_light_theme(enabled)
+        self.login_page.compatible_tools.set_light_theme(enabled)
+        self.login_page.common_tools.set_light_theme(enabled)
 
         return None
+
 
     def connection_settings(self):
         """返回页面当前 SSH 和普通配置，明确不包含密码。"""
@@ -249,17 +278,22 @@ class OpenWrtPage(QWidget):
     def apply_scale(self):
         """由父页面统一触发 Qt 布局重算。"""
 
+        self.terminal_page.apply_theme()
         self.updateGeometry()
 
     def has_background_activity(self):
         """返回服务是否有正在执行的抓包任务。"""
 
-        return self.service.is_busy
+        return self.service.is_busy or self.service.router_terminal.active
 
     def dispose(self):
         """页面释放前断开服务快照信号。"""
 
         try:
+            self.files_page.dispose()
+            self.terminal_page.dispose()
+            self.login_page.compatible_tools.dispose()
+            self.login_page.common_tools.dispose()
             self.signal_page.dispose()
             self.service.openwrtSnapshotChanged.disconnect(self.capture_page.apply_snapshot)
             self.service.openwrtSnapshotChanged.disconnect(self.settings_page._apply_snapshot)

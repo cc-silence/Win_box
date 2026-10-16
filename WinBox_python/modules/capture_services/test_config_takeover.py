@@ -20,6 +20,10 @@ class ConfigTakeoverTests(unittest.TestCase):
                               new_callable=PropertyMock, return_value='SHA256:fixture')
         self.identity.start()
         self.addCleanup(self.identity.stop)
+        self.monitor = patch('modules.capture_services.openwrt.radio_takeover.probe_monitor_capability',
+                             return_value=(True, ''))
+        self.monitor.start()
+        self.addCleanup(self.monitor.stop)
         self.record = RadioTakeoverRecord("s", "radio0", "phy0", ("ap0",), "a" * 32)
         self.owner = OpenWrtRadioTakeover(Mock())
         self.owner._config_command = Mock()
@@ -32,6 +36,17 @@ class ConfigTakeoverTests(unittest.TestCase):
         self.assertEqual(len(record.config_token), 32)
         self.assertEqual(self.owner._config_command.call_args.args[0], "takeover_prepare")
         self.assertIsNone(self.owner.pending_record)
+
+    def test_unknown_or_unsupported_monitor_never_prepares_or_disables(self):
+        for supported in (None, False):
+            with self.subTest(supported=supported), patch(
+                    'modules.capture_services.openwrt.radio_takeover.probe_monitor_capability',
+                    return_value=(supported, 'unavailable')):
+                with self.assertRaises(RuntimeError):
+                    self.owner.prepare_config_takeover('phy0', 'radio0', 's')
+                self.owner._phy_interfaces.assert_not_called()
+                self.owner._config_command.assert_not_called()
+                self.assertIsNone(self.owner.pending_record)
 
     @staticmethod
     def _mapping_snapshot(status):
@@ -377,13 +392,15 @@ class ProcessSupervisionTests(unittest.TestCase):
         self.assertIn("for sid in abc123", command)
         self.assertNotIn("evil", command)
 
-    def test_reap_counts_stale_owned_processes_without_killall(self):
+    def test_reap_uses_only_confirmed_finished_sessions_without_killall(self):
         self.runner.run = Mock(return_value=RemoteCommandResult("reap", 0, "reaped=2\n"))
         self.assertEqual(self.manager.reap_stale_processes(), 2)
         command = self.runner.run.call_args.args[1]
         self.assertNotIn("killall", command)
         self.assertNotIn("pkill", command)
-        for marker in ("winbox-capture", "mmin +10", "airodump-ng", "hcxdumptool", "reaver"):
+        self.assertNotIn("mmin", command)
+        self.assertNotIn("for d in /tmp/winbox-capture/*/", command)
+        for marker in ("winbox-capture", "airodump-ng", "hcxdumptool", "reaver"):
             self.assertIn(marker, command)
 
     def test_reap_never_raises_and_parses_zero(self):

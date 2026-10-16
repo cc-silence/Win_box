@@ -1,6 +1,5 @@
 """在线验证的状态播报；只消费既有事件，不参与验证策略。"""
 
-from modules.capture_services.privacy_mask import mask_target
 
 
 class PasswordVerificationReporter:
@@ -22,11 +21,7 @@ class PasswordVerificationReporter:
 
     def prefix(self, index):
         target = self.targets[index]
-        label = mask_target(
-            target.ssid, target.bssid,
-            self.settings.get("mask_ssid_column", False),
-            self.settings.get("mask_bssid_column", False),
-        )
+        label = str(target.ssid or target.bssid or "")
         return f"在线验证第 {index + 1}/{len(self.targets)} 个：{label}"
 
     def target_event(self, index, entry=None):

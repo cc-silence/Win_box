@@ -219,14 +219,15 @@ def signal_probe_command():
         "lua=0; [ -n \"$lua_bin\" ] && lua=1; "
         "sha=0; command -v sha256sum >/dev/null 2>&1 && sha=1; "
         "opkg=0; command -v opkg >/dev/null 2>&1 && opkg=1; "
+        "apk=0; command -v apk >/dev/null 2>&1 && apk=1; "
         "root=0; [ \"$(id -u 2>/dev/null)\" = \"0\" ] && root=1; "
         "overlay_kb=$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}'); "
         "case \"$overlay_kb\" in ''|*[!0-9]*) overlay_kb=$(df -k / 2>/dev/null | awk 'NR==2 {print $4}');; esac; "
         "case \"$overlay_kb\" in ''|*[!0-9]*) overlay_kb=-1;; esac; "
         "case \"$lua_bin\" in lua|lua5.4|lua5.3|lua5.1) bin=\"\\\"$lua_bin\\\"\";; *) bin='\"\"';; esac; "
         "printf '{\"ok\":true,\"result\":{\"lua\":%s,\"uci\":%s,\"ubus\":%s,\"jsonc\":%s,"
-        "\"sha256sum\":%s,\"lua_bin\":%s,\"opkg\":%s,\"root\":%s,\"overlay_kb\":%s}}' "
-        "\"$lua\" \"$uci\" \"$ubus\" \"$jsonc\" \"$sha\" \"$bin\" \"$opkg\" \"$root\" \"$overlay_kb\""
+        "\"sha256sum\":%s,\"lua_bin\":%s,\"opkg\":%s,\"apk\":%s,\"root\":%s,\"overlay_kb\":%s}}' "
+        "\"$lua\" \"$uci\" \"$ubus\" \"$jsonc\" \"$sha\" \"$bin\" \"$opkg\" \"$apk\" \"$root\" \"$overlay_kb\""
     )
 
 

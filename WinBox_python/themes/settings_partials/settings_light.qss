@@ -30,6 +30,8 @@ QToolTip {
 }
 
 #settingsWindowTitle {
+	background-color: transparent;
+	border: none;
 	color: #333333;
 	font: 10pt "Microsoft YaHei", "Segoe UI Semibold";
 }

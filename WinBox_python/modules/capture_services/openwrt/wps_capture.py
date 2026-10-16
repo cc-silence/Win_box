@@ -11,7 +11,6 @@ from modules.capture_services.openwrt.command_builder import (
     normalize_channel,
     quote_argument,
 )
-from modules.capture_services.privacy_mask import mask_target
 from modules.capture_services.openwrt.result_converter import final_results_dir, safe_result_stem
 
 
@@ -170,8 +169,7 @@ class OpenWrtWpsCapture:
                 mode=mode, note=f"目标参数不正确，跳过：{exc}",
             )
         ssid = str(target.ssid or "").strip() or bssid
-        label = mask_target(ssid, bssid, options.get("mask_ssid_column", False),
-                            options.get("mask_bssid_column", False))
+        label = ssid
         if not bool(getattr(target, "wps_supported", False)):
             return WpsTargetResult(
                 bssid=bssid, ssid=ssid, mode=mode,

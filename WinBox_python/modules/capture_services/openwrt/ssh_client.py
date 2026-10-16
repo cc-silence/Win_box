@@ -118,6 +118,7 @@ class OpenWrtSshClient:
         self._lock = threading.RLock()
         self._transfer_lock = threading.Lock()
         self._failure_detail = ""
+        self.connection_lost_callback = None
 
     @contextmanager
     def transfer(self, cancel_event=None, timeout=120):
@@ -218,8 +219,32 @@ class OpenWrtSshClient:
                 connect_kwargs["password"] = str(password or "")
         try:
             client.connect(**connect_kwargs)
-        except Exception:
+        except Exception as exc:
             client.close()
+            message = ""
+            if isinstance(exc, OSError) and getattr(exc, "winerror", None) == 10013:
+                message = "Windows \u963b\u6b62\u4e86\u672c\u6b21\u7f51\u7edc\u8fde\u63a5\uff0c\u767b\u5f55\u672a\u5b8c\u6210\u3002\u8bf7\u5c1d\u8bd5\u91cd\u65b0\u767b\u5f55\uff1b\u82e5\u4ecd\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u9632\u706b\u5899\u6216\u5b89\u5168\u8f6f\u4ef6\u662f\u5426\u9650\u5236 WinBox\u3002\u6b64\u9519\u8bef\u65e0\u6cd5\u5224\u65ad\u5bc6\u7801\u662f\u5426\u6b63\u786e\u3002"
+            elif isinstance(exc, paramiko.BadAuthenticationType):
+                message = (
+                    "\u8def\u7531\u5668\u5df2\u56de\u5e94\uff0c\u4f46\u4e0d\u5141\u8bb8\u4f7f\u7528\u5f53\u524d\u65b9\u5f0f\u767b\u5f55\uff0c\u672c\u6b21\u672a\u767b\u5f55\u6210\u529f\u3002"
+                    "\u8bf7\u68c0\u67e5\u8def\u7531\u5668\u662f\u5426\u5141\u8bb8\u5bc6\u7801\u767b\u5f55\uff0c\u6216\u662f\u5426\u9700\u8981\u4f7f\u7528\u79c1\u94a5\u767b\u5f55\u3002"
+                )
+            elif isinstance(exc, paramiko.AuthenticationException):
+                if str(exc) == "Authentication timeout.":
+                    message = "\u8def\u7531\u5668\u7684\u767b\u5f55\u670d\u52a1\u5df2\u8fde\u901a\uff0c\u4f46\u7b49\u5f85\u767b\u5f55\u7ed3\u679c\u8d85\u65f6\uff0c\u672c\u6b21\u672a\u767b\u5f55\u6210\u529f\u3002\u8bf7\u7a0d\u540e\u91cd\u8bd5\uff1b\u8fd9\u4e0d\u80fd\u8bf4\u660e\u5bc6\u7801\u8f93\u5165\u9519\u8bef\u3002"
+                elif str(exc) == "Authentication failed.":
+                    message = (
+                        "\u8def\u7531\u5668\u5df2\u56de\u5e94\uff0c\u4f46\u62d2\u7edd\u4e86\u8fd9\u6b21\u767b\u5f55\uff0c\u672c\u6b21\u672a\u767b\u5f55\u6210\u529f\u3002\n"
+                        + ("\u8bf7\u68c0\u67e5\u7528\u6237\u540d\u548c\u9009\u62e9\u7684\u79c1\u94a5\u662f\u5426\u6b63\u786e\uff0c\u5e76\u786e\u8ba4\u8def\u7531\u5668\u5141\u8bb8\u8be5\u79c1\u94a5\u767b\u5f55\u3002"
+                           if method == "private_key" else
+                           "\u53ef\u80fd\u662f\u7528\u6237\u540d\u6216\u5bc6\u7801\u8f93\u5165\u9519\u8bef\uff0c\u4e5f\u53ef\u80fd\u662f\u8be5\u8d26\u53f7\u4e0d\u5141\u8bb8\u767b\u5f55\u3002\u8bf7\u91cd\u65b0\u8f93\u5165\u8def\u7531\u5668\u7684\u767b\u5f55\u7528\u6237\u540d\u548c\u5bc6\u7801\u540e\u518d\u8bd5\u3002")
+                    )
+                else:
+                    message = "\u767b\u5f55\u68c0\u67e5\u672a\u5b8c\u6210\uff0c\u672c\u6b21\u672a\u767b\u5f55\u6210\u529f\u3002\u8fde\u63a5\u53ef\u80fd\u5728\u767b\u5f55\u8fc7\u7a0b\u4e2d\u65ad\u5f00\uff0c\u76ee\u524d\u65e0\u6cd5\u786e\u5b9a\u662f\u5426\u5bc6\u7801\u9519\u8bef\u3002\u8bf7\u68c0\u67e5\u8fde\u63a5\u540e\u91cd\u8bd5\u3002"
+            elif isinstance(exc, TimeoutError):
+                message = "\u8fde\u63a5\u6216\u7b49\u5f85\u8def\u7531\u5668\u56de\u5e94\u8d85\u65f6\uff0c\u672c\u6b21\u672a\u767b\u5f55\u6210\u529f\u3002\u8bf7\u68c0\u67e5\u7535\u8111\u662f\u5426\u8fde\u7740\u8fd9\u53f0\u8def\u7531\u5668\uff0c\u4ee5\u53ca\u8def\u7531\u5668\u5730\u5740\u548c\u7aef\u53e3\u662f\u5426\u6b63\u786e\u3002\u8fd9\u4e0d\u662f\u5df2\u786e\u8ba4\u7684\u5bc6\u7801\u9519\u8bef\u3002"
+            if message:
+                raise RuntimeError(message) from exc
             raise
         finally:
             with self._lock:
@@ -236,8 +261,20 @@ class OpenWrtSshClient:
                     transport.set_keepalive(15)
             except Exception:
                 pass
+            self._watch_transport(client, transport)
             key = client.get_transport().get_remote_server_key()
             return HostKeyInfo(self.fingerprint_for_key(key), key.get_name())
+
+    def _watch_transport(self, client, transport):
+        """等待原有 Paramiko 传输线程退出，仅发送所属连接的事件； close 会唤醒等待。"""
+        if self.connection_lost_callback is None or not isinstance(transport, threading.Thread):return
+        def wait():
+            transport.join()
+            with self._lock:
+                callback=self.connection_lost_callback if self._client is client else None
+            if callback is not None:
+                self._invalidate(client, "SSH transport ended")
+        threading.Thread(target=wait,daemon=True,name="WinBoxOpenWrtDisconnect").start()
 
     def open_sftp(self, timeout=10, cancel_event=None):
         """限时打开并缓存 SFTP；仅建立通道超时淘汰连接，协商失败只回收通道。"""
@@ -281,6 +318,26 @@ class OpenWrtSshClient:
             self._sftp = None
         _close_resource(resource)
 
+    def open_terminal(self, connection, cancel_event, timeout=15, *, command=None):
+        """为已确认的连接创建独立 PTY；取消只回收本通道，不重登、不执行脚本。"""
+        with self._lock:
+            if self._client is not connection or not self.connected:
+                raise RuntimeError("路由器连接已变化，请重新登录。")
+        def opener(register):
+            channel=connection.get_transport().open_session(timeout=timeout)
+            register(channel,"exec_request")
+            channel.settimeout(timeout)
+            channel.get_pty(term="xterm-256color",width=80,height=24)
+            if command is None:channel.invoke_shell()
+            else:channel.exec_command(command)
+            return channel
+        channel=self._open_owned(connection,opener,_close_resource,timeout,cancel_event,"terminal")
+        with self._lock:
+            if self._client is not connection or not self.connected:
+                _close_resource(channel)
+                raise RuntimeError("路由器连接已变化。")
+        return channel
+
     def exec_command(self, command, timeout=15, cancel_event=None):
         """返回 Paramiko command channel；具体读取和取消由 command_runner 负责。
 
@@ -289,7 +346,7 @@ class OpenWrtSshClient:
         """
 
         if cancel_event is not None and cancel_event.is_set():
-            raise RuntimeError("OpenWrt 命令已取消。")
+            raise ChannelOpenCancelled("OpenWrt 命令已取消。")
         with self._lock:
             if not self.connected:
                 raise RuntimeError("OpenWrt SSH 未连接。" + self._failure_detail)
@@ -322,9 +379,11 @@ class OpenWrtSshClient:
                 return
             self._failure_detail = str(detail)
             self._client = None
+            callback = self.connection_lost_callback
             resource, self._sftp = self._sftp, None
         _close_resource(resource)
         _close_resource(client)
+        if callback is not None:callback(client)
 
     def _open_owned(self, client, opener, dispose, timeout, cancel_event, kind):
         """有界等待资源并原子移交所有权；放弃后的资源由打开线程回收。"""
@@ -381,6 +440,8 @@ class OpenWrtSshClient:
                         stage = state["stage"]
                     raise SshChannelTimeout(kind, stage, timeout)
                 if finished.wait(min(0.05, remaining)):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise ChannelOpenCancelled("OpenWrt 通道打开已取消。")
                     with lock:
                         if "error" in state:
                             raise state["error"]

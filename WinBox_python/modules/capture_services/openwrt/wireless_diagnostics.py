@@ -6,6 +6,7 @@
 
 # 诊断项：(文件名后缀, 远端命令)。全部只读；含密码的 UCI 不在此列。
 _DIAG_COMMANDS = (
+    ("capture-storage", "df -kP /tmp; du -k /tmp/winbox-capture 2>/dev/null | tail -n 12"),
     ("iw-dev", "iw dev 2>/dev/null"),
     ("ip-link", "ip -o link 2>/dev/null"),
     (

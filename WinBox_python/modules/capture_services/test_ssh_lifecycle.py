@@ -36,6 +36,17 @@ class SshLifecycleTests(unittest.TestCase):
             self.ssh.exec_command("cleanup", 1)
         self.transport.open_session.assert_called_once()
 
+    def test_cancel_wins_when_open_operation_fails_at_same_time(self):
+        event = Event()
+        def opening(**kwargs):
+            event.set()
+            raise SSHException("Channel closed.")
+        self.transport.open_session.side_effect = opening
+        with self.assertRaises(InterruptedError):
+            self.ssh.exec_command("command", 1, event)
+        self.assertTrue(self.ssh.connected)
+        self.client.close.assert_not_called()
+
     def test_explicit_channel_rejection_keeps_connection(self):
         self.transport.open_session.side_effect = ChannelException(1, "rejected")
         with self.assertRaises(ChannelException):

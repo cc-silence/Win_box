@@ -99,6 +99,7 @@ def install_path_drop_support(app):
     """
 
     drop_filter = PathDropFilter(app)
-    app.installEventFilter(drop_filter)
+    from .widget_event_filters import install_widget_event_filter
+    install_widget_event_filter(app, drop_filter, lambda widget: True)
     app._winbox_path_drop_filter = drop_filter
     return drop_filter

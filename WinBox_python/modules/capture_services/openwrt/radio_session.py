@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from modules.capture_services.openwrt.command_builder import quote_argument
+from modules.capture_services.openwrt.command_runner import require_command_completion
 from modules.capture_services.openwrt.radio_policy import require_idle_phy
 from modules.capture_services.openwrt.device_probe import (
     monitor_status_text,
@@ -21,6 +22,7 @@ class RadioSessionRecord:
     uci_section: str
     original_state_path: str = ""
     idle_radio_only: bool = False
+    tool_managed: bool = False
 
 
 class OpenWrtRadioSession:
@@ -41,7 +43,7 @@ class OpenWrtRadioSession:
 
         self.record = None
 
-    def create(self, session_id, phy_name, band, cancel_event=None, idle_radio_only=False):
+    def create(self, session_id, phy_name, band, cancel_event=None, idle_radio_only=False, *, tool_managed=False):
         """创建本任务专属 monitor 接口。
 
         参数：phy_name 是探测到的 phy；band 用于记录。返回 RadioSessionRecord。
@@ -64,17 +66,18 @@ class OpenWrtRadioSession:
         supported, cap_note = probe_monitor_capability(
             self.command_runner, phy, cancel_event
         )
-        if not supported:
+        if supported is not True:
             raise RuntimeError(
                 f"{phy} 不能用于抓包：{cap_note}"
                 "请更换抓包频段，或先确认该频段 radio 的驱动能力。"
             )
         interface = f"wbmon{safe_session}"[:15]
-        if idle_radio_only:
+        if idle_radio_only or tool_managed:
             require_idle_phy(self.command_runner, phy, cancel_event)
+        interface_type = "managed" if tool_managed else "monitor"
         add_result = self.command_runner.run(
             "create_monitor",
-            f"iw phy {quote_argument(phy)} interface add {quote_argument(interface)} type monitor",
+            f"iw phy {quote_argument(phy)} interface add {quote_argument(interface)} type {interface_type}",
             timeout=15,
             cancel_event=cancel_event,
         )
@@ -89,6 +92,7 @@ class OpenWrtRadioSession:
             interface,
             "",
             idle_radio_only=idle_radio_only,
+            tool_managed=tool_managed,
         )
         try:
             link_result = self.command_runner.run(
@@ -104,9 +108,13 @@ class OpenWrtRadioSession:
                 )
             # 建后验类型：命令都成功也可能是驱动建出了非 monitor 接口（如类型回退），
             # 此时不进入抓包，直接回滚并给出确切原因。
-            status = read_monitor_status(
-                self.command_runner, interface, cancel_event
-            )
+            if tool_managed:
+                check = self.command_runner.run("verify_tool_managed_interface",
+                    f"iw dev {quote_argument(interface)} info", timeout=10, cancel_event=cancel_event)
+                require_command_completion(check)
+                status = "ready" if check.exit_code == 0 and "type managed" in check.stdout else "invalid"
+            else:
+                status = read_monitor_status(self.command_runner, interface, cancel_event)
             if status != "ready":
                 raise RuntimeError(
                     "新建 monitor 接口状态异常"
@@ -139,6 +147,7 @@ class OpenWrtRadioSession:
             timeout=10,
             cancel_event=cancel_event,
         )
+        require_command_completion(result)
         if result.exit_code != 0:
             # 接口已不存在也视为恢复完成。
             check = self.command_runner.run(
@@ -147,7 +156,8 @@ class OpenWrtRadioSession:
                 timeout=5,
                 cancel_event=cancel_event,
             )
-            if check.exit_code == 0:
+            require_command_completion(check)
+            if check.exit_code != 1:
                 raise RuntimeError(
                     "删除 monitor 接口失败："
                     + ((result.stderr or result.stdout).strip() or str(result.exit_code))
@@ -164,6 +174,8 @@ class OpenWrtRadioSession:
         """
 
         record = self.record
+        if record is not None and getattr(record, "tool_managed", False):
+            return False, "\u5de5\u5177\u7ba1\u7406\u7684\u63a5\u53e3\u4e0d\u81ea\u52a8\u91cd\u5efa\uff0c\u8bf7\u91cd\u65b0\u542f\u52a8\u4efb\u52a1\u3002"
         if record is None:
             return False, "本次没有 monitor 会话，无可修复对象。"
         status = read_monitor_status(
@@ -200,6 +212,8 @@ class OpenWrtRadioSession:
         """
 
         record = self.record
+        if record is not None and getattr(record, "tool_managed", False):
+            return False, "\u5de5\u5177\u7ba1\u7406\u7684\u63a5\u53e3\u4e0d\u81ea\u52a8\u91cd\u5efa\uff0c\u8bf7\u91cd\u65b0\u542f\u52a8\u4efb\u52a1\u3002"
         if record is None:
             return False, "本次没有 monitor 会话，无可恢复对象。"
         status = read_monitor_status(

@@ -1,10 +1,16 @@
 """路由器信号管理执行边界；不依赖 Qt 或页面。"""
 
 import json
+
 import re
 import time
 from uuid import uuid4
 from modules.capture_services.capture_logging import LOGGER
+
+from .radio_identity import valid_radio_name
+from .command_builder import quote_argument
+
+from .package_manager import PackageManager, package_error_reason, compare_opkg_versions
 
 from .signal_commands import (
     _LUA_BINS,
@@ -12,11 +18,8 @@ from .signal_commands import (
     SIGNAL_PACKAGES,
     signal_cleanup_command,
     signal_command,
-    signal_install_command,
     signal_list_installed_command,
-    signal_offline_install_command,
     signal_probe_command,
-    signal_update_command,
 )
 from .signal_models import RouterSignal, SignalInventory
 from .signal_package_feed import (
@@ -39,8 +42,8 @@ class SignalError(RuntimeError):
 
 
 def _looks_like_network(message):
-    """判断在线安装失败是否像没网：更新源阶段失败或明确联网原因。"""
-    return "更新软件源" in message or "联网或 DNS" in message
+    """仅明确联网错误才转代下载，不用离线重试掩盖签名或依赖冲突。"""
+    return "联网或 DNS" in message
 
 
 _REASONS = {
@@ -85,8 +88,9 @@ class RouterSignalManager:
                 "router_signal_probe", signal_probe_command(), 20, cancel_event,
             ))
             result = data["result"]
+            result.setdefault("apk", 0)
             flags = {key: result[key] for key in (
-                "lua", "uci", "ubus", "jsonc", "sha256sum", "opkg", "root")}
+                "lua", "uci", "ubus", "jsonc", "sha256sum", "opkg", "apk", "root")}
             if any(type(value) is not int or value not in (0, 1) for value in flags.values()):
                 raise ValueError()
             overlay_kb = result.get("overlay_kb", -1)
@@ -111,16 +115,17 @@ class RouterSignalManager:
         before = self.probe_dependencies(cancel_event)
         if all(before[key] for key in ("lua", "uci", "ubus", "jsonc")):
             return before
-        if not before["opkg"]:
-            raise SignalError(
-                "environment",
-                "该固件没有 opkg 包管理器，无法自动安装；请换用带 opkg 的固件或手动处理。",
-            )
+        try:
+            package_manager = PackageManager.from_probe(before)
+        except ValueError as exc:
+            raise SignalError("environment", str(exc)) from exc
         if not before["root"]:
             raise SignalError(
                 "environment",
                 "当前远程连接用户不是 root，无权安装软件包；请用 root 连接后重试。",
             )
+        if before["overlay_kb"] < 0:
+            raise SignalError("environment", "无法确认可写空间，未执行安装。")
         if 0 <= before["overlay_kb"] < 1024:
             raise SignalError(
                 "environment",
@@ -129,11 +134,18 @@ class RouterSignalManager:
         try:
             tell("正在更新软件源…", "info")
             self._execute_stage(
-                "router_signal_update", signal_update_command(), 180, cancel_event, "更新软件源",
+                "router_signal_update", package_manager.update(), 180, cancel_event, "更新软件源",
             )
             tell("正在安装信号依赖…", "info")
+            plan = self._execute_stage("router_signal_package_plan",
+                package_manager.change(SIGNAL_PACKAGES, simulate=True), 60, cancel_event,
+                "检查依赖安装计划")
+            try:
+                package_manager.verify_plan(plan, SIGNAL_PACKAGES)
+            except ValueError as exc:
+                raise SignalError("environment", str(exc)) from exc
             self._execute_stage(
-                "router_signal_install", signal_install_command(), 240, cancel_event, "安装信号依赖",
+                "router_signal_install", package_manager.change(SIGNAL_PACKAGES), 240, cancel_event, "安装信号依赖",
             )
         except SignalError as exc:
             if exc.code == "transport" and _looks_like_network(str(exc)):
@@ -186,7 +198,7 @@ class RouterSignalManager:
             paths = download_profile_packages(
                 profile, parse_installed(installed_text),
                 cache_dir or default_cache_dir(), cancel_event=cancel_event,
-                message=message,
+                message=message, version_check=lambda a, op, b: compare_opkg_versions(self.runner, a, op, b, cancel_event),
             )
         except ValueError as exc:
             raise SignalError("environment", str(exc)) from None
@@ -207,10 +219,19 @@ class RouterSignalManager:
                     raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
                 tell(f"正在传输 {path.name}（第 {position}/{total} 个）…", "info")
                 push(str(path), REMOTE_PACKAGE_DIR + "/" + path.name)
+            package_manager = PackageManager("opkg")
+            remote_paths = [REMOTE_PACKAGE_DIR + "/" + path.name for path in paths]
+            plan = self._execute_stage("router_signal_local_plan",
+                package_manager.local_install(remote_paths, simulate=True),
+                90, cancel_event, "核对离线安装计划")
+            try:
+                package_manager.verify_plan(plan, ())
+            except ValueError as exc:
+                raise SignalError("environment", str(exc)) from exc
             tell(f"正在安装 {total} 个离线包…", "info")
             self._execute_stage(
                 "router_signal_offline_install",
-                signal_offline_install_command([path.name for path in paths]),
+                package_manager.local_install(remote_paths),
                 240, cancel_event, "WinBox 下载安装信号依赖",
             )
         finally:
@@ -254,20 +275,7 @@ class RouterSignalManager:
     @staticmethod
     def _stage_reason(stderr):
         """按 opkg 常见错误关键字给具体原因；只做子串匹配，不回传原始输出。"""
-        text = (stderr or "")[-2048:].lower()
-        if "could not lock" in text:
-            return "opkg 正被其他任务占用，稍后重试"
-        if "no space left on device" in text:
-            return "路由器空间不足"
-        if "unknown package" in text:
-            return "软件源中没有该软件包，固件源可能过旧"
-        if any(key in text for key in (
-                "bad address", "couldn't resolve", "failed to download",
-                "wget returned", "connection timed out", "network is unreachable")):
-            return "路由器联网或 DNS 异常"
-        if "permission denied" in text:
-            return "当前用户权限不足"
-        return "请检查联网、空间与 opkg 状态"
+        return package_error_reason(stderr)
 
     def _execute_stage(self, command_name, command, timeout, cancel_event, stage):
         """分阶段执行安装命令；取消/超时/失败各自给明确说法。"""
@@ -282,9 +290,9 @@ class RouterSignalManager:
             )
         if result.exit_code != 0:
             raise SignalError(
-                "transport", f"{stage}失败：{self._stage_reason(result.stderr)}；请处理后重试。",
+                "transport", f"{stage}失败：{self._stage_reason(result.stderr or result.stdout)}；请处理后重试。",
             )
-        return result.stdout
+        return (result.stdout or "") + "\n" + (result.stderr or "") if command_name.endswith("_plan") else result.stdout
 
     def read(self, cancel_event):
         """后台读取全部 wifi-iface，包括禁用项；只返回白名单，不写本地文件。"""
@@ -384,10 +392,10 @@ class RouterSignalManager:
             raise SignalError("parent_disabled", _ERRORS["parent_disabled"])
         if row.running == "active":
             raise SignalError("unsupported", "该信号运行正常，无需修复。")
-        if not re.fullmatch(r"radio\d+", row.radio or ""):
+        if not valid_radio_name(row.radio):
             raise SignalError("unsupported", "父 radio 无法唯一识别，请检查无线配置。")
         result = self._run_command(
-            "repair_wifi_up", f"wifi up {row.radio}", timeout=60, cancel_event=cancel_event)
+            "repair_wifi_up", f"wifi up {quote_argument(row.radio)}", timeout=60, cancel_event=cancel_event)
         if result.cancelled:
             raise SignalError("cancelled", "信号修复已取消；请刷新核对设备状态。")
         if result.timed_out or result.exit_code != 0:

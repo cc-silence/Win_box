@@ -55,6 +55,14 @@ class CommonComboTests(unittest.TestCase):
 
 
 
+    def test_same_popup_theme_does_not_regenerate_scaled_stylesheet(self):
+        from unittest.mock import patch
+        from modules.ui_scale_manager import UiScaleManager
+        combo=self.combo(CommonComboBox,True);combo.hidePopup()
+        with patch.object(UiScaleManager,'scale_stylesheet',side_effect=AssertionError('duplicate scaling')):
+            combo.set_light_theme(True)
+            combo.changeEvent(QEvent(QEvent.StyleChange))
+
     def test_single_choice_and_plain_qt_combo_share_popup_geometry(self):
         common = self.combo(CommonComboBox, True)
         common_height = common.view().visualRect(common.model().index(0, 0)).height()

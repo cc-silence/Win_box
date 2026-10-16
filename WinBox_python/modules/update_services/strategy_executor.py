@@ -759,7 +759,7 @@ class StrategyExecutor:
         """后台运行 BAT 并流式回传标记行，窗口始终隐藏。
 
         参数 command 是 cmd.exe 完整命令字符串；workspace 是工作目录；timeout 是秒；
-        on_line 是每行输出的回调，只接收以“[”开头的标记行（如 [hashcat] extract done）。
+        on_line 是每行输出的回调，只接收以“[”开头的标记行（如 [update] extract done）。
         返回值是 CompletedProcess，stdout 为合并后的全部输出。超时抛
         subprocess.TimeoutExpired，由调用方按原有契约转成“自定义更新超时”。
         副作用：任何原因退出都回收子进程，不留 cmd 孤儿；输出超过 4MB 时主动终止。

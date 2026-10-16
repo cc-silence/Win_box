@@ -142,7 +142,7 @@ class PageGeometryTests(unittest.TestCase):
         tabs.setObjectName("captureModeTabs")
         tabs.setTabBar(VerticalTextTabBar(tabs))
         tabs.addTab(QWidget(), "路由器抓包")
-        tabs.addTab(QWidget(), "跑包")
+        tabs.addTab(QWidget(), "设置")
         table = AccessPointTable(root)
         changes = []
         table.columnWidthsChanged.connect(changes.append)

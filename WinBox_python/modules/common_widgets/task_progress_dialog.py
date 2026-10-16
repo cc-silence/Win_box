@@ -1,0 +1,89 @@
+"""通用无边框任务进度弹窗，沿用公共主题和缩放。"""
+import time
+from PySide6.QtCore import Signal
+from .rounded_progress_bar import RoundedProgressBar as QProgressBar
+from .frameless_dialog import FramelessDialog
+from .common_dialogs import apply_common_dialog_theme, _create_dialog_button
+from modules.display_privacy import PrivacyLabel
+
+
+class TaskProgressDialog(FramelessDialog):
+    """公共后台任务进度弹窗；主线程更新，取消只发信号，完成后回收。"""
+    cancelRequested=Signal()
+
+    def __init__(self,title,detail='',parent=None,*,show_immediately=True,
+                 cancel_text='取消任务',progress_formatter=None):
+        """调用方连接 cancelRequested，调用 update_progress 与 finish；本类不运行任务。"""
+        super().__init__(title,parent,inherit_parent_stylesheet=False)
+        apply_common_dialog_theme(self,parent)
+        self.started=time.monotonic()
+        self.running=True
+        self.cancelling=False
+        self.path_label=PrivacyLabel(detail,self)
+        self.path_label.setWordWrap(True)
+        self.path_label.setVisible(bool(detail))
+        self.progress_formatter=progress_formatter
+        self.message=PrivacyLabel('等待任务执行…',self)
+        self.bar=QProgressBar(self)
+        self.bar.setObjectName('taskDialogProgressBar')
+        self.bar.setTextVisible(False)
+        self.bar.setRange(0,1000)
+        self.bar.setValue(0)
+        self.content_layout.addWidget(self.path_label)
+        self.content_layout.addWidget(self.message)
+        self.content_layout.addWidget(self.bar)
+        self.cancel_button=_create_dialog_button(cancel_text,self,'settingsSecondaryButton')
+        self.cancel_button.clicked.connect(self.request_cancel)
+        self.button_layout.addWidget(self.cancel_button)
+        self.set_scaled_size((450,240))
+        if show_immediately:
+            self.show()
+
+    def update_stage(self,message):
+        """总进度未知时显示忙碌条和实际阶段，不编造完成百分比。"""
+        if not self.running:return
+        self.bar.setRange(0,0)
+        if not self.cancelling:self.message.setText(str(message))
+
+    def update_progress(self,value):
+        if not self.running:return
+        total=max(0,int(value['total']))
+        completed=max(0,int(value['completed']))
+        self.bar.setRange(0,1000 if total else 0)
+        self.bar.setValue(min(1000,round(completed*1000/total)) if total else 0)
+        if not self.cancelling and total:
+            self.message.setText(self.progress_formatter(completed,total) if self.progress_formatter else f'{min(100,round(completed*100/total)) if total else 0}%')
+        if not self.isVisible() and time.monotonic()-self.started>=1:
+            self.show()
+
+    def request_cancel(self):
+        if not self.running:
+            self.accept()
+            return
+        if self.cancelling:return
+        self.cancelling=True
+        self.cancel_button.setEnabled(False)
+        self.message.setText('正在取消，请等待任务收尾…')
+        self.cancelRequested.emit()
+
+    def finish(self,success,message=''):
+        self.running=False
+        if success or self.cancelling:
+            self.accept()
+            self.deleteLater()
+        else:
+            self.message.setText(message)
+            self.cancel_button.setText('关闭')
+            self.cancel_button.setEnabled(True)
+            self.finished.connect(self.deleteLater)
+            self.show()
+
+    def reject(self):
+        if self.running:self.request_cancel()
+        else:super().reject()
+
+    def closeEvent(self,event):
+        if self.running:
+            event.ignore()
+            self.request_cancel()
+        else:super().closeEvent(event)

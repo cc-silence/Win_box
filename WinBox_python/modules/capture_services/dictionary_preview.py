@@ -17,6 +17,7 @@ class DictionaryPreview(QObject):
         self.path = path
         self.cancel = Event()
         self.text = ""
+        self.metadata = {}
 
     def start(self):
         """启动统计，不在 GUI 线程读文件。"""
@@ -24,6 +25,19 @@ class DictionaryPreview(QObject):
 
     def _run(self):
         try:
+            if not self.path:
+                self.text = "尚未添加字典。"
+                return
+            from pathlib import Path
+            import stat
+            paths=(self.path,) if isinstance(self.path,(str,Path)) else self.path
+            for path in paths:
+                if self.cancel.is_set():raise InterruptedError()
+                try:
+                    info=Path(path).stat()
+                    self.metadata[str(path)]=info.st_size if stat.S_ISREG(info.st_mode) else None
+                except OSError:
+                    self.metadata[str(path)]=None
             candidates, skipped = OpenWrtPasswordVerifier.load_candidates(self.path, self.cancel)
             skip_note = f"，跳过 {skipped} 行" if skipped else ""
             self.text = f"共 {len(candidates)} 个可用候选{skip_note}（只要 8-64 字符的非空行）。"

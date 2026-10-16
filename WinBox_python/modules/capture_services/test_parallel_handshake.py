@@ -235,7 +235,7 @@ class CapabilityAndTransferTests(unittest.TestCase):
     def test_runtime_defers_quit_until_capture_worker_cleanup(self):
         from modules.desktop_shell.resident_runtime import ResidentRuntime
 
-        runtime = SimpleNamespace(_capture_service=SimpleNamespace(is_busy=True), _crack_service=None,
+        runtime = SimpleNamespace(_capture_service=SimpleNamespace(is_busy=True),
                                   tray_controller=Mock(), main_window=None)
         with patch("modules.desktop_shell.resident_runtime.QApplication.instance") as application:
             ResidentRuntime._finish_exit(runtime)

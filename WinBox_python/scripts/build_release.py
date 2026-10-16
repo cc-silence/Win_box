@@ -35,9 +35,9 @@ from datetime import datetime
 from pathlib import Path
 
 if __package__:
-    from .release_resources import is_hashcat_runtime_cache
+    from .release_resources import is_removed_crack_resource
 else:
-    from release_resources import is_hashcat_runtime_cache
+    from release_resources import is_removed_crack_resource
 
 
 APP_NAME = "WinBox"
@@ -435,6 +435,7 @@ def verify_required_paths() -> None:
     副作用：无。缺少文件时抛出 BuildError。
     """
 
+    verify_no_removed_resources(p.relative_to(PACKAGE_DIR) for p in PACKAGE_DIR.rglob("*"))
     log("verify required files")
     missing = [path for path in REQUIRED_PATHS if not path.exists()]
     if missing:
@@ -641,11 +642,11 @@ def verify_gui_smoke_test(full=False) -> None:
 
 
 
-def verify_no_hashcat_cache(paths) -> None:
+def verify_no_removed_resources(paths) -> None:
     """拒绝发布目录或 ZIP 内的运行缓存，路径由调用方提供。"""
     for path in paths:
-        if is_hashcat_runtime_cache(path):
-            raise BuildError(f"Forbidden Hashcat runtime cache: {path}")
+        if is_removed_crack_resource(path):
+            raise BuildError(f"Forbidden retired cracking resource: {path}")
 
 
 
@@ -1041,7 +1042,7 @@ def verify_zip(zip_path: Path) -> None:
             if bad is not None:
                 raise BuildError(f"交付 ZIP 校验失败：{bad}")
             names = archive.namelist()
-            verify_no_hashcat_cache(names)
+            verify_no_removed_resources(names)
             files = {f"{APP_NAME}/{p.relative_to(PACKAGE_DIR).as_posix()}": p.stat().st_size
                      for p in PACKAGE_DIR.rglob("*") if p.is_file()}
             entries = {info.filename: info.file_size for info in archive.infolist()}

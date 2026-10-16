@@ -10,12 +10,13 @@ from modules.main_pages.packet_capture.ui_helpers import create_capture_card
 class DependencySection:
     """展示功能开关和依赖状态，安装按钮只发出页面动作。"""
 
-    def __init__(self, parent, settings, action_callback):
+    def __init__(self, parent, settings, action_callback, dependency_service=None):
         self.card, self.layout = create_capture_card(
             parent,
-            "OpenWrt 路由器依赖",
+            "路由器抓包依赖",
             "这些是路由器运行相关功能所需的软件，不安装到 Windows。先登录，勾选需要的功能，再检查安装；安装前会让你确认清单。",
         )
+        self.dependency_service=dependency_service
         self._action_callback = action_callback
         self.checks = {}
         self.statuses = {}
@@ -49,14 +50,14 @@ class DependencySection:
             self.layout.addLayout(line)
             checkbox.toggled.connect(lambda _checked, feature=key: action_callback(f"feature:{feature}"))
         self.install_button = self._make_button(
-            "检查并安装路由器依赖", "install_dependencies",
+            "检查并安装抓包依赖", "install_dependencies",
             "检查路由器上缺哪些抓包软件，安装前会列出清单让你确认。\n"
             "装的是路由器端软件，不动 Windows；连不上路由器时点不了。",
         )
         self.layout.addWidget(self.install_button)
         self.uninstall_button = self._make_button(
-            "卸载路由器依赖", "uninstall_dependencies",
-            "不再使用这些功能时才卸载。会先让你选择要删除的软件；卸载后对应的抓包或文件传输功能将不可用，需要重新安装才能使用。",
+            "卸载抓包依赖", "uninstall_dependencies",
+            "不再使用这些功能时才卸载。会先让你选择要删除的软件；卸载后对应的抓包功能将不可用，需要重新安装才能使用。",
         )
         self.uninstall_button.setProperty("riskAction", True)
         self.layout.addWidget(self.uninstall_button)
@@ -120,14 +121,16 @@ class DependencySection:
         connected = snapshot.connection_state.value == "connected"
         busy = snapshot.task_state not in {"idle", "failed"}
         task_type = getattr(snapshot.task_type, "value", snapshot.task_type)
+        task=getattr(getattr(self,"dependency_service",None),"task",None)
+        belongs=task is None or task.group in {"capture","all"}
         self._sync_task_button(
             self.install_button, "install_dependencies",
-            "检查并安装路由器依赖", "停止安装",
-            connected and busy and task_type == "dependency_install")
+            "检查并安装抓包依赖", "停止安装",
+            connected and busy and belongs and task_type == "dependency_install")
         self._sync_task_button(
             self.uninstall_button, "uninstall_dependencies",
-            "卸载路由器依赖", "停止卸载",
-            connected and busy and task_type == "dependency_uninstall")
+            "卸载抓包依赖", "停止卸载",
+            connected and busy and belongs and task_type == "dependency_uninstall")
 
     @staticmethod
     def _sync_task_button(button, idle_action, idle_text, running_text, running):

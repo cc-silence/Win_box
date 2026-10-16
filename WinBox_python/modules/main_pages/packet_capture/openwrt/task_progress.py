@@ -1,5 +1,6 @@
 """OpenWrt 抓包任务进度组件。"""
 
+from modules.display_privacy import PrivacyLabel, PrivacyProgressBar
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QWidget
 
@@ -21,11 +22,11 @@ class CaptureTaskProgress(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        self.title_label = QLabel("", self)
+        self.title_label = PrivacyLabel("", self)
         self.title_label.setObjectName("captureProgressTitle")
         self.title_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.title_label.hide()
-        self.progress_bar = QProgressBar(self)
+        self.progress_bar = PrivacyProgressBar(self)
         self.progress_bar.setObjectName("captureProgressBar")
         # 扫描不报告可靠百分比，使用细状态条表达运行中，避免大进度条制造虚假的完成感。
         self.progress_bar.setFixedHeight(8)

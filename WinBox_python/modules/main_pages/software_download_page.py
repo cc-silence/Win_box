@@ -250,7 +250,7 @@ class SoftwareDownloadPage(QFrame):
 
         saved_font_delta = int(self.config_manager.load().get("ui", "info_font_delta", fallback="0"))
         self.info_panel = InfoPanel(
-            self,
+            self, log_category="\u4e0b\u8f7d",
             placeholder_text="下载信息会显示在这里。",
             default_text=DEFAULT_INFO_TEXT,
             zoom_out_tooltip="缩小下载信息文字",

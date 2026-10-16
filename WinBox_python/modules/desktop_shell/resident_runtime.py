@@ -67,6 +67,9 @@ class ResidentRuntime(QObject):
         self._version_checker = None
         # 抓包页面可以被待机释放，但抓包会话必须继续存在，因此服务由运行时按需持有。
         self._capture_service = None
+        from modules.display_privacy import DisplayPrivacy
+        self.display_privacy = DisplayPrivacy(self)
+        self._log_export_service = None
         from modules.cache_maintenance import CacheMaintenance
         self.cache_maintenance = CacheMaintenance(self)
         self.cache_maintenance.activityChanged.connect(self._cache_activity_changed)
@@ -104,7 +107,25 @@ class ResidentRuntime(QObject):
             from modules.capture_services.capture_service import CaptureService
             self._capture_service = CaptureService(self)
             self._capture_service.activityChanged.connect(self.notify_activity_changed)
+            self._capture_service.openwrtSnapshotChanged.connect(self.display_privacy.register_snapshot)
+            self._capture_service.router_signals.snapshotChanged.connect(self.display_privacy.register_snapshot)
+            self.display_privacy.register_snapshot(self._capture_service.openwrt_snapshot)
+            self.display_privacy.register_snapshot(self._capture_service.router_signals.snapshot)
         return self._capture_service
+    @property
+    def log_export_service(self):
+        if self._log_export_service is None:
+            from modules.log_services import LogExportService
+            self._log_export_service = LogExportService(self)
+            self._log_export_service.activityChanged.connect(self._log_export_activity_changed)
+        return self._log_export_service
+
+    def _log_export_activity_changed(self):
+        if self._exiting:
+            self._finish_exit()
+        else:
+            self.notify_activity_changed()
+
     def start(self, background=False):
         if not self._cache_startup_started:
             from .startup_cache_cleanup import cleanup_startup_caches, startup_cache_roots
@@ -237,7 +258,8 @@ class ResidentRuntime(QObject):
         if self.main_window.isVisible():
             self._timer.stop()
             return
-        capture_busy = bool(self._capture_service is not None and self._capture_service.is_busy)
+        capture_busy = bool(self._capture_service is not None and
+                            (self._capture_service.is_busy or self._capture_service.router_terminal.active))
         if not self.has_features() and not capture_busy and not getattr(self, "_tray_resident_requested", False):
             # 抓包是唯一临时后台活动时，任务结束后应恢复“无常驻功能则退出”的约定，
             # 不能留下用户无法从任务状态理解的空托盘进程。
@@ -289,6 +311,8 @@ class ResidentRuntime(QObject):
         不应阻止主页面释放。
         """
         blockers = []
+        if self._log_export_service is not None and self._log_export_service.active:
+            blockers.append("\u65e5\u5fd7\u5bfc\u51fa\u4ecd\u5728\u8fd0\u884c")
         if self.cache_maintenance.active:
             blockers.append("缓存维护仍在运行")
         if self._download_service is not None:
@@ -303,6 +327,8 @@ class ResidentRuntime(QObject):
             blockers.append("启动防火墙审计仍在运行")
         if self._capture_service is not None and self._capture_service.is_busy:
             blockers.append("抓包任务或环境检测仍在运行")
+        if self._capture_service is not None and self._capture_service.router_terminal.active:
+            blockers.append("路由器终端会话仍在运行")
         if self.main_window is not None:
             detailed = getattr(self.main_window, "memory_cleanup_blockers", None)
             if callable(detailed):
@@ -339,6 +365,8 @@ class ResidentRuntime(QObject):
         if self._exiting: return
         self._exiting = True; self._timer.stop()
         for feature in self._features: feature.stop()
+        if self._log_export_service is not None:
+            self._log_export_service.cancel()
         if self._download_service is not None:
             self._download_service.stop()
         if self._capture_service is not None:
@@ -348,6 +376,8 @@ class ResidentRuntime(QObject):
 
     def _finish_exit(self):
         """抓包任务完成取消清理后再结束事件循环。"""
+        if self._log_export_service is not None and self._log_export_service.active:
+            return
         if self.cache_maintenance.active:
             return
         if self._capture_service is not None and self._capture_service.is_busy:

@@ -15,6 +15,7 @@ from modules.capture_services.openwrt.signal_package_feed import default_cache_d
 _WIRELESS_WRITERS = frozenset({CaptureTaskType.PASSWORD_VERIFY.value})
 # 他任务执行中的状态行文案；没列到的抓包类任务统一说抓包中。
 _BUSY_COPY = {
+    CaptureTaskType.ROUTER_MANAGEMENT.value: "\u8def\u7531\u5668\u7ba1\u7406\u4e2d",
     CaptureTaskType.WIFI_SCAN.value: "信号扫描中",
     CaptureTaskType.PASSWORD_VERIFY.value: "在线密码验证中",
     CaptureTaskType.CONNECT.value: "设备连接中",

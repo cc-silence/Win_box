@@ -157,10 +157,25 @@ def prepare_auto_scan(backend, request, cancel_event, progress_callback, message
             uuid4().hex, request.backend_settings(), cancel_event, scanned, message_callback,
         )
     except Exception as exc:
+        cleanup_errors = tuple(getattr(exc, "cleanup_errors", ()))
+        from modules.capture_services.openwrt.radio_policy import IdleRadioUnavailable
+        cause, idle_unavailable = exc, False
+        for _ in range(12):
+            if cause is None:
+                break
+            if isinstance(cause, IdleRadioUnavailable):
+                idle_unavailable = True
+                break
+            cause = getattr(cause, "primary_error", None) or cause.__cause__
+        if idle_unavailable and not cleanup_errors and not cancel_event.is_set():
+            return AutoScanPlan("idle_radio_unavailable", detail=(
+                f"当前 {request.band} 没有空闲射频，自动抓包尚未开始。"
+                "自动抓包只使用空闲射频，不中断路由器现有业务。"
+                "请使用“开始常规抓包”，确认临时接管后采集；或使用有空闲射频的设备。"))
         return AutoScanPlan(
             "cancelled" if cancel_event.is_set() else "failed",
             detail=f"自动扫描未完成：{exc}",
-            cleanup_errors=tuple(getattr(exc, "cleanup_errors", ())),
+            cleanup_errors=cleanup_errors,
         )
     if cancel_event.is_set():
         return AutoScanPlan("cancelled", detail="自动扫描已取消，未进入目标队列。")

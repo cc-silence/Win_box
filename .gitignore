@@ -8,4 +8,11 @@ MintToolBox/
 WinBox_python/config/capture/
 /Win工具箱/Script/下载/00/
 /.tmp
+说明和参考/
+用户反馈日志/
 
+# Python caches and local virtual environments
+__pycache__/
+*.pyc
+*.pyo
+.venv/

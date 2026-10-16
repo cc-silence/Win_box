@@ -1,3 +1,4 @@
+from modules.capture_services.openwrt.password_verification import dictionary_paths
 """抓包会话常驻服务。"""
 
 from threading import Event, Lock, Thread
@@ -8,16 +9,14 @@ from PySide6.QtGui import QDesktopServices
 
 from modules.capture_services.backends import OpenWrtCaptureBackend, WindowsWifiCaptureBackend
 from modules.capture_services.backends.openwrt_backend import (
-    _MAX_HANDSHAKE_ROUNDS,
+    _MAX_HANDSHAKE_ROUNDS, HandshakeBatchResult, HandshakeTargetResult,
 )
 from modules.capture_services.openwrt.result_converter import CONVERTIBLE_VERDICTS as _CONVERTIBLE_VERDICTS
 from modules.capture_services.models import CaptureSessionState, WindowsCaptureCapabilities
 from modules.capture_services.task_controller import CaptureTaskController
 from modules.capture_services.task_worker import CaptureTaskWorker
 from modules.capture_services.dependency_service import OpenWrtDependencyService
-from modules.capture_services.auto_handshake_service import AutoHandshakeService
 from modules.capture_services.verified_results import VerifiedResultCheck, VerifiedResults, check_verified_results
-from modules.capture_services.privacy_mask import mask_target, mask_text
 from modules.capture_services.router_signal_service import RouterSignalService
 from modules.capture_services.openwrt.models import (
     AccessPointCaptureState,
@@ -53,6 +52,7 @@ class CaptureService(QObject):
     verifiedHistoryChanged = Signal(object)
     taskFinishedNotice = Signal(str, str)
     takeoverProbeFinished = Signal(str, object, str, bool)
+    compatibleToolSuggested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -97,7 +97,13 @@ class CaptureService(QObject):
         self.openwrt_backend.signal_refresh_callback = self.router_signals.refresh_from_worker
         # 抓包依赖安装同样独立编排，只借任务槽与 worker，不进本文件。
         self.dependency_service = OpenWrtDependencyService(self)
-        self.auto_handshake = AutoHandshakeService(self)
+        from .router_management_service import RouterManagementService
+        self.router_management = RouterManagementService(self)
+        from .router_terminal_service import RouterTerminalService
+        self.router_terminal = RouterTerminalService(self)
+        self.router_terminal.activityChanged.connect(self._terminal_activity_changed)
+        from .router_connection_state import RouterConnectionState
+        self.router_connection_state = RouterConnectionState(self)
         from modules.cache_maintenance import CacheMaintenance
         self._shutdown_maintenance = CacheMaintenance(self)
         self._shutdown_maintenance.warning.connect(self.messageGenerated)
@@ -108,7 +114,7 @@ class CaptureService(QObject):
     def is_busy(self):
         """返回探测、启动、抓包或停止是否正在进行，无副作用。"""
 
-        return (self._shutdown_maintenance.active or bool(self._openwrt_workers)
+        return ((self._shutting_down and self.router_terminal.active) or self._shutdown_maintenance.active or bool(self._openwrt_workers)
                 or bool(self._probe_thread and self._probe_thread.is_alive())) or self.state in {
             CaptureSessionState.CHECKING,
             CaptureSessionState.STARTING,
@@ -229,8 +235,6 @@ class CaptureService(QObject):
         打回“待处理”；快照和名单变更都发信号，页面转存落盘并刷新表格。
         """
 
-        if self.openwrt_snapshot.task_type == CaptureTaskType.AUTO_HANDSHAKE:
-            return 0
         self._verified_history_loaded = True
         removed = len(self._verified_history)
         self._verified_history = {}
@@ -261,8 +265,6 @@ class CaptureService(QObject):
         保留产物快照及文件；快照和名单变更发信号，由页面保存配置并刷新表格。
         """
 
-        if self.openwrt_snapshot.task_type == CaptureTaskType.AUTO_HANDSHAKE:
-            return False
         key = str(bssid or "").strip().upper()
         snapshot = self.openwrt_backend.snapshot
         if not key or not any(
@@ -341,28 +343,20 @@ class CaptureService(QObject):
     def set_openwrt_selected_bssids(self, bssids):
         """更新共享目标集合并广播快照；后端任务只读取该稳定选择。"""
 
-        if self.openwrt_snapshot.task_type == CaptureTaskType.AUTO_HANDSHAKE:
-            return
         snapshot = self.openwrt_backend.set_selected_bssids(bssids)
         self.openwrtSnapshotChanged.emit(snapshot)
 
     def set_privacy_mask(self, mask_bssid=False, mask_ssid=False):
-        """更新播报掩码开关；页面切换后调用，当次已在跑的任务沿用旧值。"""
-
-        self._mask_bssid = bool(mask_bssid)
-        self._mask_ssid = bool(mask_ssid)
+        """\u517c\u5bb9\u65e7\u5165\u53e3\uff1b\u4efb\u52a1\u6d88\u606f\u4fdd\u7559\u539f\u59cb\u6807\u8bc6\u3002"""
+        self._mask_bssid = self._mask_ssid = False
 
     def _stash_privacy_mask(self, settings):
-        """任务启动时从配置快照隐私开关；播报只读这份快照。"""
-
-        source = settings if isinstance(settings, dict) else {}
-        self._mask_bssid = bool(source.get("mask_bssid_column", False))
-        self._mask_ssid = bool(source.get("mask_ssid_column", False))
+        """\u663e\u793a\u5f00\u5173\u4e0d\u8fdb\u5165\u6267\u884c\u5feb\u7167\u3002"""
+        self._mask_bssid = self._mask_ssid = False
 
     def _masked_target(self, ssid, bssid):
-        """组合显示名掩码；与表格同一口径。"""
-
-        return mask_target(ssid, bssid, self._mask_ssid, self._mask_bssid)
+        """\u7ed3\u6784\u5316\u5feb\u7167\u4fdd\u7559\u539f\u59cb\u76ee\u6807\u6807\u8bc6\u3002"""
+        return str(ssid or bssid or "")
 
     def _on_task_state_changed(self, state, task_type, session_id):
         """把通用任务控制器状态同步到服务和 OpenWrt 页面快照。"""
@@ -389,8 +383,7 @@ class CaptureService(QObject):
                          if self.task_controller.pause_control is not None else ""),
             session_id=session_id,
             progress=CaptureProgress() if state in {"idle", "failed"} else progress,
-            auto_stage=("stopping" if state == "stopping" and normalized_type == CaptureTaskType.AUTO_HANDSHAKE
-                        else self.openwrt_backend.snapshot.auto_stage),
+
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
 
@@ -540,9 +533,21 @@ class CaptureService(QObject):
         if self.openwrt_backend.snapshot.connection_state != OpenWrtConnectionState.CONNECTED:
             return False
         mode = "global" if settings.get("mode") == "global" else "filter"
+        active_request = bool(settings.get("pmkid_active_beacon",False))
+        from .openwrt.hcx_capabilities import validate_pmkid_mode,HcxCompatibilityError
+        try:
+            validate_pmkid_mode(mode,active_request)
+        except HcxCompatibilityError as exc:
+            self.messageGenerated.emit(str(exc),"warning")
+            return False
         targets = tuple(selected_bssids) if mode == "filter" else ()
         if mode == "filter" and not targets:
             return False
+        if active_request:
+            selected = {p.bssid.upper() for p in self.openwrt_backend.snapshot.access_points if p.selected}
+            if not {str(value).upper() for value in targets}.issubset(selected):
+                self.messageGenerated.emit("主动请求的目标选择已变化，请重新勾选授权目标。","warning")
+                return False
         task_type = (
             CaptureTaskType.PMKID_GLOBAL
             if mode == "global"
@@ -572,7 +577,8 @@ class CaptureService(QObject):
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
         band_text = "5G" if options.get("band") == "5G" else "2.4G"
-        idle = options.get("idle_timeout_seconds", 180) or 180
+        duration = int(options.get("pmkid_duration_seconds",0))
+        duration_note = f"限时约 {duration} 秒" if duration else "不限时"
         if mode == "global":
             scope_text = "全局模式"
         else:
@@ -584,12 +590,10 @@ class CaptureService(QObject):
             scope_text = "、".join(picked)
             if len(targets) > 3:
                 scope_text += f"等 {len(targets)} 个目标"
-        beacon_note = "，主动发射模式" if bool(options.get("pmkid_active_beacon", False)) else "，被动监听模式"
+        beacon_note = "，目标主动请求模式" if bool(options.get("pmkid_active_beacon", False)) else "，被动监听模式"
         self.messageGenerated.emit(
-            f"准备 PMKID 采集：{scope_text}，{band_text}频段，限时约 {idle} 秒{beacon_note}。"
-            "后台先核对版本与能力，不支持的组合将拒绝启动。"
-            "两版均强制接收白名单；6.2.4 会漏收接收方属工具内置 16 个随机 OUI 的 M1，"
-            "以及重放计数为 0xf000..0xfffe 的 M3，需要这些帧时请使用被动常规握手。",
+            f"准备 PMKID 采集：{scope_text}，{band_text}频段，{duration_note}{beacon_note}。"
+            "先检查工具再开始采集；只保存已确认可用的结果。",
             "info",
         )
         self._start_openwrt_worker(
@@ -825,7 +829,7 @@ class CaptureService(QObject):
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
         if bool(options.get("handshake_rounds_infinite", False)):
-            rounds_text = "不限轮数（完成、连续两轮内容相同或无法判断进展时停止）"
+            rounds_text = "不限轮数（抓到可用包、连续两轮确认无进展或任务失败时停止）"
         else:
             try:
                 rounds_value = max(1, min(int(options.get("handshake_rounds", _MAX_HANDSHAKE_ROUNDS)), 99))
@@ -849,6 +853,8 @@ class CaptureService(QObject):
                 event,
                 progress,
                 message,
+                target_callback=progress,
+                group_same_channel=True,
             ),
             cancel_event,
             self._on_openwrt_handshakes_succeeded,
@@ -978,6 +984,9 @@ class CaptureService(QObject):
             self.openwrt_backend.snapshot,
             access_points=access_points,
             artifacts=tuple(dict.fromkeys(artifacts)),
+            capturing_bssids=tuple(
+                bssid for bssid in self.openwrt_backend.snapshot.capturing_bssids
+                if str(bssid).upper() not in {entry.target.bssid.upper() for entry in batch.results}),
             # 任务中途已置位的沿用；本批有可跑包结论的兜底置位。
             has_verified_result=self.openwrt_backend.snapshot.has_verified_result or good > 0,
             last_error="",
@@ -1088,7 +1097,7 @@ class CaptureService(QObject):
         )
         if not targets:
             return False
-        if not str(settings.get("password_dictionary") or "").strip():
+        if not dictionary_paths(settings):
             self.messageGenerated.emit("密码字典未设置，请先在抓包设置中选择字典文件。", "warning")
             return False
         session_id = uuid4().hex
@@ -1217,8 +1226,6 @@ class CaptureService(QObject):
         total_targets = max(1, int(update.target_total or 1))
         index = min(max(0, int(update.target_index or 0)), total_targets - 1)
         label = str(update.target_label or "")
-        if label and (self._mask_ssid or self._mask_bssid):
-            label = mask_text(label, True)
         title = f"正在验证第{index + 1}/{total_targets}个"
         if label:
             title += f"：{label}"
@@ -1237,19 +1244,8 @@ class CaptureService(QObject):
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
 
     def _on_openwrt_password_message(self, text, level):
-        """把逐目标验证播报转发到常规页信息窗，属于任务过程消息。"""
-
-        text = str(text)
-        # worker 使用启动配置；入窗前再应用当前开关，避免排队消息泄露标识。
-        values = set()
-        for point in self.openwrt_backend.snapshot.access_points:
-            if self._mask_ssid and point.ssid:
-                values.add(point.ssid)
-            if self._mask_bssid and point.bssid:
-                values.add(point.bssid)
-        for value in sorted(values, key=len, reverse=True):
-            text = text.replace(value, mask_text(value, True))
-        self.messageGenerated.emit(text, str(level))
+        """\u8f6c\u53d1\u539f\u59cb\u6807\u8bc6\uff0c\u4e0d\u63a5\u6536\u5bc6\u7801\u5185\u5bb9\u3002"""
+        self.messageGenerated.emit(str(text), str(level))
 
     def capture_openwrt_wps_async(self, settings, selected_bssids=(), mode="second"):
         """在后台对已选目标逐个跑 Pin，调用前页面必须已确认。
@@ -1428,6 +1424,10 @@ class CaptureService(QObject):
         snapshot = self.openwrt_backend.snapshot
         if snapshot.task_type != CaptureTaskType.HANDSHAKE:
             return
+        if isinstance(update, HandshakeTargetResult):
+            self._merge_openwrt_handshake_results(
+                HandshakeBatchResult(snapshot.task_state == "stopping", (update,)))
+            return
         if snapshot.task_state == "stopping":
             return
         if snapshot.task_state == CaptureSessionState.STARTING.value:
@@ -1437,7 +1437,8 @@ class CaptureService(QObject):
         index = min(max(0, int(update.target_index or 0)), total - 1)
         label = str(update.target_label or "")
         current_bssid = str(getattr(update, "target_bssid", "") or "").strip().upper()
-        capturing = (current_bssid,) if current_bssid else snapshot.capturing_bssids
+        group_bssids = tuple(str(key).upper() for key in getattr(update, 'target_bssids', ()) or ())
+        capturing = group_bssids or ((current_bssid,) if current_bssid else snapshot.capturing_bssids)
         if update.stage != "capturing":
             self.openwrt_backend.snapshot = replace(snapshot, progress=CaptureProgress(
                 {"analyzing": "检查握手内容", "saving": "转换并保存结果", "cleaning": "清理临时资源"}.get(update.stage, "处理结果"),
@@ -1446,7 +1447,7 @@ class CaptureService(QObject):
             self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
             return
         if total > 1 or int(update.round_no or 1) > 1:
-            title = f"正在抓第{index + 1}/{total}个"
+            title = f"同信道采集 {len(group_bssids)} 个目标" if len(group_bssids) > 1 else f"正在抓第{index + 1}/{total}个"
             if label:
                 title += f"：{label}"
             title += f"（第{max(1, int(update.round_no or 1))}轮）"
@@ -1615,13 +1616,13 @@ class CaptureService(QObject):
             # 逐条播报扫描到的信号明细（与 AP 表同一口径），方便用户不翻表格
             # 就能在信息窗确认每个信号的名称、强度、信道、加密和客户端数。
             for position, point in enumerate(access_points, start=1):
-                name = mask_text(point.ssid or "<隐藏网络>", self._mask_ssid)
+                name = point.ssid or "<隐藏网络>"
                 power = "未知" if point.power is None else str(point.power)
                 channel = f" 信道{point.channel}" if point.channel else ""
                 encryption = f" {point.encryption}" if point.encryption else ""
                 clients = f" · {len(point.clients)}个客户端" if point.clients else ""
                 wps = " · WPS" if point.wps_supported else ""
-                bssid_text = mask_text(point.bssid, self._mask_bssid)
+                bssid_text = point.bssid
                 self.messageGenerated.emit(
                     f"{position}. {name} {bssid_text} 信号{power}{channel}{encryption}{clients}{wps}",
                     "info",
@@ -1687,15 +1688,29 @@ class CaptureService(QObject):
         if snapshot.task_state == CaptureSessionState.STARTING.value:
             self.task_controller.set_state(CaptureSessionState.CAPTURING)
             snapshot = self.openwrt_backend.snapshot
+        if snapshot.task_state == CaptureSessionState.STOPPING.value and not getattr(update, "note", ""):
+            return
         remaining = max(0, int(update.total) - int(update.elapsed))
+        unlimited = int(update.total) <= 0
+        elapsed = max(0, int(update.elapsed))
+        size = getattr(update, "captured_bytes", None)
+        data_note = ("暂未确认收到采集数据。" if size is None else
+                     "尚未收到采集数据。" if size <= 0 else
+                     f"采集文件 {size / 1024:.1f} KB；是否可用由后台检查确认。")
+        note = getattr(update, "note", "")
+        if note:
+            if snapshot.progress.detail != note:
+                self.messageGenerated.emit(note, "info")
+        elif elapsed == 0 or elapsed // 30 > int(snapshot.progress.current) // 30:
+            self.messageGenerated.emit(f"PMKID 正在采集，已运行 {elapsed} 秒。{data_note}", "info")
         self.openwrt_backend.snapshot = replace(
             snapshot,
             progress=CaptureProgress(
-                "正在采集 PMKID",
+                "正在收尾" if getattr(update,"note","") else "正在采集 PMKID",
                 int(update.elapsed),
                 int(update.total),
-                f"剩余约 {remaining} 秒；当前仅保存原始 PCAPNG，完成后再验证内容。",
-                False,
+                note or ((f"不限时，已采集 {elapsed} 秒。" if unlimited else f"剩余约 {remaining} 秒。") + data_note),
+                unlimited,
             ),
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
@@ -1703,13 +1718,13 @@ class CaptureService(QObject):
     def _on_openwrt_pmkid_succeeded(self, result):
         """保存 PMKID 原始产物与逐 AP 的 22000，可跑包组合进已抓名单。"""
 
-        cancelled = self.openwrt_snapshot.task_state == "stopping"
+        cancelled = result.cancelled or self.openwrt_snapshot.task_state == "stopping"
         completed = set(result.completed_bssids)
         converted = {bssid.upper(): (ssid, path) for bssid, ssid, path in result.hc22000_files}
         known = {p.bssid.upper(): p.ssid for p in self.openwrt_snapshot.access_points}
-        artifacts = self.openwrt_backend.snapshot.artifacts + (
-            CaptureArtifact("pmkid_pcapng", result.pcapng_path, verified=False),
-        )
+        artifacts = self.openwrt_backend.snapshot.artifacts
+        if result.pcapng_path:
+            artifacts += (CaptureArtifact("pmkid_pcapng", result.pcapng_path, verified=False),)
         access_points = self.openwrt_snapshot.access_points
         for bssid in sorted(completed):
             ssid, hc_path = converted.get(bssid, (known.get(bssid, ""), ""))
@@ -1747,7 +1762,8 @@ class CaptureService(QObject):
         ending = "已取消" if cancelled else "已完成" if completed else "无有效结果" if result.verdict in {"none", "partial"} else "结束，内容尚未验证"
         end_text = (
             f"PMKID 任务{ending}：{result.verdict_detail}"
-            f"原始包已保留：{result.pcapng_path}。{convert_note}{keep_note}{early_note}"
+            + (f"原始包已保留：{result.pcapng_path}。{keep_note}" if result.pcapng_path else "")
+            + f"{convert_note}{early_note}"
         )
         self.messageGenerated.emit(
             end_text, "info" if cancelled else "success" if completed else "warning"
@@ -1756,7 +1772,7 @@ class CaptureService(QObject):
         if completed and not cancelled:
             self._notify_task_result("PMKID 结果", end_text)
         if not cancelled:
-            self._maybe_auto_open_dir(True)
+            self._maybe_auto_open_dir(bool(result.pcapng_path or result.hc22000_files))
         self.task_controller.finish()
 
     def _on_openwrt_pmkid_failed(self, summary, detail):
@@ -1767,6 +1783,11 @@ class CaptureService(QObject):
         level = "info" if "已取消" in str(summary) else "error"
         self.messageGenerated.emit(f"PMKID 任务未完成：{summary}", level)
         self.task_controller.finish(failed=level == "error")
+        if (level == "error" and self.openwrt_backend.ssh_client.connected
+                and ("_WextInitializationError" in detail or
+                     ("HcxCompatibilityError" in detail and "\u4e3b\u52a8\u53d1\u5c04" not in summary
+                      and ("API" in summary or "\u7248\u672c\u672a\u77e5" in summary)))):
+            self.compatibleToolSuggested.emit()
 
     def _on_openwrt_handshake_progress(self, update):
         """在 Qt 主线程发布 H 模块有限时长进度。"""
@@ -2017,12 +2038,12 @@ class CaptureService(QObject):
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
             connection_state=OpenWrtConnectionState.FAILED,
-            connection_detail="OpenWrt 登录或设备探测失败。",
+            connection_detail=str(summary),
             last_error=str(summary),
         )
         self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
         self.settingsMessageGenerated.emit(
-            f"OpenWrt 登录失败：{summary}\n建议检查地址、端口、认证信息和路由器 SSH 服务。",
+            f"路由器连接或登录未完成：{summary}",
             "error",
         )
         self.task_controller.finish(failed=True)
@@ -2097,6 +2118,11 @@ class CaptureService(QObject):
         self.stateChanged.emit(state.value)
         self.activityChanged.emit()
 
+    def _terminal_activity_changed(self):
+        """终端状态参与常驻活动与退出回收，不占抓包互斥槽。"""
+        if self._shutting_down and not self.router_terminal.active:self.shutdown()
+        self.activityChanged.emit()
+
     def shutdown(self):
         """应用退出时停止所有后端并阻止新的后台探测。
 
@@ -2104,9 +2130,14 @@ class CaptureService(QObject):
         """
 
         self._shutting_down = True
+        shutdown_event=getattr(self.openwrt_backend,"shutdown_event",None)
+        if shutdown_event is not None:
+            shutdown_event.set()
+        self.router_management.shutdown()
+        self.router_terminal.stop()
         self._probe_cancel.set()
         self.task_controller.cancel()
-        if self._openwrt_workers or self._shutdown_started:
+        if self._openwrt_workers or self.router_terminal.active or self._shutdown_started:
             # 所有模式均先等待 worker 的 finally；不能提前关闭其共享连接。
             return
         self._shutdown_started = True

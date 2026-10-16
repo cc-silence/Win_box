@@ -225,7 +225,7 @@ class LoginRegressionTests(unittest.TestCase):
         for bad, code in ((row(disabled=True), "unsupported"),
                           (row(running="active"), "unsupported"),
                           (row(radio_disabled=True), "parent_disabled"),
-                          (row(radio="lan"), "unsupported")):
+                          (row(radio="lan;invalid"), "unsupported")):
             with self.subTest(bad=bad):
                 with self.assertRaises(SignalError) as caught:
                     manager.repair(SignalInventory(rows=(bad,)), "wifinet1", None)

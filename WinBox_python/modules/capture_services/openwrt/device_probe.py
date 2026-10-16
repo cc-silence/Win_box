@@ -2,6 +2,10 @@
 
 import re
 import time
+from dataclasses import replace
+
+from .device_identity import BOARD_COMMAND, PHY_COMMAND, board_identity, package_architecture, parse_phy_capabilities, writable_storage_mb
+from .radio_identity import radio_phy_mapping, status_radio_ifnames, uci_radio_bands
 
 from modules.capture_services.openwrt.command_builder import quote_argument
 from modules.capture_services.openwrt.models import OpenWrtDeviceInfo, OpenWrtRadioInfo
@@ -120,12 +124,7 @@ def _parse_supported_modes(text):
 
 
 def probe_monitor_capability(command_runner, phy, cancel_event=None):
-    """探测单个 phy 是否支持 monitor 模式，返回 (是否支持, 说明)。
-
-    只读 `iw phy <phy> info` 的 Supported interface modes 段。命令失败或输出无
-    模式段时按支持返回并注明（输出格式特殊的驱动不误杀，能否真抓由建后校验与
-    各任务启动检查兜底）；明确列出模式但不含 monitor 时返回不支持。取消时抛异常。
-    """
+    """只读返回 True/False/None；未知能力不等于支持。"""
 
     name = str(phy or "").strip()
     if not re.fullmatch(r"phy\d+", name):
@@ -138,14 +137,14 @@ def probe_monitor_capability(command_runner, phy, cancel_event=None):
             cancel_event=cancel_event,
         )
     except Exception as exc:
-        return True, f"能力探测命令执行失败，按支持处理：{exc}"
+        return None, f"能力探测失败，未确认监听支持：{type(exc).__name__}"
     if result.cancelled:
         raise RuntimeError("探测 monitor 能力已取消。")
-    if result.exit_code != 0:
-        return True, "读不到 phy 能力输出，按支持处理（建后校验会兜底）。"
+    if result.timed_out or result.exit_code != 0:
+        return None, "无法读取无线能力，请检查连接和 iw 工具后重新检测。"
     modes = _parse_supported_modes(result.stdout or "")
     if modes is None:
-        return True, "能力输出无模式段，按支持处理（建后校验会兜底）。"
+        return None, "固件未提供可识别的无线模式能力，未确认监听支持。"
     if "monitor" in modes:
         return True, "该 phy 支持 monitor 模式。"
     shown = ", ".join(modes) if modes else "无"
@@ -375,24 +374,24 @@ class OpenWrtDeviceProbe:
             "printf '\\n__WINBOX_UNAME__='; uname -m; "
             "printf '__WINBOX_KERNEL__='; uname -r; "
             "printf '__WINBOX_HOSTNAME__='; hostname 2>/dev/null; printf '\\n'; "
+            "printf '__WINBOX_MODEL__='; cat /tmp/sysinfo/model 2>/dev/null; printf '\\n'; "
             "cat /proc/meminfo 2>/dev/null; "
             "printf '__WINBOX_PACKAGE_MANAGER__='; "
             "if command -v opkg >/dev/null 2>&1; then printf opkg; "
-            "elif command -v apk >/dev/null 2>&1; then printf apk; else printf unknown; fi; printf '\\n'",
+            "elif command -v apk >/dev/null 2>&1; then printf apk; else printf unknown; fi; printf '\\n'; " + BOARD_COMMAND,
             cancel_event,
         )
         if system.exit_code != 0 or system.cancelled or system.timed_out:
             raise RuntimeError(self._result_error(system, "读取 OpenWrt 系统信息失败"))
         wireless = self._run(
             "wireless_info",
-            "command -v uci >/dev/null 2>&1 && "
-            "command -v iwinfo >/dev/null 2>&1 && "
-            "uci show wireless 2>/dev/null && "
-            "iwinfo 2>/dev/null && "
-            "ip -o link 2>/dev/null",
+            "uci show wireless 2>/dev/null; "
+            "iwinfo 2>/dev/null; "
+            "ip -o link 2>/dev/null; "
+            "printf '\\n__WINBOX_SNAP_WIFISTATUS__\\n'; wifi status 2>/dev/null",
             cancel_event,
         )
-        storage = self._run("storage_info", "df -k / 2>/dev/null", cancel_event)
+        storage = self._run("storage_info", "df -k /overlay 2>/dev/null || df -k / 2>/dev/null", cancel_event)
         if wireless.cancelled or storage.cancelled:
             raise RuntimeError("OpenWrt 设备探测已取消。")
         if wireless.timed_out or storage.timed_out:
@@ -403,21 +402,54 @@ class OpenWrtDeviceProbe:
             raise RuntimeError(self._result_error(storage, "读取 OpenWrt 存储信息失败"))
         # `iw dev` 单独读取并做 sysfs 完整性校验：它经 nl80211 dump，偶发从尾部截断
         # （缺 phy 或缺信道），面板的占用/空闲显示依赖它，不能用一次的结果。
-        _ifaces, _channels, diag = read_iwdev_complete(
-            self.command_runner, "wireless_iwdev", cancel_event
-        )
+        tools = self._run("wireless_tools", "command -v iw >/dev/null 2>&1 && printf PRESENT || printf MISSING", cancel_event)
+        from .command_runner import require_command_completion
+        require_command_completion(tools)
+        if tools.exit_code != 0:
+            raise RuntimeError("无法确认无线工具状态，请检查连接。")
+        if tools.stdout.strip() == "MISSING":
+            # A missing wireless utility must not disable file management or the shell.
+            diag = {"raw": "", "expected": ()}
+        else:
+            _ifaces, _channels, diag = read_iwdev_complete(
+                self.command_runner, "wireless_iwdev", cancel_event
+            )
         wireless_text = wireless.stdout + "\n__WINBOX_IWDEV__\n" + diag["raw"]
         device = self._parse(system.stdout, wireless_text, storage.stdout, diag["expected"])
         if (
             not device.version
             or not device.target
-            or not device.package_architecture
-            or device.package_manager not in {"opkg", "apk"}
         ):
             raise RuntimeError(
                 "目标 SSH 主机不是可识别的 OpenWrt，或固件缺少 release/target/架构信息。"
             )
-        return device
+        return self._with_radio_capabilities(device, wireless_text, cancel_event)
+
+    def _with_radio_capabilities(self, device, wireless_text, cancel_event):
+        """登录时一次批量读取实际驱动，不按型号猜监听支持。"""
+        interfaces, _channels = _parse_iwdev(_iwdev_text(wireless_text))
+        mapping = radio_phy_mapping(status_radio_ifnames(wireless_text), interfaces)
+        if not mapping:
+            return device
+        try:
+            result = self._run("wireless_capabilities", PHY_COMMAND, cancel_event)
+            from .command_runner import require_command_completion
+            require_command_completion(result)
+        except InterruptedError:
+            raise
+        except Exception:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("设备能力检测已取消。")
+            return device
+        if result.exit_code != 0:
+            return device
+        capabilities = parse_phy_capabilities(result.stdout or "", _parse_supported_modes)
+        radios = []
+        for radio in device.radios:
+            capability = capabilities.get(mapping.get(radio.name), {})
+            radios.append(replace(radio, driver=capability.get("driver", ""),
+                                  monitor_supported=capability.get("monitor")))
+        return replace(device, radios=tuple(radios))
 
     def _run(self, name, command, cancel_event):
         """统一使用 15 秒只读探测命令，避免设备无响应时无限等待。"""
@@ -435,14 +467,15 @@ class OpenWrtDeviceProbe:
     def _parse(system_text, wireless_text, storage_text, expected_phys=()):
         """解析常见 OpenWrt/BusyBox 输出，解析失败的字段保留未知。
 
-        参数 expected_phys 是 sysfs 基准 phy 清单；硬件在但 dump 缺失的 phy 视为
-        空闲（两种独立读取都看不到网卡实例），连硬件未知才保守标记占用。
+        参数 expected_phys 保留旧构造接口兼容；射频配置只按实际运行接口映射。
+        未获得唯一归属时状态保留未知，选卡由后台另行核实硬件和接口清单。
         """
 
         def value(pattern, text):
             match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
             return match.group(1).strip().strip("'\"") if match else ""
 
+        board = board_identity(system_text)
         version = value(r"DISTRIB_RELEASE=['\"]?([^'\"\r\n]+)", system_text)
         revision = value(r"DISTRIB_REVISION=['\"]?([^'\"\r\n]+)", system_text)
         target = value(r"DISTRIB_TARGET=['\"]?([^'\"\r\n]+)", system_text)
@@ -451,47 +484,35 @@ class OpenWrtDeviceProbe:
         architecture = value(r"__WINBOX_UNAME__=([^\r\n]+)", system_text)
         kernel_version = value(r"__WINBOX_KERNEL__=([^\r\n]+)", system_text)
         package_manager = value(r"__WINBOX_PACKAGE_MANAGER__=([^\r\n]+)", system_text)
+        version = version or board.get("version", "")
+        revision = revision or board.get("revision", "")
+        target = target or board.get("target", "")
+        package_arch = package_arch or board.get("package_architecture", "") or package_architecture(system_text)
+        hostname = hostname or board.get("hostname", "")
+        kernel_version = kernel_version or board.get("kernel", "")
         mem_match = re.search(r"MemTotal:\s+(\d+)\s+kB", system_text, re.IGNORECASE)
         memory_mb = int(mem_match.group(1)) // 1024 if mem_match else None
         free_match = re.search(r"MemAvailable:\s+(\d+)\s+kB", system_text, re.IGNORECASE)
         free_memory_mb = int(free_match.group(1)) // 1024 if free_match else None
-        storage_match = re.search(
-            r"^\S+\s+\d+\s+\d+\s+(\d+)\s+\d+%\s+/\s*$",
-            storage_text,
-            re.MULTILINE,
-        )
-        free_storage_mb = int(storage_match.group(1)) // 1024 if storage_match else None
+        free_storage_mb = writable_storage_mb(storage_text)
         # SFTP 是否可用必须以 Paramiko 实际打开子系统的结果为准，不能猜安装路径。
         sftp_available = None
         # 从 iw dev 解析每个 phy 上活动的接口与信道，用于判断哪些 radio 空闲。
         phy_interfaces, phy_channels = _parse_iwdev(_iwdev_text(wireless_text))
-        radio_names = sorted(set(re.findall(r"\b(radio\d+)\b", wireless_text, re.IGNORECASE)))
+        status_radios = status_radio_ifnames(wireless_text)
+        configured = re.findall(r"(?m)^wireless\.([A-Za-z0-9_]+)=['\"]?wifi-device['\"]?\s*$", wireless_text)
+        radio_names = sorted(set(configured) | set(status_radios))
+        mapping = radio_phy_mapping(status_radio_ifnames(wireless_text), phy_interfaces)
         radios = []
+        radio_bands = uci_radio_bands(wireless_text)
         for name in radio_names:
-            band = value(
-                rf"wireless\.{re.escape(name)}\.band=['\"]?([^'\"\r\n]+)",
-                wireless_text,
-            )
-            hwmode = value(
-                rf"wireless\.{re.escape(name)}\.hwmode=['\"]?([^'\"\r\n]+)",
-                wireless_text,
-            )
-            normalized_bands = []
-            band_text = (band or hwmode).casefold()
-            if any(marker in band_text for marker in ("2g", "11g", "2.4")):
-                normalized_bands.append("2.4G")
-            if any(marker in band_text for marker in ("5g", "11a", "5.")):
-                normalized_bands.append("5G")
-            # 按 radio 序号映射同编号的 phy；硬件在但 dump 缺失视为无网卡实例（空闲），
-            # 连硬件未知才保守标记为占用，避免把读不到误报成被占用。
-            index = name.lower().replace("radio", "")
-            phy = f"phy{index}" if index.isdigit() else ""
+            band = radio_bands.get(name, "")
+            normalized_bands = {"2g": ("2.4G",), "5g": ("5G",), "6g": ("6G",)}.get(band, ())
+            # 配置序号与硬件枚举顺序无关；无唯一运行接口归属时保留未知。
+            phy = mapping.get(name, "")
             interfaces = tuple(phy_interfaces.get(phy, ()))
             channel = int(phy_channels.get(phy, 0) or 0)
-            if phy in phy_interfaces:
-                is_free = not interfaces
-            else:
-                is_free = phy in set(expected_phys or ())
+            is_free = not interfaces if phy in phy_interfaces else None
             radios.append(
                 OpenWrtRadioInfo(
                     name=name,
@@ -504,6 +525,9 @@ class OpenWrtDeviceProbe:
             )
         return OpenWrtDeviceInfo(
             hostname=hostname,
+            model=value(r"__WINBOX_MODEL__=([^\r\n]+)",system_text) or board.get("model", ""),
+            board_name=board.get("board_name", ""),
+            distribution=value(r"DISTRIB_ID=['\"]?([^'\"\r\n]+)", system_text) or board.get("distribution", ""),
             version=version,
             revision=revision,
             target=target,

@@ -98,20 +98,15 @@ class ContentPolicyTests(unittest.TestCase):
             self.assertEqual(analysis.status, "unknown")
             self.assertEqual(handshake_content_fingerprint(analysis, pairs), "")
 
-    def test_truncated_tail_reports_counts_and_cause(self):
-        inner = pcap(bytes(32))
-        cut = inner + struct.pack("<IIII", 0, 0, 200, 200)
-        analysis, pairs = self.analyze(cut)
-        self.assertEqual(analysis.status, "unknown")
-        self.assertEqual(pairs, {})
-        self.assertIn("1 条完整记录", analysis.detail)
-        self.assertIn("0 帧 EAPOL", analysis.detail)
-        self.assertIn("写了一半", analysis.detail)
-        stray = inner + b"12345678"
-        analysis, pairs = self.analyze(stray)
-        self.assertEqual(analysis.status, "unknown")
-        self.assertEqual(pairs, {})
-        self.assertIn("8 字节解析不出", analysis.detail)
+    def test_truncated_tail_does_not_stop_retry_or_prove_no_progress(self):
+        for suffix in (b"12345678", struct.pack("<IIII", 0, 0, 200, 200)):
+            analysis, pairs = self.analyze(pcap(bytes(32)) + suffix)
+            self.assertEqual(analysis.status, "none")
+            self.assertFalse(analysis.content_complete)
+            self.assertEqual(handshake_content_fingerprint(analysis, pairs), "")
+        analysis, pairs = self.analyze(pcap(packet(1)) + b"tail")
+        self.assertEqual(analysis.status, "partial")
+        self.assertFalse(analysis.content_complete)
 
     def test_completion_and_conversion_agree_on_real_content(self):
         analysis, pairs = self.analyze(pcap(packet(1), packet(2, nonce=2)))
@@ -131,7 +126,8 @@ class ContentPolicyTests(unittest.TestCase):
                 self.assertEqual(analysis.status, "m1m2")
                 self.assertEqual(len(convertible_pairs(pairs)), 1)
                 unknown = self.analyze(pcapng(packet(1)) + suffix)
-                self.assertEqual(unknown[0].status, "unknown")
+                self.assertEqual(unknown[0].status, "partial")
+                self.assertFalse(unknown[0].content_complete)
                 self.assertEqual(handshake_content_fingerprint(*unknown), "")
 
     def test_pmkid_completion_does_not_depend_on_conversion_or_known_ssid(self):
@@ -226,6 +222,8 @@ class ContentPolicyTests(unittest.TestCase):
     def test_real_handshake_executor_honors_full_timeout_and_returns_evidence(self):
         runner, process, manager = Mock(), Mock(), Mock()
         runner.run.return_value.exit_code = 0
+        runner.run.return_value.cancelled = False
+        runner.run.return_value.timed_out = False
         process.is_running.return_value = True
         capture = OpenWrtHandshakeCapture(runner, process)
         capture._verify_tuned_channel = Mock()
@@ -323,6 +321,15 @@ class BatchPolicyTests(unittest.TestCase):
         good = replace(empty, verdict="m1m2", cap_path="x.cap")
         self.assertIs(_strip_useless_unknown(good), good)
 
+    def test_incomplete_tail_continues_infinite_rounds(self):
+        self.options["handshake_rounds_infinite"] = True
+        empty = saved(verdict="none")
+        empty = replace(empty, result=replace(empty.result, content_fingerprint="", cap_path=""))
+        self.backend._capture_single_handshake.side_effect = [(empty, True), (saved(verdict="m1m2"), False)]
+        result = self.run_batch((point(),))
+        self.assertEqual(self.backend._capture_single_handshake.call_count, 2)
+        self.assertEqual(result.results[0].result.verdict, "m1m2")
+
     def test_unknown_infinite_reports_auto_review_without_manual_check(self):
         self.options["handshake_rounds_infinite"] = True
         self.backend._capture_single_handshake.return_value = saved(verdict="unknown"), True
@@ -413,6 +420,7 @@ class PmkidWaitTests(unittest.TestCase):
             result = self.run_capture(idle)
             self.assertEqual(self.now, 100)
             self.assertFalse(result.finished_early)
+            self.assertIn("100", result.early_reason)
 
     def test_missing_observation_breaks_continuous_idle_evidence(self):
         self.capture._remote_file_size = Mock(side_effect=[100, None, 100, 100, 100])
@@ -442,12 +450,15 @@ class PmkidWaitTests(unittest.TestCase):
             self.run_capture()
         self.process.stop.assert_called_once()
 
-    def test_cancel_on_size_probe_stops_and_does_not_download(self):
+    def test_cancel_on_size_probe_stops_and_finalizes_capture(self):
         self.capture._remote_file_size = Mock(side_effect=lambda *args: (self.event.set(), 100)[1])
-        with self.assertRaises(RuntimeError):
-            self.run_capture()
+        result = self.run_capture()
+        self.assertTrue(result.cancelled)
         self.process.stop.assert_called_once()
-        self.manager.download_atomic.assert_not_called()
+        self.manager.download_atomic.assert_called_once()
+        final_event = self.manager.download_atomic.call_args.args[2]
+        self.assertIsNot(final_event, self.event)
+        self.assertFalse(final_event.is_set())
 
 
 class ResultStateTests(unittest.TestCase):
@@ -549,6 +560,19 @@ class ResultStateTests(unittest.TestCase):
         self.assertNotEqual(self.messages[-1][1], "success")
         self.service._notify_task_result.assert_not_called()
         self.service._maybe_auto_open_dir.assert_not_called()
+
+    def test_no_result_has_no_artifact_or_open_directory(self):
+        self.service.task_controller.begin("pmkid_global","s")
+        before=self.service.openwrt_snapshot.artifacts
+        self.service._on_openwrt_pmkid_succeeded(PmkidCaptureResult(
+            "",verdict="partial",verdict_detail="no usable result",
+            early_reason="configured duration reached",
+        ))
+        self.assertEqual(self.service.openwrt_snapshot.artifacts,before)
+        self.service._maybe_auto_open_dir.assert_called_once_with(False)
+        self.assertIn("configured duration reached",self.messages[-1][0])
+        self.assertNotIn("原始包已保留",self.messages[-1][0])
+        self.service._notify_task_result.assert_not_called()
 
     def test_settings_rounds_and_idle_values_save_and_reopen_unchanged(self):
         from modules.config_services.capture_settings_manager import CaptureSettingsManager

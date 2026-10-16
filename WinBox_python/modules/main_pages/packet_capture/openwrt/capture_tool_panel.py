@@ -34,41 +34,27 @@ class CaptureToolPanel(QWidget):
         # 用它承接焦点可避免 Qt 自动跳到下一个数字输入框。
         self.setFocusPolicy(Qt.StrongFocus)
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(0, 0, 8, 0)
         # 四个操作阶段之间使用明显大于组内的留白，让用户能按从上到下的流程阅读。
         root.setSpacing(10)
 
-        condition_group, condition_layout = self._group("工作条件")
-        # 模式和频段左右放一排，省出纵向空间。
-        condition_grid = QGridLayout()
-        condition_grid.setContentsMargins(0, 0, 0, 0)
-        condition_grid.setHorizontalSpacing(6)
-        condition_grid.setVerticalSpacing(5)
-        mode_label = self._field_label("模式", condition_group)
-        self.mode_combo = QComboBox(condition_group)
-        self.mode_combo.setObjectName("captureComboBox")
-        self.mode_combo.addItem("全局自动", "global")
-        self.mode_combo.addItem("手动过滤", "filter")
-        self.mode_combo.setToolTip("只处理指定信号时选“手动过滤”，并在列表勾选目标；“全局自动”用于当前频段的全局采集。仅在自有或已授权范围内使用。")
-        band_label = self._field_label("频段", condition_group)
-        self.band_combo = QComboBox(condition_group)
+        scan_group, scan_layout = self._group("信号扫描")
+        self.band_combo = QComboBox(scan_group)
         self.band_combo.setObjectName("captureComboBox")
         self.band_combo.addItems(["2.4G", "5G"])
         self.band_combo.setToolTip("选择目标 Wi-Fi 所在频段，路由器网卡也必须支持。找不到信号时可换另一个频段重新扫描；每次只扫描所选频段。")
-        condition_grid.addWidget(mode_label, 0, 0)
-        condition_grid.addWidget(band_label, 0, 1)
-        condition_grid.addWidget(self.mode_combo, 1, 0)
-        condition_grid.addWidget(self.band_combo, 1, 1)
-        condition_grid.setColumnStretch(0, 1)
-        condition_grid.setColumnStretch(1, 1)
-        condition_layout.addLayout(condition_grid)
-        root.addWidget(condition_group)
-
-        scan_group, scan_layout = self._group("信号扫描")
         self.scan_seconds = self._spin(scan_group, 5, 120, " 秒")
         self.scan_seconds.setToolTip("建议先用 24 秒。信号少或设备不活跃时可适当延长，更容易看到新信号和连接设备；时间越长等待越久。")
-        scan_layout.addWidget(self._field_label("扫描时间", scan_group))
-        scan_layout.addWidget(self.scan_seconds)
+        scan_grid = QGridLayout()
+        scan_grid.setHorizontalSpacing(6)
+        scan_grid.setVerticalSpacing(5)
+        scan_grid.addWidget(self._field_label("频段", scan_group), 0, 0)
+        scan_grid.addWidget(self._field_label("扫描时间", scan_group), 0, 1)
+        scan_grid.addWidget(self.band_combo, 1, 0)
+        scan_grid.addWidget(self.scan_seconds, 1, 1)
+        scan_grid.setColumnStretch(0, 1)
+        scan_grid.setColumnStretch(1, 1)
+        scan_layout.addLayout(scan_grid)
         self.scan_button = self._button(scan_group, "开始扫描", "scan")
         scan_layout.addWidget(self.scan_button)
         root.addWidget(scan_group)
@@ -80,14 +66,18 @@ class CaptureToolPanel(QWidget):
         handshake_layout.addWidget(self.capture_seconds)
         self.handshake_button = self._button(handshake_group, "开始常规抓包", "handshake")
         handshake_layout.addWidget(self.handshake_button)
-        self.auto_handshake_button = self._button(handshake_group, "开始自动抓包", "auto_handshake")
-        self.auto_handshake_button.setToolTip(
-            "先扫描并勾选自有或已授权的信号。重新扫描后，只处理有设备连接且尚未完成的信号，尝试一轮；不会主动断连，没有空闲网卡就结束。运行中再点此按钮可停止。"
-        )
-        handshake_layout.addWidget(self.auto_handshake_button)
-        self.pmkid_button = self._button(handshake_group, "开始 PMKID 抓包", "pmkid")
-        handshake_layout.addWidget(self.pmkid_button)
         root.addWidget(handshake_group)
+
+        pmkid_group, pmkid_layout = self._group("PMKID 抓包")
+        self.mode_combo = QComboBox(pmkid_group)
+        self.mode_combo.setObjectName("captureComboBox")
+        self.mode_combo.addItem("全局自动", "global")
+        self.mode_combo.addItem("手动过滤", "filter")
+        self.mode_combo.setToolTip("手动过滤只处理勾选目标，6.3.4 可开启主动请求 PMKID。全局自动被动采集当前频段，无需勾选，必须关闭主动请求。常规抓包仍按勾选目标执行。")
+        pmkid_layout.addWidget(self.mode_combo)
+        self.pmkid_button = self._button(pmkid_group, "开始 PMKID 抓包", "pmkid")
+        pmkid_layout.addWidget(self.pmkid_button)
+        root.addWidget(pmkid_group)
 
         other_group, other_layout = self._group("其他方式")
         other_layout.addWidget(self._subsection_label("WPS / Pin", other_group))
@@ -213,20 +203,6 @@ class CaptureToolPanel(QWidget):
         scan_running = busy and task_type == "wifi_scan"
         pmkid_running = busy and task_type in {"pmkid_global", "pmkid_filter"}
         handshake_running = busy and task_type == "handshake"
-        auto_running = busy and task_type == "auto_handshake"
-        self.auto_handshake_button.setText(
-            ("正在停止自动抓包" if task_state == "stopping" else "停止自动抓包")
-            if auto_running else "开始自动抓包"
-        )
-        self.auto_handshake_button.setProperty("captureAction", "stop" if auto_running else "auto_handshake")
-        self._set_button_enabled(
-            self.auto_handshake_button,
-            task_state != "stopping" if auto_running else not busy and (
-                not connected or (enabled_features.get("scan", False) and enabled_features.get("handshake", False))
-            ),
-        )
-        for control in (self.mode_combo, self.band_combo, self.scan_seconds, self.capture_seconds):
-            control.setEnabled(not auto_running)
         password_running = busy and task_type == "password_verify"
         self.password_pause_button.setVisible(password_running)
         self.password_pause_button.setText({
@@ -305,7 +281,6 @@ class CaptureToolPanel(QWidget):
         self._sync_running_visual(self.scan_button, scan_running)
         self._sync_running_visual(self.pmkid_button, pmkid_running)
         self._sync_running_visual(self.handshake_button, handshake_running)
-        self._sync_running_visual(self.auto_handshake_button, auto_running)
         self._sync_running_visual(self.password_button, password_running)
 
     def _set_button_enabled(self, button, enabled):

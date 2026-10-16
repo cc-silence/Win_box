@@ -22,7 +22,7 @@ def source_inventory(build):
         base = build.ROOT_DIR / name
         for path in ([base] if base.is_file() else base.rglob("*")):
             relative = path.relative_to(build.ROOT_DIR)
-            if "__pycache__" in relative.parts or path.suffix == ".pyc" or build.is_hashcat_runtime_cache(relative):
+            if "__pycache__" in relative.parts or path.suffix == ".pyc" or build.is_removed_crack_resource(relative):
                 continue
             if path.is_file():
                 stat = path.stat()
@@ -102,7 +102,6 @@ def run(build, argv=None):
     parser = argparse.ArgumentParser(description="Build, sanitize, smoke-test and CRC-verify a complete WinBox ZIP.")
     parser.add_argument("--clean", action="store_true", help="Discard PyInstaller analysis and binary caches.")
     parser.add_argument("--verify-full", action="store_true", help="Also check settings/capture pages, LocalGPO self-test and sample scripts (network access).")
-    parser.add_argument("--verify-strict", action="store_true", help="Also compare every Hashcat resource SHA256.")
     parser.add_argument("--compresslevel", type=int, choices=range(1, 10), default=9,
                         help="ZIP compression level (1-9).")
     args = parser.parse_args(argv)

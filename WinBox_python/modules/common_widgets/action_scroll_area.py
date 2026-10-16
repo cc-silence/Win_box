@@ -1,6 +1,6 @@
 """操作侧栏的公共滚动容器，不压缩内容的最小布局尺寸。"""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QEvent
 from PySide6.QtWidgets import QLayout, QScrollArea, QSizePolicy
 
 from modules.ui_scale_manager import UiScaleManager
@@ -22,10 +22,21 @@ class ActionScrollArea(QScrollArea):
         self.setWidget(content)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
 
+    def eventFilter(self, watched, event):
+        """内容尺寸改变后通知父布局重算宽度，不轮询。"""
+        result = super().eventFilter(watched, event)
+        if watched is self.widget() and event.type() in (
+                QEvent.LayoutRequest, QEvent.FontChange, QEvent.StyleChange):
+            self.updateGeometry()
+        return result
+
     def sizeHint(self):
         hint = super().sizeHint()
         scale = UiScaleManager.for_widget(self)
-        width = max(scale.px(186), self.widget().minimumSizeHint().width())
+        content = self.widget()
+        margins = content.layout().contentsMargins()
+        width = max(scale.px(186) + margins.left() + margins.right(),
+                    content.minimumSizeHint().width(), content.minimumWidth())
         hint.setWidth(width + self.verticalScrollBar().sizeHint().width())
         return hint
 

@@ -7,7 +7,7 @@ if __name__ == "__main__":
     freeze_support()
 
 # 应用版本号（唯一真相源）：改这里一处，界面底部标签和打包后 exe 文件属性版本一起变。
-APP_VERSION = "2.0.1_alpha"
+APP_VERSION = "2.0.2_alpha"
 from pathlib import Path
 from scripts.python_script_host import SCRIPT_HOST_ARG, run_python_script_from_cli
 
@@ -98,6 +98,8 @@ class MainWindow(QMainWindow):
     def __init__(self, runtime=None):
         QMainWindow.__init__(self)
         self.runtime = runtime
+        from modules.display_privacy import DisplayPrivacy
+        self.display_privacy = runtime.display_privacy if runtime else DisplayPrivacy(self)
         self._runtime_disposing = False
         self._window_control_hotkeys = None
 
@@ -139,7 +141,6 @@ class MainWindow(QMainWindow):
         self.packet_capture_page = None
         # 抓包服务在首次进入抓包页时才创建；后台模式或从未使用抓包的会话不加载该业务域。
         self.capture_service = None
-        # 跑包服务同理，按需创建，页面释放不中断 hashcat 会话。
         self._settings_page_idle_releasable = False
         self._theme_switching = False
         self.scale_manager = UiScaleManager(self.currentUiScale(), self.currentFontFamily(), self.currentFontSize())
@@ -217,6 +218,8 @@ class MainWindow(QMainWindow):
         self._apply_host_mode_navigation()
         self._set_sidebar_compact(True)
         self.setupThemeToggleButton()
+        from modules.desktop_shell.privacy_button import PrivacyTitleButton
+        self._privacy_title_button = PrivacyTitleButton(self)
 
         # 按钮点击
         # ///////////////////////////////////////////////////////////////
@@ -628,6 +631,9 @@ class MainWindow(QMainWindow):
 
     def _can_release_idle_page(self, key):
         """确认指定缓存页离开前台且没有未保存内容或后台任务。"""
+        exports = getattr(self.runtime, "_log_export_service", None) if self.runtime else getattr(self, "log_export_service", None)
+        if exports is not None and exports.active:
+            return False
         current = widgets.stackedWidget.currentWidget()
         if key == "settings":
             return bool(
@@ -721,31 +727,33 @@ class MainWindow(QMainWindow):
         self.floating_feedback.show_feedback(text, kind, self.scale_manager)
 
     def applyThemeFile(self, theme_file):
-        if theme_file:
-            self.current_theme_name = Path(theme_file).name
-            stylesheet = self._load_theme_stylesheet(theme_file)
-            self.current_base_stylesheet = stylesheet
-            AppFunctions.setThemeHack(self)
-            # QApplication.setStyleSheet 即使只放 QToolTip 规则，也会重新 polish 全部控件并造成长时间无响应。
-            # 主窗口 QSS 已覆盖主界面，tooltip 使用调色板更新，不再设置应用级 QSS。
-            self._apply_tooltip_palette(is_light_theme(self.current_theme_name))
-        else:
-            self.current_theme_name = self.config_manager.DEFAULT_THEME_LABEL
-            self.applyDefaultTheme()
-        # applyThemeFile 会整体替换 ui.styleSheet，而主窗口缩放规则也附加在同一个容器里。
-        # 启动时 applyUiScale 会补回这层规则；运行中切换主题若漏掉它，侧栏布局会退回 Designer 的弹性尺寸。
-        # 这里只重新追加现有缩放 QSS，不重复设置应用字体、不重建隐藏页面，保留主题切换加速效果。
-        self.scale_manager.apply_main_window(self)
-        self.applyPageTheme(force=True)
-        self._refresh_theme_widgets()
-        self.updateThemeToggleButton()
-        self.refreshSidebarIcons()
-        self._apply_logo()
-        if hasattr(self, 'proxyToggle'):
-            self._apply_proxy_toggle_style()
-        if self.runtime:
-            # 常驻模式下快捷命令窗口由 ResidentRuntime 持有，不会写入 self.quick_launcher。
-            self.runtime.apply_quick_launcher_theme(self.current_theme_name)
+        from modules.common_widgets.combo_box import popup_theme_transaction
+        with popup_theme_transaction():
+            if theme_file:
+                self.current_theme_name = Path(theme_file).name
+                stylesheet = self._load_theme_stylesheet(theme_file)
+                self.current_base_stylesheet = stylesheet
+                AppFunctions.setThemeHack(self)
+                # QApplication.setStyleSheet 即使只放 QToolTip 规则，也会重新 polish 全部控件并造成长时间无响应。
+                # 主窗口 QSS 已覆盖主界面，tooltip 使用调色板更新，不再设置应用级 QSS。
+                self._apply_tooltip_palette(is_light_theme(self.current_theme_name))
+            else:
+                self.current_theme_name = self.config_manager.DEFAULT_THEME_LABEL
+                self.applyDefaultTheme()
+            # applyThemeFile 会整体替换 ui.styleSheet，而主窗口缩放规则也附加在同一个容器里。
+            # 启动时 applyUiScale 会补回这层规则；运行中切换主题若漏掉它，侧栏布局会退回 Designer 的弹性尺寸。
+            # 这里只重新追加现有缩放 QSS，不重复设置应用字体、不重建隐藏页面，保留主题切换加速效果。
+            self.scale_manager.apply_main_window(self)
+            self.applyPageTheme(force=True)
+            self._refresh_theme_widgets()
+            self.updateThemeToggleButton()
+            self.refreshSidebarIcons()
+            self._apply_logo()
+            if hasattr(self, 'proxyToggle'):
+                self._apply_proxy_toggle_style()
+            if self.runtime:
+                # 常驻模式下快捷命令窗口由 ResidentRuntime 持有，不会写入 self.quick_launcher。
+                self.runtime.apply_quick_launcher_theme(self.current_theme_name)
 
     def _load_theme_stylesheet(self, theme_file):
         """读取并缓存主题 QSS，避免反复切换时重复访问磁盘。
@@ -874,6 +882,8 @@ class MainWindow(QMainWindow):
         scale = self.scale_manager
         if scale is None:
             return
+        if hasattr(self, "_privacy_title_button"):
+            self._privacy_title_button.refresh()
         if hasattr(self, "theme_toggle_btn"):
             self.theme_toggle_btn.setFixedSize(scale.px(28), scale.px(28))
             self.theme_toggle_btn.setIconSize(QSize(scale.px(20), scale.px(20)))
@@ -1059,6 +1069,8 @@ class MainWindow(QMainWindow):
             else:
                 from modules.capture_services.capture_service import CaptureService
                 self.capture_service = CaptureService(self)
+                self.capture_service.openwrtSnapshotChanged.connect(self.display_privacy.register_snapshot)
+                self.capture_service.router_signals.snapshotChanged.connect(self.display_privacy.register_snapshot)
         from modules.main_pages.packet_capture_page import PacketCapturePage
         self.packet_capture_page = PacketCapturePage(
             self.capture_service,
@@ -1437,6 +1449,8 @@ class MainWindow(QMainWindow):
         )
 
     def updateThemeToggleButton(self):
+        if hasattr(self, "_privacy_title_button"):
+            self._privacy_title_button.refresh()
         if not hasattr(self, "theme_toggle_btn"):
             return
         is_light = "light" in str(self.current_theme_name or "").lower()
@@ -1466,40 +1480,23 @@ class MainWindow(QMainWindow):
             self.packet_capture_page.set_light_theme(light, force=force)
 
     def _refresh_theme_widgets(self):
-        """强制 Qt 重新 polish 已创建控件及下拉弹出视图。
-
-        QComboBox 的列表视图是惰性创建的独立子窗口，父控件更换 QSS 后不总会自动刷新。
-        参数：无。返回值：无。副作用：重新计算现有控件的主题绘制，不修改配置或业务状态。
-        调用限制：仅在明确的主题切换完成后调用，不能用于高频界面更新。
-        """
-
-        roots = [self, self.settings_window]
-        processed = set()
-
-        def repolish(target):
-            if target is None or id(target) in processed:
-                return
-            processed.add(id(target))
-            style = target.style()
-            style.unpolish(target)
-            style.polish(target)
-            # QTableWidget 自己声明了带 QModelIndex 的 update 重载，直接 target.update()
-            # 会被 PySide 解析成该重载。明确调用 QWidget 基类才能统一触发无参重绘。
-            QWidget.update(target)
-
-        for root in roots:
-            if root is None:
-                continue
-            repolish(root)
-            for widget in root.findChildren(QWidget):
-                repolish(widget)
-                if not isinstance(widget, QComboBox):
+        """只刷新独立下拉弹出视图；普通控件由原生 QSS 变更更新。"""
+        from modules.common_widgets.combo_box import CommonComboBox
+        light=is_light_theme(self.current_theme_name)
+        processed=set()
+        for root in (self,self.settings_window):
+            if root is None:continue
+            for combo in root.findChildren(QComboBox):
+                if isinstance(combo,CommonComboBox):
+                    combo.set_light_theme(light)
                     continue
-                # QComboBox.view() 和 viewport 可能已在前一次展开时创建，必须单独刷新。
-                view = widget.view()
-                repolish(view)
-                repolish(view.viewport())
-                repolish(view.window())
+                view=combo.view()
+                for target in (view,view.viewport(),view.window()):
+                    if id(target) in processed:continue
+                    processed.add(id(target))
+                    style=target.style()
+                    style.unpolish(target);style.polish(target)
+                    QWidget.update(target)
 
     def refreshSidebarIcons(self):
         """按当前主题刷新侧栏图标和选中状态。
@@ -1641,6 +1638,9 @@ class MainWindow(QMainWindow):
             self.runtime.exit_application()
             event.ignore()
             return
+        from modules.log_services import defer_close_for_export
+        if defer_close_for_export(self, event):
+            return
         try:
             download_manager = self.download_service.download_manager
             config = download_manager.load()
@@ -1753,6 +1753,9 @@ class MainWindow(QMainWindow):
     def memory_cleanup_blockers(self):
         """返回主窗口层面阻止待机释放的后台活动说明。"""
         blockers = []
+        export_service = getattr(self, "log_export_service", None)
+        if export_service is not None and export_service.active:
+            blockers.append("\u65e5\u5fd7\u5bfc\u51fa\u4ecd\u5728\u8fd0\u884c")
         update_busy = bool(self.software_update_page is not None and getattr(self.software_update_page, "_workers", {}))
         pending_downloads = bool(
             self.software_download_page is not None

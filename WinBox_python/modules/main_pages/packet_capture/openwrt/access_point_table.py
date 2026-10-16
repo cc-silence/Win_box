@@ -4,10 +4,11 @@ from contextlib import contextmanager
 
 from PySide6.QtCore import Qt, QTimer, Signal, QSignalBlocker
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTableWidget, QTableWidgetItem
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTableWidget, QTableWidgetItem, QStyle, QStyleOptionViewItem
 
 from modules.capture_services.openwrt.models import AccessPointCaptureState
 from modules.capture_services.privacy_mask import mask_text
+from modules.display_privacy import controller_for, masker_for, Masker
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 from modules.common_widgets.checkbox_paint import CheckboxPaintController
 from modules.dialog_theme import create_themed_menu, detect_light_theme
@@ -15,6 +16,21 @@ from modules.ui_scale_manager import UiScaleManager
 from modules.common_widgets.spaced_item_delegate import SpacedItemDelegate, minimum_row_height
 
 from .privacy_header_view import EYE_COLOR_DARK, EYE_COLOR_LIGHT, PrivacyHeaderView
+
+
+class _CaptureDelegate(SpacedItemDelegate):
+    """运行行保留绿色背景，不被选中高亮覆盖。"""
+
+    def paint(self, painter, option, index):
+        table = self.parent()
+        identity = index.siblingAtColumn(table.STATUS_COLUMN).data(Qt.UserRole)
+        if str(identity).upper() in table._capturing:
+            option = QStyleOptionViewItem(option)
+            option.state &= ~(QStyle.State_Selected | QStyle.State_HasFocus)
+            painter.fillRect(option.rect, table._capturing_bg())
+        super().paint(painter, option, index)
+        return
+
 
 
 class _NumberItem(QTableWidgetItem):
@@ -37,6 +53,7 @@ class AccessPointTable(QTableWidget):
     selectionChangedByUser = Signal(object)
     columnWidthsChanged = Signal(object)
     maskingChanged = Signal()
+    privacyDisplayChanged = Signal()
     clearStatusRequested = Signal(str)
     HEADERS = ("序号", "状态", "路由器 Mac", "Wi-Fi 名称", "信号强度", "客户端", "WPS", "信道", "加密")
     STATUS_COLUMN = 1
@@ -53,7 +70,7 @@ class AccessPointTable(QTableWidget):
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setShowGrid(False)
-        self.setItemDelegate(SpacedItemDelegate(self, show_focus_rect=False))
+        self.setItemDelegate(_CaptureDelegate(self, show_focus_rect=False))
         self.setSortingEnabled(True)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self))
@@ -80,6 +97,14 @@ class AccessPointTable(QTableWidget):
         header.sortIndicatorChanged.connect(self._on_sort_indicator_changed)
         header.setSortIndicator(-1, Qt.AscendingOrder)
         self._points = ()
+        self._privacy = controller_for(self)
+        self._ssid_values = set()
+        self._bssid_values = set()
+        self._identity_overflow = False
+        self._local_mask_cache_key = None
+        self._local_mask_cache = None
+        if self._privacy is not None:
+            self._privacy.changed.connect(self._refresh_display_privacy)
         self._updating = False
         self._restoring_column_widths = False
         self._light_theme = False
@@ -90,6 +115,8 @@ class AccessPointTable(QTableWidget):
         header.widthsEdited.connect(self._column_width_changed)
         self._checkbox_paint = CheckboxPaintController(
             self, self.STATUS_COLUMN, can_edit=self._can_paint, on_finished=self._paint_finished)
+        self._refresh_display_privacy()
+        self._ensure_status_width()
 
     def _can_paint(self, index):
         point = next((entry for entry in self._points if entry.bssid == index.data(Qt.UserRole)), None)
@@ -105,6 +132,20 @@ class AccessPointTable(QTableWidget):
         """一次涂选结束后统一通知服务，避免每行快照回放打断排序冻结。"""
         self.selectionChangedByUser.emit(self.selected_bssids())
 
+    def _status_minimum_width(self):
+        """按五个汉字、复选框及留白计算状态列下限，适配主题字体和缩放。"""
+        scale = UiScaleManager.for_widget(self)
+        indicator = max(self.style().pixelMetric(QStyle.PM_IndicatorWidth),
+                        scale.px(16))
+        return QFontMetrics(self.font()).horizontalAdvance("没有可用包") + indicator + scale.px(16)
+
+    def _ensure_status_width(self):
+        """只保护状态列，程序修正不触发用户列宽保存。"""
+        minimum = self._status_minimum_width()
+        if self.columnWidth(self.STATUS_COLUMN) < minimum:
+            with QSignalBlocker(self.horizontalHeader()):
+                self.setColumnWidth(self.STATUS_COLUMN, minimum)
+
     def set_column_widths(self, widths):
         """恢复用户保存的列宽；列数对不上（旧存档）时直接用默认，不错位。"""
 
@@ -117,7 +158,10 @@ class AccessPointTable(QTableWidget):
                     normalized = max(40, min(int(width), 600))
                 except (TypeError, ValueError):
                     continue
-                self.setColumnWidth(index, round(normalized * self._column_scale / 100))
+                width = round(normalized * self._column_scale / 100)
+                if index == self.STATUS_COLUMN:
+                    width = max(width, self._status_minimum_width())
+                self.setColumnWidth(index, width)
         finally:
             self._restoring_column_widths = False
 
@@ -131,6 +175,8 @@ class AccessPointTable(QTableWidget):
         with QSignalBlocker(header):
             for column in range(self.columnCount()):
                 minimum = header.sectionSizeHint(column)
+                if column == self.STATUS_COLUMN:
+                    minimum = max(minimum, self._status_minimum_width())
                 self.setColumnWidth(column, max(minimum, round(self.columnWidth(column) * ratio)))
         self._column_scale = scale.global_scale
         self._fit_height_to_content()
@@ -190,11 +236,16 @@ class AccessPointTable(QTableWidget):
     def _refresh_capturing_rows(self):
         """重算所有行的抓包背景；排序勾选不受影响，只动背景角色。"""
 
-        for row in range(self.rowCount()):
-            status_item = self.item(row, self.STATUS_COLUMN)
-            if status_item is None:
-                continue
-            self._apply_capturing_row(row, str(status_item.data(Qt.UserRole)))
+        with QSignalBlocker(self):
+            for row in range(self.rowCount()):
+                status_item = self.item(row, self.STATUS_COLUMN)
+                if status_item is None:
+                    continue
+                bssid = str(status_item.data(Qt.UserRole))
+                point = next((entry for entry in self._points if entry.bssid == bssid), None)
+                if point is not None:
+                    self._refresh_status_cell(row, point)
+                self._apply_capturing_row(row, bssid)
         self.viewport().update()
 
     def _apply_capturing_row(self, row, bssid):
@@ -234,8 +285,8 @@ class AccessPointTable(QTableWidget):
                 changed = True
         if not changed:
             return
-        self._privacy_header.set_masked(self.BSSID_COLUMN, self._masked["bssid"])
-        self._privacy_header.set_masked(self.SSID_COLUMN, self._masked["ssid"])
+        self._privacy_header.set_masked(self.BSSID_COLUMN, self._effective_mask("bssid"))
+        self._privacy_header.set_masked(self.SSID_COLUMN, self._effective_mask("ssid"))
         self._apply_mask_to_rows()
         if notify:
             self.maskingChanged.emit()
@@ -243,31 +294,56 @@ class AccessPointTable(QTableWidget):
     def _on_eye_clicked(self, section):
         """表头眼睛翻转对应列掩码；排序不受影响。"""
 
+        if self._privacy and self._privacy.enabled:
+            return
         if section == self.BSSID_COLUMN:
             self.set_masked(mask_bssid=not self._masked["bssid"])
         elif section == self.SSID_COLUMN:
             self.set_masked(mask_ssid=not self._masked["ssid"])
 
+    def _effective_mask(self, key):
+        return self._masked[key] or bool(self._privacy and self._privacy.enabled)
+
+    def local_masker(self):
+        key = (self._masked["ssid"], self._masked["bssid"], len(self._ssid_values),
+               len(self._bssid_values), self._identity_overflow)
+        if key == self._local_mask_cache_key:
+            return self._local_mask_cache
+        values = set()
+        if self._masked["ssid"]:
+            values.update(self._ssid_values)
+        if self._masked["bssid"]:
+            values.update(self._bssid_values)
+        if self._identity_overflow and any(self._masked.values()):
+            result = Masker(overflow=True)
+        else:
+            result = masker_for(values, mask_mac=self._masked["bssid"])
+        self._local_mask_cache_key, self._local_mask_cache = key, result
+        return result
+
+    def _refresh_display_privacy(self):
+        self._privacy_header.set_masked(self.BSSID_COLUMN, self._effective_mask("bssid"))
+        self._privacy_header.set_masked(self.SSID_COLUMN, self._effective_mask("ssid"))
+        self._apply_mask_to_rows()
+        self.privacyDisplayChanged.emit()
+
     def _display_bssid(self, point):
         """BSSID 显示文本；隐藏时固定圆点，真实值只留模型。"""
-        return mask_text(point.bssid, self._masked["bssid"])
+        return mask_text(point.bssid, self._effective_mask("bssid"))
 
     def _display_ssid(self, point):
         """SSID 显示文本；隐藏时连占位一起盖掉。"""
-        return mask_text(point.ssid or "<隐藏网络>", self._masked["ssid"])
+        return mask_text(point.ssid or "<隐藏网络>", self._effective_mask("ssid"))
 
     def _apply_mask_to_rows(self):
         """按当前开关重写可见行两列文本；模型与勾选不动。"""
 
+        points_by_id = {point.bssid: point for point in self._points}
         for row in range(self.rowCount()):
             status_item = self.item(row, self.STATUS_COLUMN)
             if status_item is None:
                 continue
-            point = next(
-                (entry for entry in self._points
-                 if entry.bssid == str(status_item.data(Qt.UserRole))),
-                None,
-            )
+            point = points_by_id.get(str(status_item.data(Qt.UserRole)))
             if point is None:
                 continue
             bssid_item = self.item(row, self.BSSID_COLUMN)
@@ -281,6 +357,7 @@ class AccessPointTable(QTableWidget):
         """仅在用户拖动表头后通知保存，恢复配置时不触发重复写盘。"""
 
         if not self._restoring_column_widths:
+            self._ensure_status_width()
             self.columnWidthsChanged.emit(self.column_widths())
 
     def set_access_points(self, access_points):
@@ -291,6 +368,15 @@ class AccessPointTable(QTableWidget):
         """
 
         points = tuple(access_points)
+        if self._privacy is not None:
+            self._privacy.register_values(value for point in points for value in (point.ssid, point.bssid))
+        for point in points:
+            if len(self._ssid_values) + len(self._bssid_values) < 50000:
+                if point.ssid:
+                    self._ssid_values.add(point.ssid)
+                self._bssid_values.add(point.bssid)
+            else:
+                self._identity_overflow = True
         old_ids = []
         for row in range(self.rowCount()):
             item = self.item(row, self.STATUS_COLUMN)
@@ -434,16 +520,9 @@ class AccessPointTable(QTableWidget):
         self._fit_height_to_content()
 
     def _fit_height_to_content(self, max_rows=15):
-        """表格高度按内容封顶，多余空间让给下方信息窗。
+        """表格随分隔条分配伸展，不再限制为 15 行高度。"""
 
-        行数少时不再撑出大空白；超过上限则内部滚动。用户仍可用分隔条手动分配。
-        """
-
-        shown = min(max(self.rowCount(), 0), max_rows)
-        height = self.horizontalHeader().height() + self.frameWidth() * 2
-        for row in range(shown):
-            height += self.rowHeight(row)
-        self.setMaximumHeight(max(height, self.horizontalHeader().height()))
+        self.setMaximumHeight(16777215)
 
     @staticmethod
     def _item(text, center=False):
@@ -464,20 +543,20 @@ class AccessPointTable(QTableWidget):
     def _status_text(state):
         return {
             AccessPointCaptureState.PENDING: "待处理",
-            AccessPointCaptureState.PARTIAL: "部分结果",
+            AccessPointCaptureState.PARTIAL: "没有可用包",
             AccessPointCaptureState.CAPTURED: "已有可用包",
             AccessPointCaptureState.FAILED: "失败",
-            AccessPointCaptureState.NO_RESULT: "无有效结果",
+            AccessPointCaptureState.NO_RESULT: "没有可用包",
             AccessPointCaptureState.NO_PROGRESS: "无进展",
         }.get(state, "待处理")
 
     @staticmethod
     def _status_tooltip(state):
-        """解释状态列含义；部分结果表示空中有 EAPOL 反应但未凑出可跑包组合。"""
+        """解释是否已有可用包，内部仍区分零散数据和完全没有结果。"""
 
         return {
             AccessPointCaptureState.PENDING: "尚未对该目标抓包。",
-            AccessPointCaptureState.PARTIAL: "抓到的数据不完整，还不能用于跑包，本次未保存文件。可延长等待时间或稍后重试。",
+            AccessPointCaptureState.PARTIAL: "没有可用包：虽收到零散数据，但尚未形成可用于跑包的握手组合。可延长等待时间或稍后重试。",
             AccessPointCaptureState.CAPTURED: "已保存可用于跑包的文件，但不代表已找到密码。通常无需重复抓取；需要重抓时可右键清除状态。",
             AccessPointCaptureState.FAILED: "抓取失败，原因见左侧信息窗。",
             AccessPointCaptureState.NO_RESULT: "本次没有抓到可用数据，可等待目标有设备连接时再试，不代表这个信号永远抓不到。",
@@ -507,6 +586,9 @@ class AccessPointTable(QTableWidget):
             status_item.setToolTip("以前抓到过可用包，现在暂时无法访问或确认文件位置，所以保留完成记录。请检查保存位置；需要重抓时右键清除状态。")
         elif point.result_availability == "missing":
             status_item.setToolTip("以前保存的可用包都已找不到，现可重新抓取。软件没有删除这些文件，请检查是否被移动或手动删除。")
+        if point.bssid.upper() in self._capturing:
+            status_item.setText("抓包中")
+            status_item.setToolTip("正在采集此信号，后台自动检查是否已抓到可用包。")
         if point.capture_state == AccessPointCaptureState.CAPTURED:
             status_item.setForeground(self._highlight_green())
         else:
@@ -620,7 +702,7 @@ class AccessPointTable(QTableWidget):
     def select_all(self):
         """勾选全部可选目标，开放无密码网络除外。"""
 
-        self._select_matching(lambda _point: True)
+        self._select_matching(lambda point: bool(point.ssid.strip()) and point.ssid != "__hidden__")
 
     def deselect_all(self):
         """取消全部目标选择。"""

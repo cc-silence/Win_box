@@ -35,9 +35,14 @@ HELP_635 = """hcxdumptool 6.3.5  (C) 2024 ZeroBeat
 --attemptapmax=<digit>    : set maximum of received BEACONs
 --attemptclientmax=<digit>: set maximum of attempts to request an EAPOL M2
 --disable_beacon          : disable internal BEACON
+--disable_deauthentication : do not disconnect
+--disable_proberequest : do not send probe requests
+--disable_reassociation : do not reassociate existing clients
 --bpf=<file>               : input BPF code
 """
 
+
+HELP_634 = HELP_635.replace("6.3.5", "6.3.4")
 
 def response(text=HELP_624, **kwargs):
     """构造真实结果模型，不使用 Mock 的隐式真值充当命令成功。"""
@@ -77,7 +82,7 @@ class HcxCapabilityTests(unittest.TestCase):
             self.assertTrue(all(value.endswith("a" if band == "2.4G" else "b") for value in options[2].split(",")))
 
     def test_unknown_versions_are_not_inferred_from_similar_api(self):
-        for version in ("6.3.0", "6.3.4", "6.3.6", "7.0.0"):
+        for version in ("6.3.0", "6.3.6", "7.0.0"):
             self.runner.run.return_value = response(HELP_635.replace("6.3.5", version))
             capability = read_hcx_capabilities(self.runner)
             with self.assertRaisesRegex(HcxCompatibilityError, version):
@@ -106,19 +111,23 @@ class HcxCapabilityTests(unittest.TestCase):
                     replace(capabilities, options=capabilities.options - {option}).capture_options("2.4G", bpf_path="/mock/filter")
 
     def test_exact_version_mode_matrix(self):
-        for text in (HELP_624, HELP_635):
+        for text in (HELP_624, HELP_634, HELP_635):
             self.runner.run.return_value = response(text)
             capabilities = read_hcx_capabilities(self.runner)
             for active, filtered in ((False, False), (True, False), (False, True), (True, True)):
                 with self.subTest(version=capabilities.version, active=active, filtered=filtered):
-                    if active and (filtered or text == HELP_635):
+                    if active and (not filtered or text != HELP_634):
                         with self.assertRaises(HcxCompatibilityError):
                             capabilities.capture_options("2.4G", active, filtered, "/mock/filter")
                     else:
                         args = capabilities.capture_options("2.4G", active, filtered, "/mock/filter")
                         if active:
-                            self.assertIn("--silent", args)
-                            self.assertIn("--active_beacon", args)
+                            self.assertIn("--attemptapmax=3", args)
+                            self.assertIn("--attemptclientmax=0", args)
+                            self.assertIn("--disable_deauthentication", args)
+                            self.assertIn("--disable_reassociation", args)
+                            self.assertIn("--disable_beacon", args)
+                            self.assertNotIn("--disable_association", args)
                         if filtered:
                             self.assertTrue(any(arg.endswith("=/mock/filter") for arg in args))
 
@@ -193,6 +202,9 @@ class HcxExecutionTests(unittest.TestCase):
         self.process.is_running.return_value = True
         self.capture = OpenWrtPmkidCapture(self.runner, self.process)
         self.capture._verify_monitor = Mock()
+        monitor = patch("modules.capture_services.openwrt.pmkid_capture.read_monitor_status", return_value="ready")
+        monitor.start()
+        self.addCleanup(monitor.stop)
         self.manager = Mock()
         self.event = Event()
         self.now = 0
@@ -200,6 +212,17 @@ class HcxExecutionTests(unittest.TestCase):
         patcher = patch("modules.capture_services.openwrt.pmkid_capture.time", clock)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_isolated_tool_used_by_probe_and_capture(self):
+        connection=object()
+        self.runner.ssh_client._client=connection
+        executable='/tmp/winbox-compatible-test/hcxdumptool'
+        self.capture.tool_selection=(connection,executable)
+        self.run_capture()
+        commands=[call.args[1] for call in self.process.start.call_args_list]
+        self.assertEqual(len(commands),2)
+        self.assertTrue(all(executable in command for command in commands))
+        self.assertIn(executable,self.runner.run.call_args_list[0].args[1])
 
     def advance(self, seconds):
         self.now += seconds
@@ -209,7 +232,7 @@ class HcxExecutionTests(unittest.TestCase):
                                     self.event, idle_timeout=0, **kwargs)
 
     def test_probe_and_capture_share_parameters_and_next_task_redetects(self):
-        for text in (HELP_624, HELP_635, HELP_624):
+        for text in (HELP_624, HELP_634, HELP_635, HELP_624):
             self.runner.run.return_value = response(text)
             self.now = 0
             self.process.reset_mock()
@@ -218,7 +241,7 @@ class HcxExecutionTests(unittest.TestCase):
             self.assertTrue(result.pcapng_path.endswith("pmkid.pcapng"))
             commands = [shlex.split(call.args[1]) for call in self.process.start.call_args_list]
             self.assertEqual(len(commands), 2)
-            output = "-w" if text == HELP_635 else "-o"
+            output = "-w" if text in (HELP_634, HELP_635) else "-o"
             self.assertEqual(commands[0][3:5], [output, "/dev/null"])
             self.assertEqual(commands[1][3:5], [output, "/mock/session/pmkid.pcapng"])
             commands[0][4] = commands[1][4]
@@ -242,7 +265,7 @@ class HcxExecutionTests(unittest.TestCase):
         recover = Mock(return_value=(True, "recovered"))
         with patch("modules.capture_services.openwrt.pmkid_capture.collect_tool_failure_diagnostics", return_value=""), patch(
             "modules.capture_services.openwrt.pmkid_capture.read_monitor_status", return_value="down",
-        ) as status, self.assertRaisesRegex(RuntimeError, "unrecognized option"):
+        ) as status, self.assertRaisesRegex(RuntimeError, "PMKID"):
             self.run_capture(recover_monitor=recover)
         self.process.start.assert_called_once()
         self.process.stop.assert_called_once()
@@ -299,7 +322,7 @@ class HcxExecutionTests(unittest.TestCase):
 
     def test_filter_uploaded_once_before_both_commands_and_cancel_prevents_start(self):
         targets = ("02:00:00:00:00:01",)
-        for text in (HELP_624, HELP_635):
+        for text in (HELP_624, HELP_634, HELP_635):
             self.runner.run.return_value = response(text)
             self.manager.reset_mock()
             self.process.reset_mock()
@@ -333,7 +356,8 @@ class HcxExecutionTests(unittest.TestCase):
         recover = Mock()
         with patch("modules.capture_services.openwrt.pmkid_capture.collect_tool_failure_diagnostics", return_value=""), self.assertRaises(RuntimeError) as caught:
             self.run_capture(recover_monitor=recover)
-        self.assertIn("primary diagnostic", str(caught.exception))
+        self.assertIn("PMKID", str(caught.exception))
+        self.assertEqual(caught.exception.primary_error.diagnostic_detail, "primary diagnostic")
         self.assertIn("stop failed", str(caught.exception))
         recover.assert_not_called()
 

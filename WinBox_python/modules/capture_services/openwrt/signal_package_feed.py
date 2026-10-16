@@ -5,6 +5,7 @@
 """
 
 import re
+
 import hashlib
 import urllib.request
 import urllib.error
@@ -14,6 +15,8 @@ from functools import wraps
 from threading import RLock, local
 import logging
 import inspect
+
+from .dependency_resolution import InstalledPackages, resolve_packages
 
 from modules.platform_services.owned_cache import checked_path, delete_inventory
 
@@ -115,6 +118,8 @@ def normalize_profile(version, package_arch, package_manager):
     """校验设备档案；SNAPSHOT 源天天变，不支持离线装。"""
     release = str(version or "").strip()
     arch = str(package_arch or "").strip()
+    if str(package_manager or "").strip() == "apk":
+        raise ValueError("apk 设备已支持在线安装；本机代下载 APK 尚未适配，请恢复路由器联网后重试。未尝试安装 IPK。")
     if str(package_manager or "").strip() != "opkg":
         raise ValueError("WinBox 下载安装只支持 opkg 设备。")
     if not release or not arch:
@@ -166,9 +171,8 @@ def parse_packages_index(text, base_url):
             chunk = chunk.strip()
             if not chunk:
                 continue
-            alternative = chunk.split("|")[0].strip().split(" ")[0].strip()
-            if alternative and alternative not in depends:
-                depends.append(alternative)
+            if chunk not in depends:
+                depends.append(chunk)
         packages[name] = FeedPackage(
             name, fields.get("Version", ""), filename,
             sha256.lower(), size, base_url.rsplit("/", 1)[0] + "/" + filename,
@@ -184,39 +188,19 @@ def parse_packages_index(text, base_url):
 
 
 def parse_installed(text):
-    """解析 `opkg list-installed` 输出；只要包名集合。"""
-    installed = set()
+    """保留已装包名和版本，不再只按名称判定依赖齐全。"""
+    versions = {}
     for line in str(text or "").splitlines():
-        name = line.split(" - ")[0].strip()
-        if name and _SAFE_SEGMENT.fullmatch(name):
-            installed.add(name)
-    return installed
+        name, separator, version = line.partition(" - ")
+        name = name.strip()
+        if _SAFE_SEGMENT.fullmatch(name):
+            versions[name] = version.strip() if separator else ""
+    return InstalledPackages(versions)
 
 
-def resolve_closure(index, wanted=_WANTED, installed=frozenset()):
-    """按 Depends 展开缺失闭包；依赖优先排序，未知包名直接拒绝。"""
-    ordered = []
-    seen = set(installed)
-
-    def visit(name, chain):
-        if name in seen:
-            return
-        package = index.get(name)
-        if package is None:
-            raise ValueError(f"软件源中没有软件包：{name}。")
-        canonical = package.name
-        if canonical in seen:
-            return
-        if canonical in chain or len(ordered) > 64:
-            raise ValueError(f"依赖闭包异常：{canonical}。")
-        for dependency in package.depends:
-            visit(dependency, chain + (canonical,))
-        seen.add(canonical)
-        ordered.append(package)
-
-    for name in wanted:
-        visit(name, ())
-    return ordered
+def resolve_closure(index, wanted=_WANTED, installed=frozenset(), version_check=None):
+    """核对候选依赖和版本，安装顺序为依赖优先。"""
+    return resolve_packages(index, wanted, installed, version_check)
 
 
 def fetch_bytes(url, timeout=60, cancel_event=None, limit=_MAX_INDEX_BYTES):
@@ -250,10 +234,14 @@ def _check_cancel(cancel_event):
         raise RuntimeError("下载已取消。")
 
 
-def fetch_index(profile, fetch=fetch_bytes, cancel_event=None):
-    """逐 feed 拉第一份可用索引并合并；同名包取先命中的 feed。"""
+def fetch_index(profile, fetch=fetch_bytes, cancel_event=None, *, feeds=_FEEDS, require_complete=False):
+    """按指定 feed 合并索引；严格模式不把源读取失败当作没有软件包。"""
     merged = {}
-    for feed in _FEEDS:
+    if not feeds or any(feed not in _FEEDS for feed in feeds):
+        raise ValueError("软件源类别无效。")
+    for feed in feeds:
+        loaded = False
+        errors = []
         for mirror in _MIRRORS:
             _check_cancel(cancel_event)
             url = (
@@ -263,20 +251,31 @@ def fetch_index(profile, fetch=fetch_bytes, cancel_event=None):
             try:
                 raw = fetch(url, timeout=60, cancel_event=cancel_event,
                             limit=_MAX_INDEX_BYTES)
-            except RuntimeError:
+            except RuntimeError as exc:
+                _check_cancel(cancel_event)
+                errors.append(str(exc))
                 continue
             try:
                 text = raw.decode("utf-8")
             except UnicodeDecodeError:
+                errors.append("索引不是有效 UTF-8 文本")
                 continue
-            for name, package in parse_packages_index(text, url).items():
+            parsed = parse_packages_index(text, url)
+            if require_complete and not parsed:
+                errors.append("索引为空或格式无效")
+                continue
+            for name, package in parsed.items():
                 merged.setdefault(name, package)
+            loaded = True
             break
+        if require_complete and not loaded:
+            raise RuntimeError(f"未能完整读取 OpenWrt {profile.release} / {profile.package_arch} 的 {feed} 官方源，无法判断兼容包是否存在；请检查电脑网络后重新检查。"
+                               + " 原因：" + "；".join(errors))
     return merged
 
 
 def download_profile_packages(profile, installed, cache_dir, fetch=fetch_bytes,
-                               cancel_event=None, wanted=_WANTED, message=None):
+                               cancel_event=None, wanted=_WANTED, message=None, version_check=None):
     """解析缺失闭包并下载验收入缓存；返回依赖优先的本地路径列表。
 
     message 为播报回调 (text, level)；无回调时静默，逻辑不变。
@@ -286,7 +285,7 @@ def download_profile_packages(profile, installed, cache_dir, fetch=fetch_bytes,
     index = fetch_index(profile, fetch, cancel_event)
     missing = resolve_closure(
         index, [package for package in wanted if package not in installed],
-        frozenset(installed))
+        installed, version_check)
     total = sum(package.size for package in missing)
     if total > _MAX_TOTAL_BYTES:
         raise RuntimeError("待下载超过 64MB 上限，已中止。")

@@ -179,7 +179,7 @@ class BatchContractTests(unittest.TestCase):
         self.backend.radio_session = Mock()
         self.backend._restore_task_wireless = Mock(return_value=["interface pending"])
 
-        def capture(*args):
+        def capture(*args, **kwargs):
             self.backend.ssh_client.connected = False
             raise CaptureCleanupError("original timeout; stop pending", ("stop pending",),
                                       primary_error="original timeout")

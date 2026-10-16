@@ -65,7 +65,8 @@ class QuickLauncherDialog(FramelessDialog):
         self._apply_brand_icon("默认主题")
         self._refresh_placeholder()
         self.reload_items()
-        QApplication.instance().installEventFilter(self)
+        from modules.common_widgets.widget_event_filters import install_widget_event_filter
+        install_widget_event_filter(QApplication.instance(), self, lambda widget: True)
         QGuiApplication.instance().applicationStateChanged.connect(self._on_application_state_changed)
 
     def _build_ui(self):

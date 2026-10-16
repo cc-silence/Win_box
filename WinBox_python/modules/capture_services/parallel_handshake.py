@@ -123,6 +123,11 @@ class _RadioBackend(OpenWrtCaptureBackend):
         self.radio_session = OpenWrtRadioSession(self.command_runner)
         self.workspace_manager = CaptureWorkspaceManager(ssh_client, self.command_runner)
         self.handshake_capture = OpenWrtHandshakeCapture(self.command_runner, self.process_manager)
+        from modules.capture_services.openwrt.reconnect_cleanup import ReconnectCleanup
+        self.reconnect_cleanup = ReconnectCleanup(self)
+        fingerprint = getattr(ssh_client, "host_fingerprint", "")
+        if isinstance(fingerprint, str):
+            self.reconnect_cleanup.recover(fingerprint)
         self.signal_refresh_callback = None
         self._running = False
 

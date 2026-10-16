@@ -39,7 +39,7 @@
 - 下拉框优先复用 `common_widgets/combo_box.py` 的 `CommonComboBox`；多选只扩展选择语义。弹出列表尺寸/间距统一维护 `themes/combo_popup.qss`，配色使用对应明暗片段，通过 `dialog_theme.combo_popup_stylesheet()` 加载，禁止再写页面专属下拉勾选样式；普通单选与多选应分别验证点击、键盘和状态回显。
 - 可拖动高度的列表/表格复用 `common_widgets/resizable_list_panel.py`，先查 README 的 API 与样式键；页面独立保存显式高度偏好，禁止复制手柄类或保存隐藏页瞬时几何。复选框（含多选下拉的 item-view indicator）统一复用 `themes/checkbox_light.qss` / `checkbox_dark.qss`；弹出视图使用支持该样式的代理并随主题刷新，不另造图标或页面专用勾选样式。
 - 用户不易理解或存在风险的设置项提供直白 tooltip，说明作用、影响、默认建议和风险。
-- 未经用户明确要求，不改变现有视觉布局或风格。
+- 界面调整按根目录规则先说明再直接实施，无需逐次确认；优先保持现有风格并复用公共组件，不扩大到无关界面。
 
 ## 配置、路径与执行一致性
 

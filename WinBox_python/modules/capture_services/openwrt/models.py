@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Tuple
+from typing import Optional, Tuple
 
 
 class CaptureCleanupError(RuntimeError):
@@ -32,6 +32,7 @@ class CaptureTaskType(str, Enum):
     WPS = "wps"
     PASSWORD_VERIFY = "password_verify"
     RECOVERY = "recovery"
+    ROUTER_MANAGEMENT = "router_management"
 
 
 class OpenWrtConnectionState(str, Enum):
@@ -115,7 +116,7 @@ class OpenWrtRadioInfo:
     monitor_supported: bool | None = None
     interfaces: Tuple[str, ...] = field(default_factory=tuple)
     channel: int = 0
-    free: bool = False
+    free: Optional[bool] = False
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,9 @@ class OpenWrtDeviceInfo:
     free_storage_mb: int | None = None
     sftp_available: bool | None = None
     radios: Tuple[OpenWrtRadioInfo, ...] = field(default_factory=tuple)
+    model: str = ""
+    board_name: str = ""
+    distribution: str = ""
 
 
 @dataclass(frozen=True)

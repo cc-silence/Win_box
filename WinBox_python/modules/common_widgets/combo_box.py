@@ -1,11 +1,22 @@
 """公共下拉框：统一弹出列表绘制，不改变单选或调用方的多选语义。"""
 
+from contextlib import contextmanager
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QComboBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtWidgets import QApplication, QComboBox, QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 from modules.dialog_theme import combo_popup_stylesheet, detect_light_theme
 from modules.ui_scale_manager import UiScaleManager
+
+
+@contextmanager
+def popup_theme_transaction():
+    """主窗口更换 QSS 期间不判断中间主题，由调用方统一刷新最终弹出样式。"""
+    app=QApplication.instance()
+    previous=getattr(app,"_winbox_popup_theme_depth",0)
+    app._winbox_popup_theme_depth=previous+1
+    try:yield
+    finally:app._winbox_popup_theme_depth=previous
 
 
 class ComboPopupDelegate(QStyledItemDelegate):
@@ -78,11 +89,18 @@ class CommonComboBox(QComboBox):
     def set_light_theme(self, light):
         """显式刷新独立弹出窗口，不复制调用页面的整套样式。"""
         self._popup_light = bool(light)
-        stylesheet = UiScaleManager.for_widget(self).scale_stylesheet(combo_popup_stylesheet(light))
+        scale=UiScaleManager.for_widget(self)
+        key=(bool(light),scale.global_scale,scale._resolved_font())
+        if getattr(self,"_popup_scale_key",None)==key:
+            stylesheet=self._popup_stylesheet
+        else:
+            stylesheet=scale.scale_stylesheet(combo_popup_stylesheet(light))
+            self._popup_scale_key=key
+            self._popup_stylesheet=stylesheet
         if self.view().styleSheet() != stylesheet:
             self.view().setStyleSheet(stylesheet)
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() in (QEvent.StyleChange, QEvent.PaletteChange):
+        if event.type() in (QEvent.StyleChange, QEvent.PaletteChange) and not getattr(QApplication.instance(),"_winbox_popup_theme_depth",0):
             self.set_light_theme(detect_light_theme(self, getattr(self, "_popup_light", False)))
