@@ -178,6 +178,50 @@ class CommonPageTests(unittest.TestCase):
             self.section._clicked('iwinfo')
         self.owner.dependency_service.install_async.assert_called_once_with({'iwinfo':True},scope='iwinfo')
 
+    def test_row_click_selects_without_installing(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        self.section._clicked=Mock()
+        layout=QVBoxLayout(self.parent);layout.addWidget(self.section.card)
+        self.parent.resize(900,500);self.parent.show();self.app.processEvents()
+        row=self.section.row_widgets['terminal']
+        QTest.mouseClick(row,Qt.LeftButton,pos=row.rect().center())
+        self.assertEqual(self.section.selected_key,'terminal')
+        self.assertEqual(sum(bool(row.property('selected')) for row in self.section.row_widgets.values()),1)
+        self.section._clicked.assert_not_called()
+        self.section.rows['iw'][1].setEnabled(True)
+        QTest.mouseClick(self.section.rows['iw'][1],Qt.LeftButton)
+        self.assertEqual(self.section.selected_key,'iw')
+        self.section._clicked.assert_called_once_with('iw')
+
+    def test_keyboard_moves_row_selection(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        layout=QVBoxLayout(self.parent);layout.addWidget(self.section.card)
+        self.parent.show();self.app.processEvents()
+        row=self.section.row_widgets['sftp'];row.setFocus();self.app.processEvents()
+        QTest.keyClick(row,Qt.Key_Down)
+        self.assertEqual(self.section.selected_key,'terminal')
+
+    def test_alternate_and_selected_background_pixels_in_both_themes(self):
+        from modules.main_pages.base_page_styles import inject_font_points,font_family
+        layout=QVBoxLayout(self.parent);layout.addWidget(self.section.card)
+        for theme in ('light','dark'):
+            path=Path(__file__).resolve().parents[2]/'themes/page_partials'/('packet_capture_'+theme+'.qss')
+            qss=inject_font_points(path.read_text(encoding='utf-8'),12,10,9,None).replace('__FONT_FAMILY__',font_family(None))
+            self.parent.setStyleSheet(qss);self.section.set_light_theme(theme=='light')
+            self.parent.resize(900,500);self.parent.show();self.app.processEvents()
+            self.section._select_row('terminal');self.app.processEvents()
+            def color(key):
+                row=self.section.row_widgets[key]
+                return row.grab().toImage().pixelColor(row.width()//2,2).name()
+            self.assertNotEqual(color('iw'),color('iwinfo'))
+            self.assertNotIn(color('terminal'),[color('iw'),color('iwinfo')])
+            previous=color('terminal')
+            self.section._select_row('iw');self.app.processEvents()
+            self.assertEqual(color('iw'),previous)
+            self.assertEqual(color('terminal'),color('iwinfo'))
+
     def test_two_themes_four_scales_compact_buttons_fit(self):
         from modules.main_pages.base_page_styles import inject_font_points,font_family
         layout=QVBoxLayout(self.parent);layout.addWidget(self.section.card)

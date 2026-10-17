@@ -4,11 +4,14 @@ from threading import Event, Condition
 import socket
 import base64
 from PySide6.QtCore import QObject, QThread, Signal, Slot
+from .capture_logging import LOGGER
 
 
 class TerminalWorker(QThread):
     output = Signal(str)
     status = Signal(str)
+    detail = Signal(str)
+    historyDiagnostic = Signal(str)
     def __init__(self,ssh,connection,parent=None,runner=None):
         super().__init__(parent)
         self.ssh,self.connection=ssh,connection
@@ -41,11 +44,14 @@ class TerminalWorker(QThread):
 
     def run(self):
         channel=None
-        history=None
+        history=b""
         persistent=False
+        # 失败时用 stage 说明卡在哪一步，界面才能给可读原因，而不是笼统一句“连接失败”。
+        stage="准备终端"
         try:
             if self.runner is not None:
                 from .openwrt.command_runner import require_command_completion
+                stage="检测会话保留工具"
                 probe=self.runner.run('terminal_tmux',
                     'p=$(command -v tmux 2>/dev/null); test -n "$p" && test -x "$p" || exit 44; tmux -V',
                     timeout=10,cancel_event=self.cancel)
@@ -60,25 +66,27 @@ class TerminalWorker(QThread):
                 if self.ssh._client is not self.connection or not self.ssh.connected:
                     raise ConnectionError()
                 if persistent:
-                    history=self.runner.run('terminal_history',
-                        'tmux -L winbox capture-pane -p -S -2000 -E -1 -t winbox-terminal:0.0 2>/dev/null | tail -c 262144 | base64',
-                        timeout=10,cancel_event=self.cancel)
-                    require_command_completion(history)
-                    if history.exit_code!=0:raise RuntimeError('Terminal history could not be read.')
+                    stage="读取终端历史"
+                    history=self._read_history()
+                    if self.cancel.is_set():return
+                    if self.ssh._client is not self.connection or not self.ssh.connected:
+                        raise ConnectionError()
+                    stage="打开终端通道"
                     channel=self.ssh.open_terminal(self.connection,self.cancel,
                         command='exec tmux -u -L winbox -f /dev/null new-session -A -s winbox-terminal')
                 else:
+                    stage="打开终端通道"
                     channel=self.ssh.open_terminal(self.connection,self.cancel)
             else:
                 self.status.emit('plain')
+                stage="打开终端通道"
                 channel=self.ssh.open_terminal(self.connection,self.cancel)
             channel.settimeout(0.2)
+            stage="读取终端输出"
             self.status.emit("connected")
-            if history is not None and history.stdout:
-                data=base64.b64decode(''.join(history.stdout.split()),validate=True)[:262144]
-                data=data.decode('utf-8',errors='ignore').encode('utf-8')
-                for offset in range(0,len(data),32768):
-                    chunk=data[offset:offset+32768]
+            if history:
+                for offset in range(0,len(history),32768):
+                    chunk=history[offset:offset+32768]
                     self.unacknowledged+=len(chunk)
                     self.output.emit(base64.b64encode(chunk).decode('ascii'))
             previous=None
@@ -108,12 +116,56 @@ class TerminalWorker(QThread):
                 with self.condition:self.unacknowledged+=len(data)
                 self.output.emit(base64.b64encode(data).decode("ascii"))
             if not self.cancel.is_set():self.status.emit("disconnected")
-        except Exception:
-            if not self.cancel.is_set():self.status.emit("failed")
+        except Exception as exc:
+            if not self.cancel.is_set():
+                self.detail.emit(self._failure_reason(stage,exc))
+                self.status.emit("failed")
         finally:
             if channel is not None:
                 try:channel.close()
                 except Exception:self.status.emit("close_failed")
+
+    def _read_history(self):
+        """历史回放可选；读取失败不阻断会话连接，不记录终端内容。"""
+        from .openwrt.command_runner import require_command_completion
+        result=None
+        try:
+            result=self.runner.run('terminal_history',
+                'wb_history=$(tmux -L winbox capture-pane -p -S -2000 -E -1 -t winbox-terminal:0.0) || exit $?; printf \'%s\\n\' "$wb_history" | tail -c 262144 | base64',
+                timeout=10,cancel_event=self.cancel,output_limit=360448)
+            require_command_completion(result)
+            if result.exit_code!=0:
+                raise RuntimeError('Terminal history could not be read.')
+            data=base64.b64decode(''.join(result.stdout.split()),validate=True)[:262144]
+            return data.decode('utf-8',errors='ignore').encode('utf-8')
+        except Exception as exc:
+            if self.cancel.is_set() or (result is not None and result.cancelled):
+                raise InterruptedError('Terminal history cancelled.') from exc
+            if self.ssh._client is not self.connection or not self.ssh.connected:
+                raise ConnectionError() from exc
+            # 只收集该固定命令的错误输出，不记录历史正文或任意异常正文。
+            error=' '.join(str(getattr(result,'stderr','') or '').split())[:2048]
+            reason=(f"历史回放已跳过，继续连接终端；异常类型：{type(exc).__name__}；"
+                    f"退出码：{getattr(result,'exit_code',None)}；"
+                    f"是否超时：{getattr(result,'timed_out',False)}；"
+                    f"错误输出：{error or '无'}")
+            self.historyDiagnostic.emit(reason)
+            LOGGER.warning('Terminal history replay skipped type=%s exit_code=%s timed_out=%s',
+                           type(exc).__name__,getattr(result,'exit_code',None),
+                           getattr(result,'timed_out',False))
+            return b''
+
+    @staticmethod
+    def _failure_reason(stage,exc):
+        """把终端失败归类成可读原因；只报阶段与异常类型，不含路径或命令正文。"""
+        if isinstance(exc,ConnectionError):
+            return "路由器连接已断开或更换，请重新登录后重试。"
+        if isinstance(exc,(TimeoutError,socket.timeout)):
+            return f"{stage}超时，路由器未响应；请检查路由器负载后重试。"
+        name=type(exc).__name__
+        if name in {"SSHException","ChannelException","AuthenticationException","NoValidConnectionsError"}:
+            return f"{stage}被路由器拒绝；请确认路由器允许 SSH 会话终端。"
+        return f"{stage}失败（{name}）。"
 
 
 class RouterTerminalService(QObject):
@@ -121,6 +173,7 @@ class RouterTerminalService(QObject):
     output=Signal(str)
     statusChanged=Signal(str)
     activityChanged=Signal()
+    failureDetail=Signal(str)
     def __init__(self,owner):
         super().__init__(owner)
         self.owner=owner
@@ -128,6 +181,8 @@ class RouterTerminalService(QObject):
         self.worker=None
         self.state="idle"
         self.session_mode="unknown"
+        self.failure_reason=""
+        self.history_diagnostic=""
         owner.openwrtSnapshotChanged.connect(self._connection_changed)
 
     @property
@@ -139,8 +194,12 @@ class RouterTerminalService(QObject):
         worker=TerminalWorker(self.ssh,self.ssh._client,self,runner=getattr(self.owner.openwrt_backend,"command_runner",None))
         self.worker=worker
         self.session_mode="unknown"
+        self.failure_reason=""
+        self.history_diagnostic=""
         worker.output.connect(self.output)
         worker.status.connect(self._status)
+        worker.detail.connect(self._detail)
+        worker.historyDiagnostic.connect(self._history_diagnostic)
         worker.finished.connect(self._finished)
         self._set_state("connecting")
         self.activityChanged.emit()
@@ -157,6 +216,18 @@ class RouterTerminalService(QObject):
             self.session_mode=state
             return
         self._set_state(state)
+
+    @Slot(str)
+    def _detail(self,reason):
+        """记录本轮失败原因并转发；页面据此显示具体卡在哪一步。"""
+        self.failure_reason=str(reason or "")
+        self.failureDetail.emit(self.failure_reason)
+
+    @Slot(str)
+    def _history_diagnostic(self,reason):
+        """保存本次历史回放的有界诊断，供页面重建后导出。"""
+        if self.sender() is self.worker:
+            self.history_diagnostic=reason
 
     def send(self,text):
         if self.state!="connected" or self.worker is None:return False

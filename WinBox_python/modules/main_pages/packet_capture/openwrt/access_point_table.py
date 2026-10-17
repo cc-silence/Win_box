@@ -739,7 +739,6 @@ class AccessPointTable(QTableWidget):
 
         self._select_matching(
             lambda point: bool(point.clients)
-            and bool(point.ssid) and point.ssid != "__hidden__"
             and point.capture_state != AccessPointCaptureState.CAPTURED
         )
 

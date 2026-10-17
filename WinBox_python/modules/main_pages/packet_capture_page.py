@@ -12,6 +12,7 @@ from modules.config_services.capture_settings_manager import CaptureSettingsMana
 from modules.main_pages.info_panel import InfoPanel
 from modules.main_pages.packet_capture.capture_page_styles import CapturePageStyleManager
 from modules.main_pages.packet_capture.openwrt.openwrt_page import OpenWrtPage
+from modules.main_pages.packet_capture.openwrt.ui_features import PMKID_UI_VISIBLE
 from modules.common_widgets.common_dialogs import MessageDialog
 from modules.main_pages.packet_capture.openwrt.confirmation_helpers import confirm_host_fingerprint
 from modules.main_pages.packet_capture.openwrt.confirmation_helpers import confirm_fingerprint_change
@@ -21,7 +22,7 @@ from modules.common_widgets.common_dialogs import ConfirmDialog
 
 _PACKAGE_PURPOSES = {
     "aircrack-ng": "信号扫描、常规抓包",
-    "hcxdumptool": "PMKID 抓包",
+    "hcxdumptool": "PMKID 抓包" if PMKID_UI_VISIBLE else "无线采集辅助工具",
     "reaver": "WPS 秒 Pin",
     "openssh-sftp-server": "文件同步",
 }
@@ -131,6 +132,7 @@ class PacketCapturePage(QFrame):
             color_success_messages=True,
             log_category=log_category,
             export_context_provider=self._router_export_context,
+            diagnostic_references=lambda: self.capture_service.dependency_service.diagnostic_references(),
         )
 
 

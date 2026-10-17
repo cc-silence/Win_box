@@ -5,10 +5,9 @@
 """
 
 import platform
-import os
 import sys
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -74,12 +73,6 @@ def run_desktop_application(main_window_factory, argv=None, background=False):
     set_windows_app_id()
     # 必须在页面构造前修复跨电脑复制的随包路径，避免首帧仍读取旧电脑资源。
     migrate_portable_config_paths()
-    # 允许终端页首次进入时正规加载 WebEngine，不提前启动浏览器进程。
-    # Qt 6.3 终端浏览器采用官方软件渲染，兼容无显卡虚拟机；不修改系统环境。
-    os.environ.setdefault("QT_QUICK_BACKEND","software")
-    os.environ.setdefault("QT_OPENGL","software")
-    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS","--disable-gpu")
-    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(argv)
     install_interaction_guards(app)
     install_path_drop_support(app)
@@ -122,6 +115,8 @@ def _run_smoke_test(app, main_window_factory, argv):
     副作用：创建并立即释放主窗口及可选设置页，不写入用户配置。
     """
 
+    from modules.terminal_widgets.smoke_test import run_terminal_smoke
+    run_terminal_smoke(app)
     smoke_window = main_window_factory(None)
     if SMOKE_TEST_SETTINGS_ARG in argv:
         smoke_window.setupSettingsPage()

@@ -98,6 +98,10 @@ excludes = [
     'numpy',
     'pandas',
     'pytest',
+    'PySide6.QtWebEngineWidgets',
+    'PySide6.QtWebEngineCore',
+    'PySide6.QtWebEngineQuick',
+    'PySide6.QtWebChannel',
 ]
 
 # 用户脚本在运行时通过 runpy 执行，PyInstaller 无法静态分析这些脚本。
@@ -128,7 +132,7 @@ script_host_hiddenimports = sorted(
 gui_a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[],
+    binaries=[(str(SPEC_DIR / 'bin/router_terminal/winbox_terminal.dll'), 'bin/router_terminal')],
     datas=datas,
     hiddenimports=[
         'py7zr',
@@ -146,7 +150,8 @@ gui_a = Analysis(
     noarchive=False,
     optimize=0,
 )
-gui_a.datas = filter_resource_toc(gui_a.datas)
+gui_a.datas = [entry for entry in filter_resource_toc(gui_a.datas)
+               if entry[0].replace('\\', '/') != 'bin/router_terminal/winbox_terminal.dll']
 gui_a.binaries = filter_resource_toc(gui_a.binaries)
 gui_pyz = PYZ(gui_a.pure)
 gui_exe = EXE(

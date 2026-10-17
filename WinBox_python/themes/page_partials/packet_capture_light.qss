@@ -131,3 +131,13 @@ QTreeWidget#captureDictionaryList::item, QTreeWidget#captureDictionaryList::item
 QTreeWidget#captureDictionaryList QHeaderView::section { background: #e9eff6; color: #172033; border: none; border-radius: 0px; padding: 5px 8px; }
 
 QPushButton#captureSecondaryButton[compactDependency="true"] { min-height: 20px; padding: 2px 8px; }
+
+QWidget#routerTerminalContainer {
+    background-color: #1d2126;
+    color: #f4f6f8;
+    border-radius: 6px;
+}
+
+QFrame#captureDependencyRow { background: #edf2f8; border: none; border-radius: 4px; }
+QFrame#captureDependencyRow[alternate="true"] { background: #e7edf6; }
+QFrame#captureDependencyRow[selected="true"] { background: #b8d4f0; }

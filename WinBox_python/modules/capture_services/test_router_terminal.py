@@ -209,7 +209,7 @@ class PersistentTerminalTests(unittest.TestCase):
         class Owner(QObject):
             openwrtSnapshotChanged=Signal(object)
         class Service(QObject):
-            output=Signal(str);statusChanged=Signal(str)
+            output=Signal(str);statusChanged=Signal(str);failureDetail=Signal(str)
         owner=Owner();service=Service();service.owner=owner
         service.ssh=SimpleNamespace(connected=True,_client=object());service.state='connected'
         service.session_mode='plain_missing';service.active=True
@@ -224,3 +224,32 @@ class PersistentTerminalTests(unittest.TestCase):
         snapshot=SimpleNamespace(device=SimpleNamespace(model='fixture'),dependencies=(SimpleNamespace(key='terminal',state=SimpleNamespace(value='ready')),))
         page._connection_changed(snapshot);self.assertTrue(page.install_button.isHidden())
         page.dispose();page.deleteLater();owner.deleteLater();app.processEvents()
+
+    def test_failure_reports_stage_and_reason(self):
+        app=QApplication.instance() or QApplication([])
+        runner=Mock();runner.run.return_value=SimpleNamespace(exit_code=44,stdout='',cancelled=False,timed_out=False)
+        connection=object();ssh=Mock(connected=True,_client=connection)
+        ssh.open_terminal.side_effect=TimeoutError('timed out')
+        worker=TerminalWorker(ssh,connection,runner=runner)
+        states=[];details=[]
+        worker.status.connect(states.append);worker.detail.connect(details.append)
+        worker.run()
+        self.assertEqual(states,['plain_missing','failed'])
+        self.assertEqual(len(details),1)
+        self.assertIn('打开终端通道',details[0]);self.assertIn('超时',details[0])
+
+    def test_page_shows_failure_reason(self):
+        app=QApplication.instance() or QApplication([])
+        class Owner(QObject):
+            openwrtSnapshotChanged=Signal(object)
+        class Service(QObject):
+            output=Signal(str);statusChanged=Signal(str);failureDetail=Signal(str)
+        owner=Owner();service=Service();service.owner=owner
+        service.ssh=SimpleNamespace(connected=True,_client=object());service.state='idle'
+        service.session_mode='unknown';service.active=False
+        page=RouterTerminalPage(service)
+        service.failureDetail.emit('打开终端通道超时，路由器未响应；请检查路由器负载后重试。')
+        self.assertIn('打开终端通道超时',page._failure_detail)
+        service.state='failed';page._status('failed')
+        self.assertIn('打开终端通道超时',page.status.text())
+        page.export_button.deleteLater();page.dispose();page.deleteLater();owner.deleteLater();app.processEvents()

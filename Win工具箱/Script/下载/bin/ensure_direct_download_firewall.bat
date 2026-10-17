@@ -7,7 +7,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 ::   1. 普通系统：写入本地防火墙规则（netsh）。
 ::   2. GPO 锁定系统（AllowLocalPolicyMerge=0 时）：通过 IGroupPolicyObject 写入
 ::      LocalGPO 源（Registry.pol），规则可在组策略编辑器看到，gpupdate 后立即生效。
-:: 调用：--elevated 以管理员权限执行（打开工具箱时），--cleanup 删除规则（关闭工具箱时），
+:: --elevated: 仅缺规则时创建；--cleanup: 管理员手动删除，关闭窗口不自动删除。
 :: --check 仅检查规则是否存在（0 存在，1 缺失），--self-test 返回脚本自检。
 :: 路径始终使用 %~dp0 定位 curl.exe，移动脚本目录后可正常工作。
 
@@ -17,6 +17,7 @@ set "CURL_PATH=%~dp0curl\curl.exe"
 set "GPO_HELPER=%~dp0..\..\更新\WinBoxGPO防火墙.ps1"
 set "GPO_RESULT=%TEMP%\wintoolbox_direct_gpo_result.txt"
 set "POWERSHELL=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+set "CHECK_HELPER=%~dp0check_direct_download_firewall.ps1"
 set "WATCH_PID="
 if /i "%~2"=="--watch" set "WATCH_PID=%~3"
 
@@ -60,12 +61,9 @@ if errorlevel 1 goto :need_local
 goto :need_gpo
 
 :need_gpo
-if /i "%~1"=="--elevated" goto :apply_gpo_rule
 call :rule_matches_gpo
 if errorlevel 1 goto :need_gpo_rules
 if /i "%~1"=="--elevated" (
-    call :ensure_ipsec_ports
-    if errorlevel 1 exit /b 3
     exit /b 0
 )
 exit /b 0
@@ -83,12 +81,9 @@ call :uac_elevate
 exit /b %errorlevel%
 
 :need_local
-if /i "%~1"=="--elevated" goto :apply_local
 call :rule_matches_local
 if errorlevel 1 goto :need_local_rules
 if /i "%~1"=="--elevated" (
-    call :ensure_ipsec_ports
-    if errorlevel 1 exit /b 3
     exit /b 0
 )
 exit /b 0
@@ -124,9 +119,6 @@ if errorlevel 1 (
     echo [WinToolbox] LocalGPO firewall rules created but verification failed.
     exit /b 4
 )
-call :ensure_ipsec_ports
-if errorlevel 1 exit /b 3
-if defined WATCH_PID call :watch_and_cleanup
 exit /b 0
 
 :: 普通系统：写入本地防火墙规则。
@@ -143,14 +135,11 @@ if errorlevel 1 (
     echo [WinToolbox] Failed to create DNS firewall rule. Run as admin and check firewall settings.
     exit /b 3
 )
-call :ensure_ipsec_ports
-if errorlevel 1 exit /b 3
 call :rule_matches_local
 if errorlevel 1 (
     echo [WinToolbox] Local firewall rules created but verification failed.
     exit /b 4
 )
-if defined WATCH_PID call :watch_and_cleanup
 exit /b 0
 
 :: 检测 GPO 是否锁定本地策略：任一配置的 AllowLocalPolicyMerge=0 即锁定，返回 0。
@@ -165,6 +154,9 @@ exit /b 1
 :rule_matches_gpo
 if not exist "%GPO_HELPER%" exit /b 1
 "%POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -File "%GPO_HELPER%" -Check -DirectDownload -ProgramPath "%CURL_PATH%" >nul 2>nul
+if errorlevel 1 exit /b 1
+if not exist "%CHECK_HELPER%" exit /b 1
+"%POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -File "%CHECK_HELPER%" -ProgramPath "%CURL_PATH%" >nul 2>nul
 exit /b %errorlevel%
 
 :: 删除 LocalGPO 里的 WinToolbox 直连规则。
@@ -176,11 +168,9 @@ exit /b %errorlevel%
 
 :: 检查本地规则是否存在（netsh 可能返回已失效规则，这里只匹配稳定名称）。
 :rule_matches_local
-netsh advfirewall firewall show rule name="%RULE_NAME%" 2>nul | findstr /i /c:"%RULE_NAME%" >nul
-if errorlevel 1 exit /b 1
-netsh advfirewall firewall show rule name="%DNS_RULE_NAME%" 2>nul | findstr /i /c:"%DNS_RULE_NAME%" >nul
-if errorlevel 1 exit /b 1
-exit /b 0
+if not exist "%CHECK_HELPER%" exit /b 1
+"%POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -File "%CHECK_HELPER%" -ProgramPath "%CURL_PATH%" -LocalRules >nul 2>nul
+exit /b %errorlevel%
 
 :: --watch 模式：等待 HTA 进程退出后自动清理规则。
 :watch_and_cleanup
@@ -205,7 +195,7 @@ exit /b 0
 set "VBS_FILE=%TEMP%\wintoolbox_firewall_uac_%RANDOM%.vbs"
 if exist "%VBS_FILE%" del /f /q "%VBS_FILE%" >nul 2>nul
 > "%VBS_FILE%" echo Set Shell = CreateObject("Shell.Application")
->> "%VBS_FILE%" echo Shell.ShellExecute "cmd.exe", "/d /s /c call ""%~f0"" --elevated", "", "runas", 1
+>> "%VBS_FILE%" echo Shell.ShellExecute "cmd.exe", "/d /s /c call ""%~f0"" --elevated", "", "runas", 0
 cscript.exe //nologo "%VBS_FILE%" >nul 2>nul
 set "VBS_EXIT=%errorlevel%"
 del /f /q "%VBS_FILE%" >nul 2>nul

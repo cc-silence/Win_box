@@ -1,5 +1,6 @@
 """兼容包源读取分类回归，网络与设备均使用替身。"""
 import unittest
+import tempfile
 from threading import Event
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
@@ -41,6 +42,67 @@ class FeedTests(unittest.TestCase):
             if "/base/" in url:return INDEX
             raise RuntimeError("unavailable")
         self.assertIn("lua",fetch_index(DeviceProfile("24.10.6","test"),fetch))
+
+    def test_tilde_version_filename_is_accepted(self):
+        from .openwrt.signal_package_feed import parse_packages_index, is_safe_filename
+        raw=("Package: libuci-lua\nVersion: 2025.01.20~16ff0bad-r1\n"
+             "Filename: libuci-lua_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk\n"
+             "Size: 8305\nSHA256sum: " + "a"*64 + "\n\n")
+        parsed=parse_packages_index(raw,"https://example/releases/24.10.5/packages/aarch64_cortex-a53/base/Packages")
+        self.assertIn("libuci-lua",parsed)
+        self.assertTrue(is_safe_filename("libuci-lua_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk"))
+
+    def test_fetch_plans_try_proxy_first_then_direct(self):
+        from .openwrt import signal_package_feed as feed
+        with patch.object(feed,"_proxy_candidates",return_value=["http://127.0.0.1:1081/"]):
+            plans=feed._attempt_plans()
+        self.assertEqual(plans[0][0],"http://127.0.0.1:1081/")
+        self.assertEqual(plans[-1][0],"直连")
+
+    def test_fetch_bytes_falls_back_to_direct_after_proxy_failure(self):
+        from .openwrt import signal_package_feed as feed
+        attempts=[]
+        class Response:
+            def __init__(self):self._done=False
+            def __enter__(self):return self
+            def __exit__(self,*exc):return False
+            def read(self,size):
+                if self._done:return b""
+                self._done=True;return b"payload"
+        class Opener:
+            def open(self,request,timeout=None):
+                attempts.append(1)
+                if len(attempts)==1:raise OSError("proxy blocked")
+                return Response()
+        with patch.object(feed,"_attempt_plans",return_value=[("proxy",object()),("直连",object())]), \
+                patch.object(feed.urllib.request,"build_opener",return_value=Opener()):
+            self.assertEqual(feed.fetch_bytes("http://example/"),b"payload")
+        self.assertEqual(len(attempts),2)
+
+    def test_no_proxy_configuration_still_allows_direct(self):
+        from .openwrt import signal_package_feed as feed
+        with patch.object(feed, "_proxy_candidates", return_value=[]):
+            plans = feed._attempt_plans()
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0][1].proxies, {})
+
+    def test_all_configured_proxies_precede_direct(self):
+        from .openwrt import signal_package_feed as feed
+        proxies = ["http://127.0.0.1:1081/", "http://127.0.0.1:1082/", "http://127.0.0.1:1083/"]
+        with patch.object(feed, "_proxy_candidates", return_value=proxies):
+            plans = feed._attempt_plans()
+        self.assertEqual([label for label, handler in plans[:-1]], proxies)
+        self.assertEqual(plans[-1][1].proxies, {})
+
+    def test_download_requires_complete_source(self):
+        from .openwrt import signal_package_feed as feed
+        with patch.object(feed,"fetch_index",return_value={}) as index, \
+                patch.object(feed,"resolve_closure",return_value=[]):
+            with tempfile.TemporaryDirectory() as folder:
+                paths=feed.download_profile_packages(
+                    feed.DeviceProfile("24.10.5","aarch64_cortex-a53"),set(),folder)
+        self.assertEqual(paths,[])
+        self.assertTrue(index.call_args.kwargs.get("require_complete"))
 
 
 class ClassificationTests(unittest.TestCase):

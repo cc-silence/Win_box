@@ -1,10 +1,13 @@
 """OpenWrt 抓包依赖展示分组。"""
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QLabel
+from PySide6.QtWidgets import QCheckBox, QLabel, QWidget
 
 from modules.common_widgets.sweep_button import SweepButton
 from modules.main_pages.packet_capture.ui_helpers import create_capture_card
+
+
+from .ui_features import PMKID_UI_VISIBLE
 
 
 class DependencySection:
@@ -47,7 +50,13 @@ class DependencySection:
             line.addWidget(checkbox)
             line.addStretch(1)
             line.addWidget(status)
-            self.layout.addLayout(line)
+            if key=="pmkid":
+                self.pmkid_row=QWidget(self.card)
+                self.pmkid_row.setLayout(line)
+                self.layout.addWidget(self.pmkid_row)
+                self.pmkid_row.setVisible(PMKID_UI_VISIBLE)
+            else:
+                self.layout.addLayout(line)
             checkbox.toggled.connect(lambda _checked, feature=key: action_callback(f"feature:{feature}"))
         self.install_button = self._make_button(
             "检查并安装抓包依赖", "install_dependencies",

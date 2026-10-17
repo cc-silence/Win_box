@@ -105,6 +105,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 build.clean_package_runtime_state()
                 (package / "config" / "capture").mkdir(parents=True, exist_ok=True)
                 archive = build.make_zip()
+                self.assertTrue(archive.name.startswith(f"WinBox_v{build.read_app_version()}_"))
                 build.verify_zip(archive)
                 with self.assertRaises(FileExistsError):
                     build.make_zip()

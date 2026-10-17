@@ -68,7 +68,7 @@ Maximize    最大化
         showInTaskbar="yes"
         singleInstance="yes"
         sysMenu="yes"
-        version="4.4.2"
+        version="4.4.3"
         windowState="normal"
     >
     <style>
@@ -1206,27 +1206,12 @@ Maximize    最大化
             var firewallScript = directoryPath + "/Script/" + "下载" + "/bin/ensure_direct_download_firewall.bat";
             if (!fso.FileExists(firewallScript)) { return; }
             try {
-                var shellApplication = new ActiveXObject("Shell.Application");
-                var elevatedCommand = "/d /s /c call \"" + firewallScript + "\" --elevated";
-                shellApplication.ShellExecute(cmd.ExpandEnvironmentStrings("%ComSpec%"), elevatedCommand, directoryPath, "runas", 0);
+                // 后台先检查；只有缺规则时由脚本请求提权，关闭窗口不删除规则。
+                var ensureCommand = "\"" + cmd.ExpandEnvironmentStrings("%ComSpec%") + "\" /d /s /c call \"" + firewallScript + "\"";
+                cmd.Run(ensureCommand, 0, false);
             } catch (error) {}
         }
 
-        function cleanupDirectDownloadFirewall() {
-            var firewallScript = directoryPath + "/Script/" + "下载" + "/bin/ensure_direct_download_firewall.bat";
-            if (!fso.FileExists(firewallScript)) { return; }
-            try {
-                var shellApplication = new ActiveXObject("Shell.Application");
-                var cleanupCommand = "/d /s /c call \"" + firewallScript + "\" --cleanup";
-                shellApplication.ShellExecute(cmd.ExpandEnvironmentStrings("%ComSpec%"), cleanupCommand, directoryPath, "runas", 0);
-            } catch (error) {}
-        }
-
-        window.onunload = function() {
-            if (isVirtualMachineMode) {
-                cleanupDirectDownloadFirewall();
-            }
-        };
         function collectConfig() {
             width = window.outerWidth;
             height =window.outerHeight;

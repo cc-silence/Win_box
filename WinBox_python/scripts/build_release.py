@@ -57,6 +57,10 @@ EDITABLE_RESOURCE_DIRS = ["images", "config", "themes", "bin", "user_scripts"]
 # 发布包必须存在的关键文件。新增强依赖资源时同步加到这里。
 REQUIRED_PATHS = [
     PACKAGE_DIR / "WinBox.exe",
+    PACKAGE_DIR / "bin" / "router_terminal" / "winbox_terminal.dll",
+    PACKAGE_DIR / "bin" / "router_terminal" / "build-manifest.json",
+    PACKAGE_DIR / "bin" / "router_terminal" / "kodoterm-LICENSE.txt",
+    PACKAGE_DIR / "bin" / "router_terminal" / "libvterm-LICENSE.txt",
     RESOURCES_DIR / "WinBoxScriptHost.exe",
     RESOURCES_DIR / "icon.ico",
     PACKAGE_DIR / "config" / "settings.ini",
@@ -436,6 +440,8 @@ def verify_required_paths() -> None:
     """
 
     verify_no_removed_resources(p.relative_to(PACKAGE_DIR) for p in PACKAGE_DIR.rglob("*"))
+    from scripts.native_terminal_assets import verify_native_terminal
+    verify_native_terminal(PACKAGE_DIR, ROOT_DIR)
     log("verify required files")
     missing = [path for path in REQUIRED_PATHS if not path.exists()]
     if missing:
@@ -1001,18 +1007,23 @@ def package_size_mb() -> float:
     return total / 1024 / 1024
 
 
+def read_app_version() -> str:
+    """只读解析入口版本，不导入或启动界面。"""
+    tree = ast.parse((ROOT_DIR / "main.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "APP_VERSION" for t in node.targets):
+            version = ast.literal_eval(node.value)
+            if isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+(?:[_-][A-Za-z0-9]+)*", version):
+                return version
+            break
+    raise BuildError("Invalid or missing APP_VERSION in main.py.")
+
+
 def make_zip(compresslevel=9) -> Path:
-    """把 dist/WinBox 完整发布目录压缩为 ZIP。
-
-    文件名沿用历史约定 ``WinBox_YYYYMMDD_HHmm.zip``（精确到分钟），例如
-    WinBox_20260910_1735.zip；同分钟重名时拒绝覆盖已有交付。
-
-    返回值：生成的 ZIP 文件路径。
-    副作用：在 dist/ 生成 WinBox_<时间戳>.zip。
-    """
+    """将完整发布目录压缩；文件名含入口版本及分钟时间，拒绝覆盖既有交付。"""
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
-    zip_path = DIST_DIR / f"WinBox_{stamp}.zip"
+    zip_path = DIST_DIR / f"WinBox_v{read_app_version()}_{stamp}.zip"
     log(f"create delivery zip: {zip_path.name}")
     archive_root = APP_NAME
     count = 0
@@ -1035,6 +1046,8 @@ def verify_zip(zip_path: Path) -> None:
     副作用：无，只读取 ZIP 内容。
     """
 
+    if not re.fullmatch(r"WinBox_v" + re.escape(read_app_version()) + r"_\d{8}_\d{4}\.zip", zip_path.name):
+        raise BuildError("ZIP filename version differs from APP_VERSION.")
     log("verify delivery zip integrity")
     try:
         with zipfile.ZipFile(zip_path) as archive:

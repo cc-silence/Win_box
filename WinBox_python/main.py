@@ -7,7 +7,7 @@ if __name__ == "__main__":
     freeze_support()
 
 # 应用版本号（唯一真相源）：改这里一处，界面底部标签和打包后 exe 文件属性版本一起变。
-APP_VERSION = "2.0.2_alpha"
+APP_VERSION = "2.0.3_alpha"
 from pathlib import Path
 from scripts.python_script_host import SCRIPT_HOST_ARG, run_python_script_from_cli
 

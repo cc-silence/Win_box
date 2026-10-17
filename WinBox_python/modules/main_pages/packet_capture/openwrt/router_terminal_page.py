@@ -5,7 +5,7 @@ import posixpath
 from pathlib import Path
 from PySide6.QtCore import QObject, Signal, Slot, QUrl, Qt, QPoint
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QApplication
+from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QLineEdit,QApplication,QFileDialog,QSizePolicy
 from modules.config_manager import BASE_DIR
 from modules.ui_scale_manager import UiScaleManager
 from modules.common_widgets.common_dialogs import ConfirmDialog, MessageDialog
@@ -92,11 +92,15 @@ class RouterTerminalPage(QWidget):
         self.light_theme=False
         self._font_size=14
         self._has_selection=False
+        self._failure_detail=""
+        self._export_service=None
         self._applied_terminal_theme=None
         layout=QVBoxLayout(self);layout.setContentsMargins(0,0,0,0);layout.setSpacing(8)
         row=QHBoxLayout()
         self.status=QLabel("请先登录路由器，进入本页后连接终端。",self)
         self.status.setObjectName("captureDescription")
+        # 允许状态文字压缩，避免长失败原因把整页最小宽度顶到 950+，窄窗口时被强制撑宽。
+        self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         row.addWidget(self.status,1)
         self.connect_button=create_page_text_button(self,"连接终端","只新建终端通道，不重跑上一条命令。")
         self.connect_button.clicked.connect(self.enter)
@@ -104,7 +108,9 @@ class RouterTerminalPage(QWidget):
         self.close_button.clicked.connect(self.close_terminal)
         self.clear_button=create_page_text_button(self,"清空屏幕","只清除本地显示，不向路由器发送命令。")
         self.clear_button.clicked.connect(lambda:self.control(action="clear"))
-        for button in (self.connect_button,self.close_button,self.clear_button):row.addWidget(button)
+        self.export_button=create_page_text_button(self,"导出诊断","导出终端诊断信息（不含终端内容），便于反馈排查。")
+        self.export_button.clicked.connect(self.export_diagnostics)
+        for button in (self.connect_button,self.close_button,self.clear_button,self.export_button):row.addWidget(button)
         self.copy_button=create_page_icon_button(self,str(BASE_DIR/"images/icons/cil-clone.png"),"复制选中的终端文字")
         self.paste_button=create_page_icon_button(self,str(BASE_DIR/"images/icons/cil-clipboard.png"),"粘贴剪贴板内容；多行命令会先确认")
         self.copy_button.clicked.connect(lambda:self.control(action="copy"))
@@ -138,6 +144,7 @@ class RouterTerminalPage(QWidget):
         self.bridge=TerminalBridge(self)
         service.output.connect(self.bridge.output)
         service.statusChanged.connect(self._status)
+        service.failureDetail.connect(self._failure_detail_changed)
         service.owner.openwrtSnapshotChanged.connect(self._connection_changed)
         self._status(service.state)
 
@@ -146,29 +153,13 @@ class RouterTerminalPage(QWidget):
 
     def _load_view(self):
         if self.view:return
-        resource=BASE_DIR/"images/router_terminal/terminal.html"
-        if not resource.is_file():raise FileNotFoundError(str(resource))
-        from PySide6.QtWebEngineWidgets import QWebEngineView
-        from PySide6.QtWebEngineCore import QWebEnginePage,QWebEngineSettings,QWebEngineProfile
-        from PySide6.QtWebChannel import QWebChannel
-        class LocalPage(QWebEnginePage):
-            def acceptNavigationRequest(inner,url,kind,main):
-                return url==QUrl.fromLocalFile(str(BASE_DIR/"images/router_terminal/terminal.html"))
-            def createWindow(inner,kind):return None
-        self.view=QWebEngineView(self)
-        self.view.setContextMenuPolicy(Qt.NoContextMenu)
-        profile=QWebEngineProfile(self)
-        self._profile=profile
-        page=LocalPage(profile,self.view);self.view.setPage(page)
-        page.setBackgroundColor(Qt.transparent)
-        channel=QWebChannel(page);channel.registerObject("bridge",self.bridge);page.setWebChannel(channel)
-        page.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls,False)
-        page.settings().setAttribute(QWebEngineSettings.LocalStorageEnabled,False)
-        page.settings().setAttribute(QWebEngineSettings.JavascriptCanOpenWindows,False)
+        from modules.terminal_widgets.native_view import NativeTerminalView
+        self.view=NativeTerminalView(self.bridge,self)
         self.placeholder.hide();self.layout_root.addWidget(self.view,1)
-        self.view.setUrl(QUrl.fromLocalFile(str(BASE_DIR/"images/router_terminal/terminal.html")))
+        self.bridge.ready()
 
     def enter(self):
+        self._failure_detail=""
         try:
             self._load_view()
         except (ImportError, OSError):
@@ -205,7 +196,9 @@ class RouterTerminalPage(QWidget):
         if state=='connected' and not persistent:
             note=('会话保留支持已安装。下次连接终端时启用，当前脚本不会自动迁移。' if self._session_support_installed else
                   '可正常输入命令。当前为普通终端，断线后脚本可能停止；可选安装会话保留支持。')
-        elif state in {'failed','disconnected','close_failed'}:
+        elif state=='failed':
+            note="终端连接失败："+(self._failure_detail or "请检查路由器登录状态后重试。")
+        elif state in {'disconnected','close_failed'}:
             note=labels[state]
         if state=='connected' and mode=='plain_unavailable':
             note='会话保留工具检测未通过，已打开普通终端，可正常输入命令。断线后脚本可能停止。'
@@ -219,7 +212,10 @@ class RouterTerminalPage(QWidget):
             self.install_button.setVisible(True);self.install_button.setEnabled(False)
             self.install_button.setText('安装中')
 
-        self.status.setText(prefix+labels.get(state,"终端输入队列已满，请稍后再试"))
+        label=labels.get(state,"终端输入队列已满，请稍后再试")
+        if state=='failed' and self._failure_detail:label="终端连接失败："+self._failure_detail
+        self.status.setText(prefix+label)
+        self.status.setToolTip(label)
         self.connect_button.setText("重新连接终端" if state in {"failed","disconnected","closed"} else "连接终端")
         self.connect_button.setEnabled(self.service.ssh.connected and not self.service.active)
         self.close_button.setEnabled(self.service.active)
@@ -275,6 +271,89 @@ class RouterTerminalPage(QWidget):
             '将安装 tmux 及其必需依赖。不替换 SSH 服务。脚本在断线后继续运行，重连可恢复当前画面。路由器重启后会话不保留。',self,
             yes_text='安装').exec()==ConfirmDialog.Accepted:
             dependency.install_async({'terminal':True},scope='terminal')
+
+    def _failure_detail_changed(self,reason):
+        """接收服务转发的失败原因；正处失败态时刷新可见文字。"""
+        self._failure_detail=str(reason or "")
+        if self.service.state=='failed':self._status('failed')
+
+    def _diagnostic_entries(self):
+        """终端诊断文字；只含状态与原因，不含终端内容或命令。"""
+        items=getattr(getattr(self.service.owner,'openwrt_snapshot',None),'dependencies',()) or ()
+        support=next((item for item in items if getattr(item,'key','')=='terminal'),None)
+        state=getattr(getattr(support,'state',None),'value','unknown')
+        entries = [
+            ("路由器终端诊断","info"),
+            (f"设备型号：{self._device_name or '未知'}","info"),
+            (f"终端状态：{self.service.state}","info"),
+            (f"会话模式：{getattr(self.service,'session_mode','unknown')}","info"),
+            (f"失败原因：{self._failure_detail or '无'}","info"),
+            (f"会话保留支持：{state}；{getattr(support,'detail','') or '无'}","info"),
+        ]
+
+        history=getattr(self.service,'history_diagnostic','')
+        if history:entries.append((history,'warning'))
+        return entries
+
+    def export_diagnostics(self):
+        """导出终端诊断 ZIP；复用公共日志导出，含 router-info.json，不含终端内容。"""
+        from modules.common_widgets.common_dialogs import MessageDialog
+        from modules.config_manager import user_downloads_dir
+        from modules.display_privacy import Masker
+        from modules.log_services import LogExportService, build_export_filename
+        owner=self.window() or self
+        runtime=getattr(self.window(),'runtime',None)
+        if runtime is not None:
+            if getattr(runtime,'_exiting',False):return
+            service=runtime.log_export_service
+        else:
+            service=getattr(owner,'log_export_service',None)
+            if service is None:
+                service=LogExportService(owner);owner.log_export_service=service
+        if service.active:
+            MessageDialog('导出终端诊断','已有日志正在导出，请等待完成。',owner).exec();return
+        picked,_=QFileDialog.getSaveFileName(owner,'导出终端诊断',
+            str(user_downloads_dir()/build_export_filename('router-terminal')),'ZIP (*.zip)')
+        if not picked:return
+        from modules.capture_services.openwrt.diagnostic_context import router_context_json
+        masker=Masker()
+        try:
+            router_context=router_context_json(self.service.owner.openwrt_snapshot,masker)
+        except Exception as exc:
+            MessageDialog('导出终端诊断','无法获取当前路由器诊断信息：'+str(exc),owner).exec();return
+        self._export_service=service
+        service.completed.connect(self._export_completed)
+        service.failed.connect(self._export_failed)
+        version_label=getattr(getattr(self.window(),'ui',None),'version',None)
+        version=version_label.text().lstrip('v') if version_label is not None else ''
+        started=service.start(destination=picked,category='router-terminal',
+            entries=self._diagnostic_entries(),masker=masker,router_context=router_context,app_version=version)
+        if not started:
+            self._export_teardown()
+            MessageDialog('导出终端诊断','另一个导出任务已开始，请等待完成后重试。',owner).exec()
+
+    def _export_completed(self,result):
+        from modules.common_widgets.common_dialogs import MessageDialog
+        if getattr(getattr(self.window(),'runtime',None),'_exiting',False):return
+        window=self.window() or self
+        self._export_teardown()
+        MessageDialog('导出终端诊断完成','已导出到：\n'+str(result.get('zip_path','')),window).exec()
+
+    def _export_failed(self,reason):
+        from modules.common_widgets.common_dialogs import MessageDialog
+        if getattr(getattr(self.window(),'runtime',None),'_exiting',False):return
+        window=self.window() or self
+        self._export_teardown()
+        MessageDialog('导出终端诊断失败',str(reason)+'\n请检查目录权限和磁盘空间。',window).exec()
+
+    def _export_teardown(self):
+        """断开本次导出订阅，避免共享导出服务上残留页面槽。"""
+        service=self._export_service
+        if service is None:return
+        for signal,slot in ((service.completed,self._export_completed),(service.failed,self._export_failed)):
+            try:signal.disconnect(slot)
+            except (TypeError,RuntimeError):pass
+        self._export_service=None
 
     def _dependency_changed(self,task):
         if task is None or task.group!='terminal':return
@@ -339,7 +418,7 @@ class RouterTerminalPage(QWidget):
             self.control(action="theme",fontSize=value[0],light=value[1])
 
     def dispose(self):
-        """活动会话由常驻机制保护页面；这里只解除页面订阅和本地 WebChannel。"""
+        """活动会话由常驻机制保护页面；这里只解除页面订阅和本地原生控件。"""
         dependency=getattr(self.service.owner,'dependency_service',None)
         if dependency is not None:
             dependency.taskChanged.disconnect(self._dependency_changed)
@@ -349,11 +428,11 @@ class RouterTerminalPage(QWidget):
             self._install_dialog.finish(True);self._install_dialog=None
         self.service.output.disconnect(self.bridge.output)
         self.service.statusChanged.disconnect(self._status)
+        self.service.failureDetail.disconnect(self._failure_detail_changed)
         self.service.owner.openwrtSnapshotChanged.disconnect(self._connection_changed)
+        self._export_teardown()
         if self.view:
-            self.view.page().setWebChannel(None)
-            self.view.page().deleteLater()
+            self.view.dispose()
             self.view.deleteLater()
             self.view=None
             self.ready=False
-            self._profile.deleteLater()

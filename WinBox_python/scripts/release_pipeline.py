@@ -18,7 +18,7 @@ def source_inventory(build):
     """返回构建输入的路径、大小和纳秒时间，用于检测构建期间的修改。"""
     result = {}
     for name in ("main.py", "WinBox.spec", "requirements-build.txt", "icon.ico",
-                 "modules", "scripts", *build.EDITABLE_RESOURCE_DIRS):
+                 "modules", "scripts", "native/router_terminal", *build.EDITABLE_RESOURCE_DIRS):
         base = build.ROOT_DIR / name
         for path in ([base] if base.is_file() else base.rglob("*")):
             relative = path.relative_to(build.ROOT_DIR)
@@ -114,7 +114,7 @@ def run(build, argv=None):
     intermediate_dir.mkdir(parents=True, exist_ok=True)
     report = logs_dir / f"build_{started:%Y%m%d_%H%M%S}_{os.getpid()}.json"
     log_path = report.with_suffix(".log")
-    state = dict(pid=os.getpid(), started=started.isoformat(),
+    state = dict(pid=os.getpid(), app_version=build.read_app_version(), started=started.isoformat(),
                  deadline=(started + timedelta(minutes=30)).isoformat(),
                  command=[sys.executable, "scripts/build_release.py", *(sys.argv[1:] if argv is None else argv)],
                  log=str(log_path), status="running", options=vars(args), phases=[])

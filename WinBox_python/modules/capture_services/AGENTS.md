@@ -1,5 +1,54 @@
 # OpenWrt 抓包专项规则
 
+### 2026-10-17 apk（25.12+）离线代下载 · 阶段二：路由器侧编排与接线
+
+- 新增 `openwrt/apk_offline.py`（`ApkOfflineInstaller`，回调注入、不直接连设备）：上传官方 `packages.adb`（target + base/packages/luci）→ 写 `/tmp/winbox-apk/repos.list` → `apk add --simulate --allow-untrusted --repositories-file <清单>` 解析依赖计划（只接受 `Installing`，卸载/替换一律拒绝）→ PC 按计划下载 `.apk`（对照官方 sha256）→ 传回各自 feed 目录 → `apk add --allow-untrusted --repositories-file <清单>` 本地安装 → `rm -rf /tmp/winbox-apk`。feed 名走白名单，防拼接越界。
+- `apk_package_feed` 增补：`ApkPackage.feed`、`adb_sources`（目标级 + 架构级三源，主源在前）、`download_adb_files`（镜像兜底，任一 feed 全失败即报真实原因）。
+- 接线：`dependency_manager._install_offline` 增加 apk 分支 `_install_offline_apk`（上传优先 SFTP，失败回命令通道分片，与 opkg 离线一致）；`signal_manager.install_offline` 增加 apk 分支（按 `SIGNAL_PACKAGES`，上传走 SFTP）。
+- 验收：新增 `test_apk_offline` 4 项、`test_apk_package_feed` 15 项；apk 相关 + 关联回归共 **301 项全过**；7 个改动文件 `py_compile`、UTF-8 零乱码、`git diff --check` 通过。`test_openwrt_portability` 原「apk 离线必须直接失败」用例已按新行为改写为「委托 ApkOfflineInstaller」。
+- 既有失败（与本轮无关，相关文件均无工作树改动，供以后免重查）：`test_capture_basics` 4 项（ActiveNoticeTests mock）、`test_idle_radio` 1 项（`entry=1`，走 `capture_pmkid` 空射频拒绝路径，后端/策略文件未改）、`test_cache_cleanup` 1 项（`resident_runtime._finish_exit`）。
+- 边界：未连真机。apk 真机行为待验收——索引签名校验、`--repositories-file` 指向本地索引文件的形式、`--simulate` 实机输出、本地目录当仓库、以及 `--allow-untrusted` 是否需同时放宽索引校验。
+
+### 2026-10-17 apk（25.12+）离线代下载 · 阶段一：PC 侧源解析与下载
+
+- 新增 `openwrt/apk_package_feed.py`（纯 PC 侧、不依赖 Qt）：`normalize_apk_profile` 只接受 apk 并拒绝 SNAPSHOT/不安全档案（含 `..`）；`index_sources` 展开架构级 `base/packages/luci` 的 `index.json`（主源 + 归档兜底）；`merge_index` 合并且同类首源优先、`require_complete` 时带真实原因报错；`package_filename` 固定 `<name>-<version>.apk`（允许 `~`）；`fetch_sha256sums` 解析官方 `<sha> *<feed>/<file>`；`download_apk_packages` 逐包对照官方 sha256（缺哈希即拒）并复用 `signal_package_feed.fetch_bytes`（直连优先→代理回退）；`parse_simulate_plan` 只接受 `Installing`，出现卸载/替换一律拒绝。
+- 设计依据（官方，非猜测）：apk JSON 索引只有「包名→版本」，**无依赖无哈希**；`packages.adb` 是二进制（头部 `ADBd`）；apk 仓库位置**可为本地目录**；`--simulate` 输出 `(i/N) Installing name (ver)` 且只读不联网；本地装需 `--allow-untrusted`，并加 `--repositories-file /dev/null` 防联网。故离线流程定为：**PC 传官方索引 → 路由器 `apk --simulate` 算依赖闭包 → PC 按清单下载 `.apk` → 传回本地仓库安装**。
+- 已核实 25.12/aarch64_cortex-a53 官方源含 `lua`、`libuci-lua`、`libubus-lua`、`luci-lib-jsonc`、`tmux`、`aircrack-ng`、`hcxdumptool 6.3.4`、`reaver` → **信号管理与终端在 apk 固件上仍可安装**。
+- 验收：新增 `test_apk_package_feed` 15 项离线单测通过；真实联网自检通过——合并索引 8902 包、`sha256sums` 9891 条、真实下载 `tmux`+`lua`+`libuci-lua`+`libubus-lua`+`luci-lib-jsonc` 共 5 个 `.apk` 且 sha256 全部通过（经代理）。
+- 待做（阶段二）：路由器侧 `apk --simulate` 规划命令与本地仓库安装命令；接入 `dependency_manager.install_all` 与 `signal_manager` 的 apk 分支；apk 下的失败提示与清理；真机验收。
+
+### 2026-10-17 目标机型平台核实（官方来源，免重复查）
+
+- 起因：上一轮按记忆给出机型平台判断，其中「24.10 用 apk」**错误**。已按 OpenWrt 官方 Techdata 与 `downloads.openwrt.org` 的 `profiles.json` 复核；以后按本条为准，不要再凭记忆推断。
+- **包管理器（关键）**：OpenWrt **24.10 及更早 = opkg**；**25.12 起 = apk**（官方公告「24.10 uses OPKG only, APK not supported」；wiki「25.12 and newer uses apk」）。本批设备的「当前支持版本」多已到 25.12.x，即**升级后就是 apk**。
+- 机型表（`profiles.json` 实测架构值）：
+  - 红米 AX6000、TP-Link XDR6088：mediatek/filogic · **aarch64_cortex-a53** · MT7986AV · mt76 · 512MB/128MB
+  - 红米 AX6S：mediatek/**mt7622** · **aarch64_cortex-a53** · MT7622B+MT7915E · mt76 · 256MB/128MB
+  - 捷稀 Q30 Pro、安博通 ASR3000：mediatek/filogic · **aarch64_cortex-a53** · MT7981(B) · mt76 · 256MB/128MB（Q30 的 OpenWrt 支持版本是 **Pro**）
+  - 小米/红米 AC2100、小米路由器 3 Pro(R3P)、网件 R6220：ramips/mt7621 · **mipsel_24kc** · MT7621 · mt76
+  - 大麦 DW33D：ath79/**nand** · **mips_24kc** · **QCA9558-AT4A（单核 720MHz）** · **256MB RAM** · 闪存为 **16MB + 128MB NAND**；无线硬件 QCA9558 + QCA9880，支持 2.4GHz/5GHz，具体驱动和可用空间以实机探测为准。来源：[OpenWrt 官方硬件资料](https://openwrt.org/toh/hwdata/domywifi/domywifi_dw33d)。此条替代原先 QCA9531/650MHz 的错误记录，不代表 WinBox 全功能已通过该机型真机验收。
+  - 网件 R8000：bcm53xx/generic · **arm_cortex-a9** · BCM4709A0 + **Broadcom BCM43602**（brcmfmac）
+  - 架构参考值：filogic 与 mt7622 = aarch64_cortex-a53；mt7621 = mipsel_24kc；bcm53xx = arm_cortex-a9；ath79 = mips_24kc；24.10 的 `default_packages` 无 apk。
+- 由此确认的风险（对应现有代码门禁）：
+  1. **apk（25.12+）无 PC 代下载**：`signal_package_feed.normalize_profile` 直接拒绝 apk；`package_manager.local_install` 仅 opkg；`compare_opkg_versions` 依赖 `opkg`。→ 25.12 路由器无网时装不了依赖（信号/终端/hcxdumptool），为最高优先级待办。
+  2. 随包静态工具 `bundled_compatible_tool.match_bundled_tool` 仅 23.05.5 / mediatek-filogic / aarch64_cortex-a53 / opkg；**mipsel/mips/arm 机型永不命中**，23.05.5 之外版本也不命中。
+  3. **Broadcom（R8000）brcmfmac 无 monitor/注入** → 扫描/定向/PMKID/WPS 应提前禁用并说明，不让用户空试。
+  4. 安装依赖前按实机剩余空间、固件分区和内核能力判断，不得再将 DW33D 笼统列为“小闪存机型”。6.3.x 工具与老固件的兼容性仍需验证；6.2.4 依赖 WEXT，内核缺少该接口时不能运行。
+  5. 信号管理依赖 `lua`/`libuci-lua`/`libubus-lua`/`luci-lib-jsonc`：24.10 opkg 源实测可下；**25.12 源是否仍提供 Lua 版待核**。
+  6. 原厂固件（小米/TP-Link/网件原厂、ASR3000 原厂 MTK SDK 改版）无 OpenWrt 字段 → 必须先刷 OpenWrt，否则识别失败、功能不可用。
+- 建议顺序：①补 apk 代下载；②静态工具扩架构或改为运行时按源安装；③无线能力预检（驱动级）；④依赖前闪存预检。
+
+### 2026-10-17 信号/终端依赖安装与终端失败可见性
+
+- [x] 反馈包 `2-信号管理` / `6-路由器终端` 定案：两条都是给路由器装依赖失败。设备为小米 AX9000 / OpenWrt 24.10.5 / aarch64_cortex-a53，路由器无网；信号缺 `lua`/`libuci-lua`/`libubus-lua`/`luci-lib-jsonc`，终端缺 `tmux`。核对官方 24.10.5/aarch64 源：所需包**全都存在**（不是没包）。本机实测：走系统代理下载索引 1.1 秒成功，直连报 `WinError 10013` 被拒——根因是 PC 侧下载**没接 WinBox 代理**。
+- [x] 下载器 `signal_package_feed.fetch_bytes` 改为「直连优先，直连不通再按一级→二级→系统代理重试」；显式 `ProxyHandler` 阻断 urllib 在 Windows 回退读注册表代理，保证“直连”是真直连。读取超时（此前裸 `TimeoutError` 冲出、不换镜像、原文外泄）纳入通道失败重试，全部失败才报「下载失败（直连与代理均不可用：…）」。同一函数被 PMKID 兼容工具下载共用，一并受益。
+- [x] `download_profile_packages` 解析索引改 `require_complete=True`：源没下全时直接报软件源读取失败的真实原因，不再误报成「依赖缺失或版本条件未满足：libuci-lua」。
+- [x] 包名解析根因（自检时真实联网取得）：`_SAFE_FILENAME` 白名单不含 `~`，而 24.10.5 的 `libuci-lua`/`libubus-lua`/`luci-lib-jsonc` 文件名版本号带 `~`（如 `libuci-lua_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk`），被**静默丢弃**——base 697 个 stanza 只解析出 622 个，这才是「缺 libuci-lua」的直接原因。白名单加入 `~`（不是路径分隔或 shell 元字符，不削弱越界防护）。实测 24.10.5/aarch64 合并索引由 5116 恢复到 **8881**，四个信号包与 `tmux` 均可解析；**真实联网端到端下载四个信号包与 `tmux` 成功且 sha256 通过**。新增 `~` 文件名接受用例。
+- [x] 终端失败可见性：`TerminalWorker` 增加 `detail` 信号，按阶段（检测会话保留工具/读取终端历史/打开终端通道/读取终端输出）给出可读原因；`RouterTerminalService.failureDetail` 转发；终端页状态与提示显示「终端连接失败：<原因>」，不再是误导性的「请检查路由器登录状态」。新增「导出诊断」按钮，复用公共 `LogExportService`（含 router-info.json，不含终端内容）。
+- [x] 截图自检（离屏 grab + 看图）发现终端页最小宽度 951px（长失败原因把状态标签顶到 519，加按钮 ≈432），窄窗口 760 被强制撑宽。状态标签改 `QSizePolicy.Ignored` 可压缩并同步 tooltip，最小宽度降到 432，760 正常放下；完整原因仍在下方可换行的说明区显示。亮/暗 × 760/1140 四张截图核对：按钮不重叠不裁切。
+- [x] 回归：终端/下载/信号安装/兼容持久/可移植 101 项、兼容工具/兼容性/路由管理/依赖分组/日志上下文 148 项全过；余 1 项既有基线错误 `test_cache_cleanup.test_exit_hook...`（`resident_runtime._finish_exit` 缺 `_log_export_service`，该文件与测试均无工作树改动，与本轮无关）。新增用例：直连优先、失败回退代理、索引完整性、终端失败原因、页面显示原因。5 文件 `py_compile`、UTF-8 零乱码、`git diff --check` 通过。
+- 边界：未连真机。终端失败**确切卡在哪一步**仍待用户重开拿新原因定案（原实现把异常吞成“失败”是本次补上的可观测性缺口）；代理回退对其它下载路径的复用未逐一回归。须重开 WinBox 后复测信号依赖安装与终端。
+
 ### 2026-10-15 手动采集处理流水线与自动功能撤下
 
 - [x] 用户本次要求取代此前自动抓包约定：移除自动按钮、专属设置卡、动作路由及常驻服务装配；配置标准化丢弃 auto_parallel_radios。保留手动勾选后的单目标/批量采集、轮次和 PMKID。旧自动模块保留为不接线代码，不再从产品入口装配或启动。

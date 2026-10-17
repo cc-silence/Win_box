@@ -9,12 +9,19 @@ import re
 import hashlib
 import urllib.request
 import urllib.error
+import urllib.parse
+import socket
+import ssl
+import errno
 from dataclasses import dataclass
 from pathlib import Path
 from functools import wraps
 from threading import RLock, local
 import logging
 import inspect
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from .dependency_resolution import InstalledPackages, resolve_packages
 
@@ -22,6 +29,30 @@ from modules.platform_services.owned_cache import checked_path, delete_inventory
 
 _cache_lock = RLock()
 _cache_transaction = local()
+
+_download_state = ContextVar("openwrt_download_state", default=None)
+_ROUTE_TIMEOUT = 5.0
+
+
+@contextmanager
+def download_session(message=None):
+    """同一安装任务复用成功线路；嵌套调用共享、结束即释放。"""
+    if _download_state.get() is not None:
+        yield
+        return
+    token = _download_state.set({"preferred": None, "message": message, "unavailable": {}})
+    try:
+        yield
+    finally:
+        _download_state.reset(token)
+
+
+def _download_message(text, level="info"):
+    """使用当前任务回调播报，不保留页面或代理地址。"""
+    state = _download_state.get()
+    if state is not None and state["message"] is not None:
+        state["message"](text, level)
+
 
 
 def offline_cache_transaction(verified):
@@ -38,7 +69,8 @@ def offline_cache_transaction(verified):
             receipts = []
             _cache_transaction.receipts = receipts
             try:
-                result = function(*args, **kwargs)
+                with download_session(tell):
+                    result = function(*args, **kwargs)
                 if verified(result):
                     empty_candidates = set()
                     for root, path, info in receipts:
@@ -77,7 +109,9 @@ _MAX_INDEX_BYTES = 8 * 1024 * 1024
 _MAX_PACKAGE_BYTES = 16 * 1024 * 1024
 _MAX_TOTAL_BYTES = 64 * 1024 * 1024
 _SAFE_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
-_SAFE_FILENAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\+\-]*\.ipk")
+# OpenWrt 包文件名里的版本可能带 `~`（如 libuci-lua_2025.01.20~16ff0bad-r1_...ipk），
+# 必须允许；`~` 不是路径分隔或 shell 元字符，不削弱越界防护。
+_SAFE_FILENAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\+\-~]*\.ipk")
 _SHA256 = re.compile(r"[a-fA-F0-9]{64}")
 
 
@@ -203,30 +237,149 @@ def resolve_closure(index, wanted=_WANTED, installed=frozenset(), version_check=
     return resolve_packages(index, wanted, installed, version_check)
 
 
-def fetch_bytes(url, timeout=60, cancel_event=None, limit=_MAX_INDEX_BYTES):
-    """拉取远程文件；分块限长，取消事件置位即停。"""
-    if cancel_event is not None and cancel_event.is_set():
-        raise RuntimeError("下载已取消。")
-    request = urllib.request.Request(url, headers={"User-Agent": "WinBox-offline/1.0"})
+def _proxy_candidates():
+    """返回依次尝试的代理地址（一级→二级→系统），去重；读取失败按无代理处理。
+
+    只读 WinBox 代理配置与系统代理，不改环境变量；取不到时返回空列表，
+    模块仍可离线单测。导入放在函数内，避免无代理环境下牵连配置模块。
+    """
+    urls = []
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            if getattr(response, "status", 200) != 200:
-                raise RuntimeError(f"下载失败：HTTP {getattr(response, 'status', '?')}。")
-            chunks = []
-            received = 0
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise RuntimeError("下载已取消。")
-                block = response.read(256 * 1024)
-                if not block:
-                    break
-                received += len(block)
-                if received > limit:
-                    raise RuntimeError("下载内容超过上限，已中止。")
-                chunks.append(block)
-            return b"".join(chunks)
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"下载失败：{exc.reason}。") from None
+        from modules.network_policy import (
+            winbox_primary_http_url, winbox_secondary_http_url, system_proxy_url,
+        )
+    except Exception:
+        return urls
+    for getter in (winbox_primary_http_url, winbox_secondary_http_url, system_proxy_url):
+        try:
+            url = str(getter() or "").strip()
+        except Exception:
+            url = ""
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+def _attempt_plans():
+    """下载通道顺序：一级→二级→系统代理，代理不通再直连。
+
+    直连用空 ProxyHandler 阻断 urllib 在 Windows 上回退读系统代理，保证“直连”是真的直连。
+    """
+    plans = []
+    for proxy in _proxy_candidates():
+        plans.append((proxy, urllib.request.ProxyHandler({"http": proxy, "https": proxy})))
+    plans.append(("直连", urllib.request.ProxyHandler({})))
+    return plans
+
+
+def _route_key(label, url):
+    """代理故障按入口隔离，直连故障按目标隔离。"""
+    target = urllib.parse.urlsplit(url)
+    return (label, target.netloc if label == "直连" else "")
+
+
+def _route_description(label, url):
+    """只显示主机和端口，不显示代理账号、密码或路径。"""
+    direct = label == "直连"
+    parsed = urllib.parse.urlsplit(url if direct else label)
+    host = parsed.hostname or "未知地址"
+    try:
+        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    except ValueError:
+        port = '?'
+    return f"{'直连' if direct else '代理'}（{host}:{port}）"
+
+
+def _connection_error(exc):
+    reason = getattr(exc, "reason", exc)
+    code = getattr(reason, "winerror", None) or getattr(reason, "errno", None)
+    return reason, code
+
+
+def _reason_text(exc):
+    """将网络错误分类为可读原因，不泄露代理凭据。"""
+    reason, code = _connection_error(exc)
+    if code in (10061, errno.ECONNREFUSED):
+        return "连接被拒绝；若为本机代理，请启动代理并核对端口"
+    if code in (10013, errno.EACCES, errno.EPERM):
+        return "电脑系统拒绝网络连接；请检查防火墙或安全软件规则"
+    if isinstance(reason, socket.gaierror):
+        return "域名解析失败；请检查 DNS 或代理地址"
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return "安全证书校验失败；请检查系统时间和网络证书"
+    if isinstance(reason, TimeoutError):
+        return "加密连接协商超时" if 'handshake' in str(reason).lower() else "连接或读取响应超时"
+    return f"网络连接失败（{type(reason).__name__}，错误码 {code}）"
+
+
+def _read_body(response, limit, cancel_event, deadline):
+    """分块限长读取，每次读取前后核对取消和整体期限。"""
+    chunks = []
+    received = 0
+    read = getattr(response, "read1", response.read)
+    while True:
+        _check_cancel(cancel_event)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Download deadline exceeded")
+        block = read(256 * 1024)
+        _check_cancel(cancel_event)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Download deadline exceeded")
+        if not block:
+            break
+        received += len(block)
+        if received > limit:
+            raise RuntimeError("下载内容超过上限，已中止。")
+        chunks.append(block)
+    return b"".join(chunks)
+
+
+@download_session()
+def fetch_bytes(url, timeout=60, cancel_event=None, limit=_MAX_INDEX_BYTES):
+    """短等待切换线路，任务内优先复用成功线路；timeout 限制本次请求总预算。"""
+    _check_cancel(cancel_event)
+    deadline = time.monotonic() + max(0, float(timeout))
+    request = urllib.request.Request(url, headers={"User-Agent": "WinBox-offline/1.0"})
+    state = _download_state.get()
+    plans = list(_attempt_plans())
+    preferred = state["preferred"]
+    plans.sort(key=lambda plan: plan[0] != preferred)
+    errors = []
+    for position, (label, handler) in enumerate(plans):
+        _check_cancel(cancel_event)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        key = _route_key(label, url)
+        route = _route_description(label, url)
+        if key in state["unavailable"]:
+            errors.append(state["unavailable"][key])
+            continue
+        try:
+            with urllib.request.build_opener(handler).open(
+                    request, timeout=min(_ROUTE_TIMEOUT, remaining)) as response:
+                status = getattr(response, "status", 200)
+                if status != 200:
+                    raise RuntimeError(f"下载失败：HTTP {status}。")
+                payload = _read_body(response, limit, cancel_event, deadline)
+            state["preferred"] = label
+            return payload
+        except RuntimeError:
+            raise
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"下载失败：HTTP {exc.code}。") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if state["preferred"] == label:
+                state["preferred"] = None
+            reason, code = _connection_error(exc)
+            failure = f"{route}：{_reason_text(exc)}（错误码 {code}）"
+            errors.append(failure)
+            if code in (10061, errno.ECONNREFUSED, 10013, errno.EACCES, errno.EPERM):
+                state["unavailable"][key] = failure
+            if position + 1 < len(plans):
+                _download_message(f"{failure}；正在切换下一条线路…")
+    _check_cancel(cancel_event)
+    raise RuntimeError("下载失败（线路不可用或超出等待时间）：" + "；".join(errors))
 
 
 def _check_cancel(cancel_event):
@@ -234,12 +387,14 @@ def _check_cancel(cancel_event):
         raise RuntimeError("下载已取消。")
 
 
+@download_session()
 def fetch_index(profile, fetch=fetch_bytes, cancel_event=None, *, feeds=_FEEDS, require_complete=False):
     """按指定 feed 合并索引；严格模式不把源读取失败当作没有软件包。"""
     merged = {}
     if not feeds or any(feed not in _FEEDS for feed in feeds):
         raise ValueError("软件源类别无效。")
-    for feed in feeds:
+    for position, feed in enumerate(feeds, start=1):
+        _download_message(f"正在读取软件源目录（{position}/{len(feeds)}，{feed}）…")
         loaded = False
         errors = []
         for mirror in _MIRRORS:
@@ -280,9 +435,18 @@ def download_profile_packages(profile, installed, cache_dir, fetch=fetch_bytes,
 
     message 为播报回调 (text, level)；无回调时静默，逻辑不变。
     """
+    with download_session(message):
+        return _download_profile_packages(profile, installed, cache_dir, fetch, cancel_event,
+                                          wanted, message, version_check)
+
+
+def _download_profile_packages(profile, installed, cache_dir, fetch, cancel_event,
+                               wanted, message, version_check):
+    """\u5728\u5f53\u524d\u4e0b\u8f7d\u4f1a\u8bdd\u4e2d\u89e3\u6790\u548c\u6821\u9a8c\u4f9d\u8d56\u3002"""
     tell = message or (lambda _text, _level: None)
     tell("正在解析软件源…", "info")
-    index = fetch_index(profile, fetch, cancel_event)
+    # require_complete：任一 feed 读失败就带真实原因报错，避免后续把它误报成“缺某个依赖包”。
+    index = fetch_index(profile, fetch, cancel_event, require_complete=True)
     missing = resolve_closure(
         index, [package for package in wanted if package not in installed],
         installed, version_check)

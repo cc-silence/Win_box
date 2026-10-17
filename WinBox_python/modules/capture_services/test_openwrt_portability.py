@@ -283,7 +283,7 @@ class MinimalFirmwareTests(unittest.TestCase):
 
 from tempfile import TemporaryDirectory
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 from modules.capture_services.openwrt import dependency_manager as dm
 
 
@@ -291,6 +291,9 @@ class OfflineInstallProtectionTests(unittest.TestCase):
     def test_local_paths_are_restricted_and_apk_never_consumes_ipk(self):
         manager=PackageManager('opkg')
         self.assertIn('--noaction',manager.local_install(['/tmp/winbox-dependency-pkgs/tmux_3.ipk'],simulate=True))
+        # 24.10 的 libuci-lua/libubus-lua/luci-lib-jsonc 版本号含 ~，离线安装必须接受。
+        tilde='libuci-lua_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk'
+        self.assertIn(tilde,manager.local_install(['/tmp/winbox-signal-pkgs/'+tilde]))
         for path in ('/etc/other.ipk','/tmp/winbox-dependency-pkgs/../other.ipk','/tmp/winbox-dependency-pkgs/a;reboot.ipk'):
             with self.assertRaises(ValueError):manager.local_install([path])
         with self.assertRaises(ValueError):PackageManager('apk').local_install(['/tmp/winbox-dependency-pkgs/tmux_3.ipk'])
@@ -321,7 +324,15 @@ class OfflineInstallProtectionTests(unittest.TestCase):
         self.assertNotIn('dependency_offline_install',[call.args[0] for call in manager._execute_stage.call_args_list])
         self.assertEqual(manager._execute.call_args.args[0],'dependency_cleanup')
 
-    def test_apk_offline_fails_before_remote_transfer_or_install(self):
+    def test_apk_offline_delegates_to_apk_installer(self):
+        """apk（25.12+）离线现在交给 ApkOfflineInstaller；不再按 opkg 传包/本地安装。"""
         manager=OpenWrtDependencyManager(Mock());uploader=Mock()
-        with self.assertRaises(SignalError):manager._install_offline(['tmux'],NS(version='25.12.0',package_architecture='aarch64_cortex-a53',package_manager='apk'),None,False,Event(),Mock(),uploader)
-        manager.command_runner.run.assert_not_called();uploader.assert_not_called()
+        manager._execute_stage=Mock()
+        device=NS(version='25.12.0',package_architecture='aarch64_cortex-a53',package_manager='apk')
+        with patch("modules.capture_services.openwrt.apk_offline.ApkOfflineInstaller") as installer:
+            manager._install_offline(['tmux'],device,None,False,Event(),Mock(),uploader)
+        installer.assert_called_once()
+        self.assertIs(installer.call_args.kwargs['uploader'],uploader)
+        installer.return_value.install.assert_called_once_with(('tmux',),device,ANY,ANY)
+        manager._execute_stage.assert_not_called()
+        uploader.assert_not_called()

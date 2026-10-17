@@ -2,3 +2,4 @@
 # Edit at your own risk.
 # <hostname>	<port>	<incl. subdomains>	<created>	<max-age>
 download-installer.cdn.mozilla.net	0	0	1789965951	31536000
+github.com	0	1	1792249376	31536000

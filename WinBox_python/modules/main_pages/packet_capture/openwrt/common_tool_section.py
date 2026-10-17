@@ -1,6 +1,6 @@
 """登录页常用工具依赖：文件传输和终端会话保留。"""
-from PySide6.QtCore import QObject,Slot
-from PySide6.QtWidgets import QLabel,QHBoxLayout
+from PySide6.QtCore import QObject,Slot,QEvent,Qt
+from PySide6.QtWidgets import QLabel,QHBoxLayout,QFrame
 from modules.common_widgets.common_dialogs import ConfirmDialog
 from modules.common_widgets.task_progress_dialog import TaskProgressDialog
 from modules.main_pages.page_action_buttons import create_page_text_button
@@ -20,21 +20,37 @@ class CommonToolSection(QObject):
             "登录时检查；按需安装或卸载。网页功能在路由器管理页面中使用。")
         self.rows={}
         self.names={}
+        self.row_widgets={}
+        self.selected_key=None
+        self.layout.setSpacing(2)
         entries=(('sftp','文件传输','openssh-sftp-server'),('terminal','终端会话保留','tmux'))
         entries+=tuple((tool.key,tool.title,tool.package) for tool in TOOLS)
-        for key,title,package in entries:
-            row=QHBoxLayout();row.setContentsMargins(0,0,0,0)
-            name=QLabel(title+'（'+package+'）',self.card);name.setObjectName('captureStatusValue')
+        for position,(key,title,package) in enumerate(entries):
+            container=QFrame(self.card)
+            container.setObjectName("captureDependencyRow")
+            container.setAttribute(Qt.WA_StyledBackground,True)
+            container.setFocusPolicy(Qt.StrongFocus)
+            container.setProperty("alternate",bool(position % 2))
+            container.setProperty("selected",False)
+            container.setProperty("dependencyKey",key)
+            container.installEventFilter(self)
+            self.row_widgets[key]=container
+            row=QHBoxLayout(container);row.setContentsMargins(8,2,8,2)
+            name=QLabel(title+'（'+package+'）',container);name.setObjectName('captureStatusValue')
             name.setWordWrap(True)
             if key in TOOL_KEYS:name.setToolTip(TOOL_BY_KEY[key].description)
             self.names[key]=name
-            status=QLabel('请先登录',self.card);status.setObjectName('captureStatusValue')
-            button=create_page_text_button(self.card,'安装',title)
+            name.setAttribute(Qt.WA_TransparentForMouseEvents,True)
+            status=QLabel('请先登录',container);status.setObjectName('captureStatusValue')
+            status.setAttribute(Qt.WA_TransparentForMouseEvents,True)
+            button=create_page_text_button(container,'安装',title)
             button.setObjectName('captureSecondaryButton')
             button.setProperty('compactDependency',True)
+            button.setProperty('dependencyKey',key)
+            button.installEventFilter(self)
             button.clicked.connect(lambda checked=False,item=key:self._clicked(item))
             row.addWidget(name,1);row.addWidget(status);row.addWidget(button)
-            self.layout.addLayout(row);self.rows[key]=(status,button)
+            self.layout.addWidget(container);self.rows[key]=(status,button)
         self.status,self.button=self.rows['sftp']
         self.terminal_status,self.terminal_button=self.rows['terminal']
         owner.openwrtSnapshotChanged.connect(self.apply_snapshot)
@@ -43,6 +59,32 @@ class CommonToolSection(QObject):
         self.service.taskFinished.connect(self._task_finished)
         self.apply_snapshot(owner.openwrt_snapshot)
         self._task_changed(self.service.task)
+
+    def eventFilter(self,watched,event):
+        """点击行或按钮时标明所属依赖；行选择不触发安装卸载。"""
+        key=watched.property("dependencyKey")
+        if key in self.row_widgets:
+            if event.type()==QEvent.FocusIn or (event.type()==QEvent.MouseButtonPress and event.button()==Qt.LeftButton):
+                self._select_row(key)
+            if event.type()==QEvent.KeyPress and watched is self.row_widgets[key]:
+                keys=list(self.row_widgets)
+                if event.key() in (Qt.Key_Up,Qt.Key_Down):
+                    offset=-1 if event.key()==Qt.Key_Up else 1
+                    index=max(0,min(len(keys)-1,keys.index(key)+offset))
+                    self.row_widgets[keys[index]].setFocus(Qt.TabFocusReason)
+                    return True
+        return super().eventFilter(watched,event)
+
+    def _select_row(self,key):
+        """仅刷新新旧选中行，不重建列表或更改后台状态。"""
+        if self.selected_key==key:return
+        previous=self.selected_key
+        self.selected_key=key
+        for item in (previous,key):
+            row=self.row_widgets.get(item)
+            if row is None:continue
+            row.setProperty("selected",item==key)
+            row.style().unpolish(row);row.style().polish(row);row.update()
 
     def set_light_theme(self,enabled):
         self.card.light_theme=bool(enabled)

@@ -12,6 +12,9 @@ from .password_dictionary_editor import PasswordDictionaryEditor
 from modules.capture_services.openwrt.password_verification import dictionary_paths
 
 
+from .ui_features import PMKID_UI_VISIBLE
+
+
 class CaptureSettingsPage(QWidget):
     """纯抓包策略与字典设置页；连接、设备与依赖已搬到路由器登录页。
 
@@ -58,7 +61,7 @@ class CaptureSettingsPage(QWidget):
     def _build_common_options(self, parent, root, settings):
         """创建通用设置：扫描、常规抓包、PMKID、WPS 都用；猜密码不受影响。"""
 
-        card, layout = create_capture_card(parent, "通用设置", "扫描、常规抓包、PMKID、WPS 都用这些；落盘文件（原始包、22000、打开目录）也是常规抓包和 PMKID 共用。在线密码验证（猜密码）走独立设置，不受影响。")
+        card, layout = create_capture_card(parent, "通用设置", "扫描、常规抓包、PMKID、WPS 都用这些；落盘文件（原始包、22000、打开目录）也是常规抓包和 PMKID 共用。在线密码验证（猜密码）走独立设置，不受影响。" if PMKID_UI_VISIBLE else "扫描、常规抓包和 WPS 使用这些设置。猜密码使用下方的独立设置。")
         self.output_dir = QLineEdit(card)
         self.output_dir.setObjectName("captureLineEdit")
         self.output_dir_button = create_page_icon_button(
@@ -75,6 +78,8 @@ class CaptureSettingsPage(QWidget):
         self.keep_raw.setToolTip(
             "建议勾选，方便以后重新转换或检查原始包。关闭后，常规抓包成功转换的原包和无法识别的包不会保留，可能丢失后续可用的数据；转换失败时仍保留原包。PMKID 原始包始终保留。"
         )
+        if not PMKID_UI_VISIBLE:
+            self.keep_raw.setToolTip(self.keep_raw.toolTip().replace("PMKID 原始包始终保留。", ""))
         self.generate_22000 = QCheckBox("生成 Hashcat 22000", card)
         self.generate_22000.setObjectName("captureCheckBox")
         self.generate_22000.setToolTip(
@@ -86,6 +91,8 @@ class CaptureSettingsPage(QWidget):
             "开启后，定向抓包和 PMKID 任务成功、且确实有文件落盘时，自动打开结果目录。\n"
             "不勾选也不丢文件，自己点“打开包存储目录”就行。"
         )
+        if not PMKID_UI_VISIBLE:
+            self.auto_open.setToolTip(self.auto_open.toolTip().replace("和 PMKID ",""))
         layout.addLayout(create_path_row(card, "保存目录", self.output_dir, self.output_dir_button, "选择电脑上空间充足、容易找到的文件夹。软件会在下面创建 winbox抓包 文件夹存放结果。"))
         layout.addLayout(create_form_row(card, "刷新间隔", self.refresh_seconds, "建议保留 10 秒。数值越小，列表和结果更新越及时，但会增加路由器和连接的负担；连接慢或不稳定时可调大。"))
         layout.addWidget(self.keep_raw)
@@ -122,7 +129,7 @@ class CaptureSettingsPage(QWidget):
     def _build_handshake_options(self, parent, root, settings):
         """创建常规抓包专用设置：只管手动「常规抓包」按钮。"""
 
-        card, layout = create_capture_card(parent, "常规抓包", "用于勾选目标后的常规抓包；不影响 PMKID。")
+        card, layout = create_capture_card(parent, "常规抓包", "用于勾选目标后的常规抓包；不影响 PMKID。" if PMKID_UI_VISIBLE else "用于勾选目标后的常规抓包。")
         self.handshake_rounds_mode = CommonComboBox(card)
         self.handshake_rounds_mode.addItem("按固定轮数", "fixed")
         self.handshake_rounds_mode.addItem("无限循环（无进展时结束）", "infinite")
@@ -189,6 +196,8 @@ class CaptureSettingsPage(QWidget):
         layout.addLayout(create_form_row(card, "PMKID 无新数据超时", self.pmkid_idle_seconds, self.pmkid_idle_seconds.toolTip()))
         layout.addWidget(self.pmkid_beacon)
         root.addWidget(card)
+        self.pmkid_card=card
+        card.setVisible(PMKID_UI_VISIBLE)
         self.pmkid_duration_seconds.setValue(int(settings.get("pmkid_duration_seconds",0)))
         self.pmkid_duration_seconds.lineEdit().editingFinished.connect(self.settingsChanged)
         self.pmkid_idle_seconds.setValue(int(settings.get("pmkid_idle_timeout_seconds", 180)))

@@ -124,6 +124,44 @@ class DependencyGroupTests(unittest.TestCase):
         self.service.manager.install_all.assert_not_called()
         self.service.manager.check_sftp.assert_called_once()
 
+    def test_capture_uninstall_checks_removed_tools_not_system_features(self):
+        done=Mock();self.service.taskFinished.connect(done)
+        for state,success in ((DependencyState.MISSING,True),(DependencyState.READY,False),(DependencyState.UNKNOWN,False)):
+            with self.subTest(state=state):
+                self.service.manager.uninstall_packages=Mock(return_value=(
+                    DependencyInfo("scan","scan",state),
+                    DependencyInfo("password","base system",DependencyState.READY)))
+                self.service.uninstall_async({"scan":True,"password":True},["aircrack-ng"],scope="capture")
+                self.owner.run();self.assertEqual(done.call_args.args[1],success)
+
+    def test_uninstall_ignores_unrelated_ready_feature(self):
+        done=Mock();self.service.taskFinished.connect(done)
+        self.service.manager.uninstall_packages=Mock(return_value=(
+            DependencyInfo("pmkid","pmkid",DependencyState.MISSING),
+            DependencyInfo("scan","scan",DependencyState.READY)))
+        self.service.uninstall_async({"scan":True,"pmkid":True},["hcxdumptool"],scope="capture")
+        self.owner.run();self.assertTrue(done.call_args.args[1])
+
+    def test_package_failure_detail_only_in_export_attachment(self):
+        import tempfile,zipfile,json
+        from pathlib import Path
+        from modules.log_services import export_logs
+        failure=SignalError("environment","dependency refusal")
+        failure.package_diagnostic="dependency_package_plan exit=1\nPackage iw is depended upon by packages:\n example-ui"
+        self.service.manager.uninstall_packages=Mock(side_effect=failure)
+        messages=[];self.owner.settingsMessageGenerated.connect(lambda text,level:messages.append((text,level)))
+        with tempfile.TemporaryDirectory() as folder,patch('modules.capture_services.openwrt.workspace.local_session_root',return_value=Path(folder)):
+            self.service.uninstall_async({"scan":True},["aircrack-ng"],scope="capture");self.owner.run()
+            self.assertFalse(any('example-ui' in text for text,level in messages))
+            references=tuple((ref,1) for ref in self.service.diagnostic_references())
+            destination=Path(folder)/'export.zip'
+            result=export_logs(destination,'router',messages,references=references)
+            self.assertEqual(result['diagnostics_included'],1)
+            with zipfile.ZipFile(destination) as archive:
+                self.assertIsNone(archive.testzip())
+                index=json.loads(archive.read('diagnostic-index.json'))
+                self.assertIn('example-ui',archive.read(index['attachments'][0]['file']).decode())
+
     def test_capture_uninstall_list_isolated(self):
         self.assertNotIn("openssh-sftp-server",self.service.installed_packages((info("ready"),),include_sftp=False))
         self.service.manager.uninstall_packages=Mock(return_value=())
@@ -457,3 +495,33 @@ class TerminalDependencyTests(unittest.TestCase):
         with self.assertRaises(SignalError) as caught:
             self.service.manager._execute_stage('dependency_install_tmux','opkg install tmux',10,Event(),'install tmux')
         self.assertIn('install tmux',str(caught.exception));self.assertIs(caught.exception.__cause__,cause)
+
+
+class PackageFailureDiagnosticTests(unittest.TestCase):
+    def test_refused_plan_never_runs_removal_and_keeps_sanitized_output(self):
+        for exit_code in (0,1):
+            with self.subTest(exit_code=exit_code):
+                output="Package iw is depended upon by packages:\n example-ui\npassword=private-fixture"
+                runner=NS(run=Mock(return_value=NS(stdout=output,stderr='',exit_code=exit_code,timed_out=False,cancelled=False)))
+                manager=OpenWrtDependencyManager(runner)
+                with self.assertRaises(SignalError) as caught:
+                    manager._package_change(PackageManager('opkg'),('iw',),Event(),remove=True)
+                self.assertNotIn('DNS',str(caught.exception))
+                self.assertIn('example-ui',caught.exception.package_diagnostic)
+                self.assertNotIn('private-fixture',caught.exception.package_diagnostic)
+                self.assertEqual(runner.run.call_count,1)
+                self.assertIn('--noaction',runner.run.call_args.args[1])
+
+    def test_diagnostics_are_bounded_and_keep_both_streams(self):
+        runner=NS(run=Mock(return_value=NS(stdout='x'*20000,stderr='dependency-error-tail',exit_code=1,timed_out=False,cancelled=False)))
+        with self.assertRaises(SignalError) as caught:
+            OpenWrtDependencyManager(runner)._execute_stage('dependency_package_plan','unused',10,Event(),'fixture')
+        self.assertLess(len(caught.exception.package_diagnostic),8300)
+        self.assertIn('dependency-error-tail',caught.exception.package_diagnostic)
+
+    def test_wireless_dependency_refusal_is_plain_chinese(self):
+        from .openwrt.package_manager import package_error_reason
+        message=package_error_reason('Package iwinfo is depended upon by packages:\n kmod-cfg80211\nThese might cease to work')
+        self.assertIn('\u65e0\u7ebf\u9a71\u52a8',message)
+        self.assertIn('\u65e0\u7ebf\u4fe1\u606f\u67e5\u8be2',message)
+        self.assertNotIn('kmod',message);self.assertNotIn('iwinfo',message)

@@ -25,7 +25,7 @@ class ReleaseResourceTests(unittest.TestCase):
 
     def test_zip_rejects_engine_not_only_cache(self):
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary)/"fixture.zip"
+            path = Path(temporary)/f"WinBox_v{build_release.read_app_version()}_20261017_2300.zip"
             for name in ("WinBox/bin/hashcat/hashcat.exe", "WinBox/user_scripts/update/hashcat_\u66f4\u65b0.bat"):
                 with zipfile.ZipFile(path,"w") as archive:archive.writestr(name,b"fixture")
                 with self.assertRaisesRegex(build_release.BuildError,"Forbidden retired cracking"):

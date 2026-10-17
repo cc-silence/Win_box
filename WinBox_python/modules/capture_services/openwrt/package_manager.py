@@ -50,7 +50,7 @@ class PackageManager:
         for value in values:
             path = PurePosixPath(value)
             if (str(path.parent) not in {'/tmp/winbox-dependency-pkgs','/tmp/winbox-signal-pkgs'}
-                    or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.+\-]*\.ipk',path.name)):
+                    or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.+\-~]*\.ipk',path.name)):
                 raise ValueError('Invalid local package path')
         return 'opkg ' + ('--noaction ' if simulate else '') + 'install ' + ' '.join(map(quote_argument,values))
 
@@ -109,6 +109,12 @@ def package_error_reason(output):
         return '依赖版本、架构或内核不匹配，未强制安装'
     if any(x in text for x in ('bad address', "couldn't resolve", 'failed to download', 'wget returned', 'connection timed out', 'network is unreachable', 'network error', 'dns lookup error', 'temporary error')):
         return '路由器联网或 DNS 异常'
+    if any(x in text for x in ('is depended upon by packages', 'is depended upon by other packages', 'has dependent packages')):
+        package=re.search(r'package (\S+) is depended upon',text)
+        titles={'iwinfo':'\u65e0\u7ebf\u4fe1\u606f\u67e5\u8be2','iw':'\u65e0\u7ebf\u7ba1\u7406\u5de5\u5177','tmux':'\u7ec8\u7aef\u4f1a\u8bdd\u4fdd\u7559','openssh-sftp-server':'\u6587\u4ef6\u4f20\u8f93'}
+        title=titles.get(package[1] if package else '', '\u8be5\u5de5\u5177')
+        user='\u8def\u7531\u5668\u7684\u65e0\u7ebf\u9a71\u52a8' if re.search(r'\bkmod-(?:cfg80211|mac80211)\b',text) else '\u8def\u7531\u5668\u7684\u5176\u4ed6\u529f\u80fd'
+        return user+'\u6b63\u5728\u4f7f\u7528\u201c'+title+'\u201d\uff0c\u65e0\u6cd5\u5355\u72ec\u5378\u8f7d\u3002\u5f3a\u884c\u5378\u8f7d\u53ef\u80fd\u5f71\u54cd\u8def\u7531\u5668\u529f\u80fd\uff0c\u5df2\u4fdd\u7559\u8be5\u5de5\u5177\u3002'
     if 'permission denied' in text:
         return '当前用户权限不足'
     return '请检查联网、空间与包管理器状态'

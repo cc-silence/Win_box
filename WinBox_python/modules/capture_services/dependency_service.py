@@ -1,4 +1,5 @@
 """路由器依赖分组任务；复用常驻 worker、互斥和退出回收。"""
+from collections import deque
 from dataclasses import dataclass, replace
 from threading import Event
 from uuid import uuid4
@@ -31,6 +32,7 @@ class OpenWrtDependencyService(QObject):
         self._active=False
         self.task=None
         self._binding=None
+        self._diagnostics=deque(maxlen=32)
 
     @property
     def active(self):
@@ -53,6 +55,22 @@ class OpenWrtDependencyService(QObject):
 
     def uninstall_async(self,enabled_features,packages=None,*,scope="all"):
         return self._start("uninstall",scope,enabled_features,packages)
+
+    def diagnostic_references(self):
+        return tuple(self._diagnostics)
+
+    @staticmethod
+    def _save_diagnostic(session,text):
+        from .openwrt.workspace import local_session_root,CaptureWorkspaceFactory
+        from .local_cache_cleanup import register_session,acknowledge_session
+        workspace=CaptureWorkspaceFactory.create(session,local_session_root(),"/tmp/winbox-capture")
+        workspace.local_dir.mkdir(exist_ok=False)
+        register_session(workspace)
+        try:
+            path=workspace.local_dir/"package-manager.log"
+            with path.open("x",encoding="utf-8") as stream:stream.write(text)
+            return str(path)
+        finally:acknowledge_session(workspace,True)
 
     def check_common_async(self):
         """重新检查仅做有界只读探测，不安装包。"""
@@ -113,6 +131,8 @@ class OpenWrtDependencyService(QObject):
         self.task=DependencyTask(session,group,items,action,"正在"+verb+label+"…")
         self.taskChanged.emit(self.task)
         device=backend.snapshot.device
+        removal_packages=set(packages if packages is not None else
+            self.installed_packages(backend.snapshot.dependencies,include_sftp=group in {"all","common"}))
         backend.snapshot=replace(backend.snapshot,progress=CaptureProgress(self.task.message,0,0,"",True))
         if group=="common":self._merge((DependencyInfo("sftp","文件传输",DependencyState.CHECKING),),group,binding)
         elif group=="terminal":self._merge((DependencyInfo("terminal","终端会话保留",DependencyState.CHECKING),),group,binding)
@@ -122,6 +142,7 @@ class OpenWrtDependencyService(QObject):
         def operation(cancel,message):
             if not self._same_connection(binding):raise RuntimeError("连接已变化，请重新登录。")
             error=""
+            diagnostic_path=""
             checked=()
             try:
                 if action=="check" and group in TOOL_KEYS:checked=check_tools(self.manager.command_runner,TOOL_KEYS,cancel)
@@ -136,6 +157,10 @@ class OpenWrtDependencyService(QObject):
                     checked=check_tools(self.manager.command_runner,TOOL_KEYS,cancel)
             except Exception as exc:
                 error=str(exc) or type(exc).__name__
+                diagnostic=getattr(exc,"package_diagnostic","")
+                if diagnostic:
+                    try:diagnostic_path=self._save_diagnostic(session,diagnostic)
+                    except OSError:message("\u8be6\u7ec6\u8bca\u65ad\u4fdd\u5b58\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u672c\u673a\u5b58\u50a8\u7a7a\u95f4\u3002","warning")
                 # 取消安装后允许一次只读复测；不继续安装、不忽略安装首错。
                 if managed and self._same_connection(binding) and not self.owner._shutting_down:
                     try:
@@ -144,7 +169,7 @@ class OpenWrtDependencyService(QObject):
                     except Exception as probe_error:
                         checked=(DependencyInfo(items[0],label,DependencyState.UNKNOWN,detail=str(probe_error)),)
             if not self._same_connection(binding):
-                return dict(checked=(),error=(error+"；" if error else "")+"连接已断开或变化，任务已停止。已安装部分需重新登录后核对。")
+                return dict(checked=(),error=(error+"；" if error else "")+"连接已断开或变化，任务已停止。已安装部分需重新登录后核对。",diagnostic_path=diagnostic_path)
             if group=="terminal":
                 checked=tuple(item for item in checked if item.key=="terminal")
                 if not checked:error=error or "Terminal dependency check returned no result."
@@ -153,12 +178,17 @@ class OpenWrtDependencyService(QObject):
                 if not checked:error=error or "未获取文件传输检测结果，请重新检查。"
             if group in TOOL_KEYS and not any(item.key==group for item in checked):
                 error=error or "未获取本项检测结果，请重新检查。"
-            expected=DependencyState.MISSING if managed and action=="uninstall" else DependencyState.READY
-            if not error and any(item.state not in {expected,DependencyState.DISABLED}
-                                 for item in checked if item.key!="converter" and (group not in TOOL_KEYS or item.key==group)):
-                error=("卸载后工具仍可用或状态无法确认，请查看详情并重新检查。"
-                       if managed and action=="uninstall" else "检测尚未通过，请查看详情并重新检查。")
-            return dict(checked=tuple(checked),error=error)
+            verification=tuple(item for item in checked if item.key!="converter"
+                and (group not in TOOL_KEYS or item.key==group))
+            if action=="uninstall":
+                verification=tuple(item for item in verification
+                    if removal_packages.intersection(("openssh-sftp-server",) if item.key=="sftp"
+                        else self.manager.FEATURE_PACKAGES.get(item.key,())))
+            expected=DependencyState.MISSING if action=="uninstall" else DependencyState.READY
+            if not error and any(item.state not in {expected,DependencyState.DISABLED} for item in verification):
+                error=("\u5378\u8f7d\u540e\u5de5\u5177\u4ecd\u53ef\u7528\u6216\u72b6\u6001\u65e0\u6cd5\u786e\u8ba4\uff0c\u8bf7\u67e5\u770b\u8be6\u60c5\u5e76\u91cd\u65b0\u68c0\u67e5\u3002"
+                       if action=="uninstall" else "\u68c0\u6d4b\u5c1a\u672a\u901a\u8fc7\uff0c\u8bf7\u67e5\u770b\u8be6\u60c5\u5e76\u91cd\u65b0\u68c0\u67e5\u3002")
+            return dict(checked=tuple(checked),error=error,diagnostic_path=diagnostic_path)
 
         try:
             self.owner._start_openwrt_worker(session,operation,event,
@@ -196,6 +226,11 @@ class OpenWrtDependencyService(QObject):
     def _complete(self,session,result):
         if self.task is None or self.task.session_id!=session:return
         task=self.task
+        path=result.get("diagnostic_path")
+        if path:
+            from pathlib import Path
+            from modules.log_services import DiagnosticReference
+            self._diagnostics.append(DiagnosticReference(Path(path),Path(path).parent))
         error=str(result.get("error",""))
         if self._same_connection(self._binding):
             checked=result.get("checked",())

@@ -16,6 +16,9 @@ from modules.main_pages.page_action_buttons import create_page_text_button
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 
 
+from .ui_features import PMKID_UI_VISIBLE
+
+
 class CaptureToolPanel(QWidget):
     """集中展示扫描、握手、PMKID、WPS 和猜密码入口。
 
@@ -78,6 +81,8 @@ class CaptureToolPanel(QWidget):
         self.pmkid_button = self._button(pmkid_group, "开始 PMKID 抓包", "pmkid")
         pmkid_layout.addWidget(self.pmkid_button)
         root.addWidget(pmkid_group)
+        self.pmkid_group=pmkid_group
+        pmkid_group.setVisible(PMKID_UI_VISIBLE)
 
         other_group, other_layout = self._group("其他方式")
         other_layout.addWidget(self._subsection_label("WPS / Pin", other_group))

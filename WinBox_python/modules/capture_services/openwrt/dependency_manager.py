@@ -412,6 +412,10 @@ class OpenWrtDependencyManager:
         核验由上层复测 `check()` 完成，这里只保证传装动作诚实报错。
         uploader 只用于单测注入，生产走 SSH 文件传输。
         """
+        if str(getattr(device, "package_manager", "") or "").strip() == "apk":
+            self._install_offline_apk(wanted, device, cache_dir, sftp_available,
+                                      cancel_event, tell, uploader)
+            return
         try:
             profile = normalize_profile(
                 getattr(device, "version", ""),
@@ -487,6 +491,43 @@ class OpenWrtDependencyManager:
             except SignalError:
                 pass
 
+    def _install_offline_apk(self, wanted, device, cache_dir, sftp_available,
+                             cancel_event, tell, uploader=None):
+        """apk（25.12+）离线安装：传官方索引 → 路由器算依赖闭包 → PC 下载 → 传回 → 本地装。
+
+        依赖闭包由路由器自身 apk 解析，PC 只按清单下载并对照官方 sha256 校验。
+        """
+        from .apk_offline import ApkOfflineInstaller
+        upload = uploader or self._apk_uploader(sftp_available, cancel_event, tell)
+
+        def stage(command_name, command, timeout, label):
+            return self._execute_stage(command_name, command, timeout, cancel_event, label)
+
+        installer = ApkOfflineInstaller(stage, tell=tell, uploader=upload)
+        try:
+            installer.install(tuple(wanted), device, cache_dir or default_cache_dir(), cancel_event)
+        except ValueError as exc:
+            raise SignalError("environment", str(exc)) from None
+        except RuntimeError as exc:
+            raise SignalError("transport", f"本机下载安装包失败：{exc}") from None
+
+    def _apk_uploader(self, sftp_available, cancel_event, tell):
+        """apk 文件上传：优先 SFTP，失败或不可用改命令通道分片传（与 opkg 离线一致）。"""
+        sftp_ok = bool(sftp_available) and self._sftp_usable()
+
+        def upload(local, remote):
+            nonlocal sftp_ok
+            if sftp_ok:
+                try:
+                    self._sftp_upload(local, remote)
+                    return
+                except SignalError:
+                    tell("文件传输中断，改用命令通道继续。", "warning")
+                    sftp_ok = False
+            self._exec_push(local, remote, cancel_event, tell)
+
+        return upload
+
     def _preflight(self, min_overlay_kb, cancel_event):
         """复用信号探针做 opkg/root/空间预检；不满足直接拦截。"""
         import json
@@ -517,6 +558,7 @@ class OpenWrtDependencyManager:
 
     def _package_change(self, package_manager, packages, cancel_event, *, remove=False):
         """两种包管理器都先预演，避免替换旧库或连带卸载。"""
+        plan = ""
         try:
             plan = self._execute_stage("dependency_package_plan",
                 package_manager.change(packages, remove=remove, simulate=True),
@@ -524,7 +566,18 @@ class OpenWrtDependencyManager:
             package_manager.verify_plan(plan, packages, remove=remove)
             return package_manager.change(packages, remove=remove)
         except ValueError as exc:
-            raise SignalError("environment", str(exc)) from exc
+            reason=package_error_reason(plan)
+            error=SignalError("environment", reason if reason!=package_error_reason("") else str(exc))
+            error.package_diagnostic=self._package_diagnostic("dependency_package_plan",plan)
+            raise error from exc
+
+    @staticmethod
+    def _package_diagnostic(stage, output):
+        """\u4fdd\u7559\u6709\u754c\u3001\u8131\u654f\u7684\u5305\u7ba1\u7406\u5668\u539f\u6587\uff0c\u4f9b\u4fe1\u606f\u7a97\u53ca\u65e5\u5fd7\u5bfc\u51fa\u4f7f\u7528\u3002"""
+        from modules.log_services import sanitized_text
+        from modules.display_privacy import Masker
+        text=sanitized_text(str(output or "")[-8192:],Masker())
+        return stage+"\n"+text if text else stage+" (no output)"
 
     def _sftp_usable(self):
         """执行器 SSH 客户端是否存在；真连通性在首次上传时验证。"""
@@ -638,8 +691,13 @@ class OpenWrtDependencyManager:
             raise SignalError(
                 "transport", f"{stage}超时；请检查路由器负载与网速后重试。")
         if result.exit_code != 0:
-            raise SignalError(
-                "transport", f"{stage}失败：{self._stage_reason(result.stderr or result.stdout)}；请处理后重试。")
+            output=(result.stdout or "")+"\n"+(result.stderr or "")
+            reason=self._stage_reason(output)
+            blocked=any(value in output.lower() for value in ("is depended upon by packages","is depended upon by other packages","has dependent packages"))
+            error=SignalError(
+                "environment" if blocked else "transport", reason if blocked else f"{stage}失败：{self._stage_reason(output)}；请处理后重试。")
+            error.package_diagnostic=self._package_diagnostic(command_name+" exit="+str(result.exit_code),(result.stdout or "")+"\n"+(result.stderr or ""))
+            raise error
         return (result.stdout or "") + "\n" + (result.stderr or "") if command_name.endswith("_plan") else result.stdout
 
 

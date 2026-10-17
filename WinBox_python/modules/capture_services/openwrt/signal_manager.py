@@ -182,6 +182,8 @@ class RouterSignalManager:
         device 需 version/package_architecture/package_manager 三字段；
         uploader 为空则用执行器的 SSH 客户端，可注入替身单测。
         """
+        if str(getattr(device, "package_manager", "") or "").strip() == "apk":
+            return self._install_offline_apk(device, cache_dir, cancel_event, message, uploader)
         try:
             profile = normalize_profile(
                 getattr(device, "version", ""),
@@ -241,6 +243,34 @@ class RouterSignalManager:
                 )
             except SignalError:
                 pass
+        after = self.probe_dependencies(cancel_event)
+        missing = [key for key in ("lua", "uci", "ubus", "jsonc") if not after[key]]
+        if missing:
+            raise SignalError(
+                "dependencies",
+                "WinBox 下载安装后仍缺少：" + "、".join(missing) + "；请确认本机联网正常、设备档案匹配后重试。",
+            )
+        return after
+
+    def _install_offline_apk(self, device, cache_dir, cancel_event, message=None, uploader=None):
+        """apk（25.12+）离线安装信号依赖：传索引 → 路由器算闭包 → 下载 → 传回 → 本地装。
+
+        依赖闭包交给路由器自身的 apk；PC 只下载 `SIGNAL_PACKAGES` 闭包并核对官方哈希。
+        """
+        from .apk_offline import ApkOfflineInstaller
+        tell = message or (lambda _text, _level: None)
+
+        def stage(command_name, command, timeout, label):
+            return self._execute_stage(command_name, command, timeout, cancel_event, label)
+
+        installer = ApkOfflineInstaller(stage, tell=tell, uploader=uploader or self._sftp_upload)
+        try:
+            installer.install(tuple(SIGNAL_PACKAGES), device, cache_dir or default_cache_dir(),
+                              cancel_event)
+        except ValueError as exc:
+            raise SignalError("environment", str(exc)) from None
+        except RuntimeError as exc:
+            raise SignalError("transport", f"本机下载安装包失败：{exc}") from None
         after = self.probe_dependencies(cancel_event)
         missing = [key for key in ("lua", "uci", "ubus", "jsonc") if not after[key]]
         if missing:
