@@ -1,0 +1,17 @@
+{
+  "name": "winbox-update-gateway",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "check": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.0.0",
+    "@napi-rs/keyring": "1.3.0",
+    "@smithy/node-http-handler": "^4.0.0",
+    "https-proxy-agent": "^7.0.0",
+    "wrangler": "^4.0.0"
+  }
+}

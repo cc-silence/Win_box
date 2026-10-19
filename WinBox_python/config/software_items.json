@@ -201,7 +201,7 @@
           "id": "f90e2a4b8c7d4a1e9f6b3c2d1e0f8a7b",
           "invert_icon_dark_theme": false,
           "name": "火狐扩展合集",
-          "notes": "Firefox 浏览器扩展合集，包含以下 7 个扩展的 .xpi 文件：\n1. Privacy Badger — 隐私保护，阻止追踪器\n2. uBlock Origin — 广告过滤\n3. NoScript — 脚本白名单控制\n4. Single File — 保存完整网页为单文件\n5. User-Agent Switcher — 切换 UA 字符串\n6. FDM 扩展 — Free Download Manager 集成\n7. IDM 扩展 — Internet Download Manager 集成\n下载后需由 Firefox ESR 更新脚本拷贝到 Firefox 配置目录。",
+          "notes": "Firefox 浏览器扩展合集，包含以下 8 个扩展的 .xpi 文件：\n1. Privacy Badger — 隐私保护，阻止追踪器\n2. uBlock Origin — 广告过滤\n3. NoScript — 脚本白名单控制\n4. Single File — 保存完整网页为单文件\n5. User-Agent Switcher — 切换 UA 字符串\n6. FDM 扩展 — Free Download Manager 集成\n7. IDM 扩展 — Internet Download Manager 集成\n8. TWP - Translate Web Pages — 网页翻译\n下载后需由 Firefox ESR 更新脚本拷贝到 Firefox 配置目录。",
           "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_火狐扩展合集.py",
           "script_type": "python",
           "type": "software",
@@ -2134,11 +2134,11 @@
             "rename_enabled": true,
             "rename_rules": [
               {
-                "source": "C:\\software\\v2rayN\\bin\\hysteria2\\hysteria-windows-amd64.exe",
+                "source": "C:\\software\\v2rayN\\bin\\hysteria2\\hysteria-windows-{PACKAGE_ARCH}.exe",
                 "name": "hysteria.exe"
               },
               {
-                "source": "C:\\software\\simproxy\\proxy\\hysteria2\\hysteria-windows-amd64.exe",
+                "source": "C:\\software\\simproxy\\proxy\\hysteria2\\hysteria-windows-{PACKAGE_ARCH}.exe",
                 "name": "hysteria.exe"
               }
             ]
@@ -2238,11 +2238,11 @@
             "rename_enabled": true,
             "rename_rules": [
               {
-                "source": "C:\\software\\v2rayN\\bin\\mihomo\\mihomo-windows-amd64.exe",
+                "source": "C:\\software\\v2rayN\\bin\\mihomo\\mihomo-windows-{PACKAGE_ARCH}.exe",
                 "name": "mihomo.exe"
               },
               {
-                "source": "C:\\software\\simproxy\\proxy\\mihomo\\mihomo-windows-amd64.exe",
+                "source": "C:\\software\\simproxy\\proxy\\mihomo\\mihomo-windows-{PACKAGE_ARCH}.exe",
                 "name": "mihomo.exe"
               }
             ]

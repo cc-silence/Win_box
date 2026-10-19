@@ -119,13 +119,13 @@ def _icon_pixmap_from_path(icon_path, size=44, dpr=1.0):
 
 
 class QuickSettingsEditDialog(FramelessDialog):
-    """常用设置项目编辑对话框。"""
+    """常用脚本项目编辑对话框。"""
 
     # 保存信号，传递编辑后的项目
     saved = Signal(object)
 
     def __init__(self, parent=None, item: Optional[QuickSettingsItem] = None):
-        super().__init__("编辑常用设置" if item else "添加常用设置", parent, translucent_background=True)
+        super().__init__("编辑常用脚本" if item else "添加常用脚本", parent, translucent_background=True)
         self.item = item
         # 与软件下载项编辑共用 ConfigManager 的可移植路径解析规则。
         self.config_manager = ConfigManager()
@@ -136,7 +136,7 @@ class QuickSettingsEditDialog(FramelessDialog):
 
     def _setup_ui(self):
         """构建对话框界面"""
-        self.setWindowTitle("编辑常用设置" if self.item else "添加常用设置")
+        self.setWindowTitle("编辑常用脚本" if self.item else "添加常用脚本")
         # 备注输入框本身较高，330px 会让默认窗口几乎只显示一项表单。提高默认高度，
         # 仍保留滚动区域供“启动选项”等低频内容按需查看。
         self.set_scaled_size((700, 500), (780, 620))
@@ -203,7 +203,7 @@ class QuickSettingsEditDialog(FramelessDialog):
         self.notes_edit.setPlaceholderText("可选备注，例如用途、来源或使用注意事项")
         self.notes_edit.setFixedHeight(288)
         self.notes_edit.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.notes_edit.setToolTip("可选。这里的内容会显示为主界面常用设置按钮的鼠标悬停提示。")
+        self.notes_edit.setToolTip("可选。这里的内容会显示为主界面常用脚本按钮的鼠标悬停提示。")
         form_layout.addLayout(form_row(self, "备注", self.notes_edit))
 
         # 参数、工作目录和权限属于低频启动选项，单独分组后避免基础字段被说明文字打散。
@@ -756,21 +756,21 @@ class QuickSettingsGridWidget(QWidget):
 
 
 def build_quick_settings_page(window):
-    """构建常用设置列表，并复用启动器列表公共工作区。"""
+    """构建常用脚本列表，并复用启动器列表公共工作区。"""
     # 设置窗口会在页面延迟创建前先建立管理器，确保取消/确定始终操作同一份配置实例。
     if not hasattr(window, "_quick_settings_manager"):
         window._quick_settings_manager = QuickSettingsManager()
     action_specs = (
-        ("scripts", "打开脚本文件夹", "打开 user_scripts\\setting 文件夹，常用设置脚本放在这里。", lambda: window._open_local_folder(BASE_DIR / "user_scripts" / "setting")),
-        ("images", "打开图片文件夹", "打开 images 文件夹，常用设置按钮使用的图标从这里选择。", window._open_images_dir),
-        ("export", "导出预设", "导出当前常用设置列表、分组、备注和所需资源。", window._export_quick_settings),
-        ("import", "导入预设", "按名称合并常用设置列表：同名项目更新，不同名称项目保留并追加；相同目标资源按内容判断是否覆盖。", window._import_quick_settings),
-        ("import_item", "导入单个预设", "导入一个常用设置预设：同名项目更新，不同名称项目追加到当前列表末尾。", window._import_quick_setting_item),
+        ("scripts", "打开脚本文件夹", "打开 user_scripts\\setting 文件夹，常用脚本脚本放在这里。", lambda: window._open_local_folder(BASE_DIR / "user_scripts" / "setting")),
+        ("images", "打开图片文件夹", "打开 images 文件夹，常用脚本按钮使用的图标从这里选择。", window._open_images_dir),
+        ("export", "导出预设", "导出当前常用脚本列表、分组、备注和所需资源。", window._export_quick_settings),
+        ("import", "导入预设", "按名称合并常用脚本列表：同名项目更新，不同名称项目保留并追加；相同目标资源按内容判断是否覆盖。", window._import_quick_settings),
+        ("import_item", "导入单个预设", "导入一个常用脚本预设：同名项目更新，不同名称项目追加到当前列表末尾。", window._import_quick_setting_item),
         ("separator", "添加分隔符", "添加一个可自定义名称的横向分隔符，用于区分主界面功能类别。", lambda: _add_quick_settings_separator(window)),
     )
     page, grid_widget, _buttons = build_launcher_list_workspace(
         window.pages,
-        "管理主界面「常用设置」区域的快捷按钮。点击按钮可运行 BAT 脚本、HTA 脚本或 EXE 程序。",
+        "管理主界面「常用脚本」区域的快捷按钮。点击按钮可运行 BAT 脚本、HTA 脚本或 EXE 程序。",
         action_specs,
         QuickSettingsGridWidget,
     )
@@ -797,7 +797,7 @@ def _load_quick_settings_data(window):
 
 
 def restore_quick_settings(window, snapshot):
-    """恢复设置编辑会话开始时的常用设置配置和网格显示。
+    """恢复设置编辑会话开始时的常用脚本配置和网格显示。
 
     参数：window 是 SettingsWindow；snapshot 是打开设置窗口时保存的配置字典。
     返回值：无。
@@ -820,7 +820,7 @@ def _show_quick_settings_context_menu(window, item_id, global_pos):
     menu.addSeparator()
     export_action = None
     if not item.is_separator:
-        export_action = menu.addAction("导出该常用设置预设")
+        export_action = menu.addAction("导出该常用脚本预设")
         menu.addSeparator()
     move_up_action = menu.addAction("上移")
     move_down_action = menu.addAction("下移")

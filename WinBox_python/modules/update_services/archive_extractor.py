@@ -8,12 +8,13 @@
 """
 
 import subprocess
-import tarfile
 import time
 from pathlib import Path
-from shutil import copy2, rmtree, copytree
+from shutil import copy2, rmtree, copytree, Error as CopyError
 
 from modules.platform_services.windows_archive_tools import resolve_7zip_executable
+from modules.platform_services.runtime import subprocess_creationflags
+from modules.update_services.file_inventory import iter_files
 
 try:
     import zipfile
@@ -21,11 +22,6 @@ try:
 except ImportError:
     HAS_ZIPFILE = False
 
-try:
-    import py7zr
-    HAS_7ZIP = True
-except ImportError:
-    HAS_7ZIP = False
 
 
 def extract_archive(archive_path, target_dir):
@@ -52,12 +48,19 @@ def extract_archive(archive_path, target_dir):
             zf.extractall(target_dir)
         return True
 
-    if suffix == ".7z" and HAS_7ZIP:
-        with py7zr.SevenZipFile(path, "r") as szf:
-            szf.extractall(target_dir)
-        return True
+    if suffix == ".7z":
+        # 只有 7z 格式才加载重型解压库，安装器和 ZIP 更新不承担该导入开销。
+        try:
+            import py7zr
+        except ImportError:
+            py7zr = None
+        if py7zr is not None:
+            with py7zr.SevenZipFile(path, "r") as szf:
+                szf.extractall(target_dir)
+            return True
 
     if suffix == ".tar" or lower_name.endswith((".tar.gz", ".tgz")):
+        import tarfile
         with tarfile.open(path, "r:*") as tf:
             tf.extractall(target_dir)
         return True
@@ -69,6 +72,7 @@ def extract_archive(archive_path, target_dir):
             result = subprocess.run(
                 [str(seven_zip), "x", str(path), f"-o{target_dir}", "-y"],
                 capture_output=True, text=True, timeout=120,
+                creationflags=subprocess_creationflags(),
             )
             if result.returncode == 0:
                 extract_nested_tar(target_dir)
@@ -85,6 +89,7 @@ def extract_nested_tar(target_dir):
     if len(contents) != 1 or contents[0].suffix.lower() != ".tar":
         return
     tar_path = contents[0]
+    import tarfile
     try:
         with tarfile.open(tar_path, "r:*") as tf:
             tf.extractall(target_dir)
@@ -106,13 +111,12 @@ def verify_extracted_files_readable(temp_dir):
         (success, message) 元组，success=False 时 message 包含不可读文件名和建议
     """
     unreadable = []
-    for item in Path(temp_dir).rglob("*"):
-        if item.is_file():
-            try:
-                with open(item, "rb") as f:
-                    pass
-            except OSError:
-                unreadable.append(item.name)
+    for item in iter_files(temp_dir):
+        try:
+            with open(item, "rb"):
+                pass
+        except OSError:
+            unreadable.append(item.name)
     if unreadable:
         detail = "\n".join(f"  • {f}" for f in unreadable)
         return False, (
@@ -170,6 +174,32 @@ def _copy_with_retry(copy_func, args=(), kwargs=None, attempts=3, delay=0.5):
             time.sleep(delay)
 
 
+def _copy_tree_with_retry(source, target, **kwargs):
+    """正常时保留标准库快速复制；仅在失败后补复制失败的文件。"""
+    try:
+        return copytree(source, target, **kwargs)
+    except CopyError as exc:
+        remaining = []
+        for failed_source, failed_target, reason in exc.args[0]:
+            if not Path(failed_source).is_file():
+                remaining.append((failed_source, failed_target, reason))
+                continue
+            try:
+                # 首次目录复制已经尝试过一次，单文件最多再尝试两次。
+                _copy_with_retry(copy2, (failed_source, failed_target), attempts=2)
+            except OSError as retry_error:
+                remaining.append((failed_source, failed_target, str(retry_error)))
+        if remaining:
+            raise CopyError(remaining) from exc
+        return target
+
+
+def _copy_file_with_retry(source, target):
+    """只重试被占用的单个文件，保留已完成的复制和文件时间属性。"""
+    _copy_with_retry(copy2, (source, target))
+    return target
+
+
 def copy_extracted_contents(temp_dir, target_dir, extract_mode):
     """把临时解压目录内容复制到目标目录。
 
@@ -189,9 +219,8 @@ def copy_extracted_contents(temp_dir, target_dir, extract_mode):
     target_dir = Path(target_dir)
     mode = extract_mode or "flatten_top_folder"
     if mode == "flatten_all_files":
-        for item in temp_dir.rglob("*"):
-            if item.is_file():
-                _copy_with_retry(copy2, (item, target_dir / item.name))
+        for item in iter_files(temp_dir):
+            _copy_file_with_retry(item, target_dir / item.name)
         return
 
     for item in extract_source_items(temp_dir, mode):
@@ -202,8 +231,8 @@ def copy_extracted_contents(temp_dir, target_dir, extract_mode):
                 # 避免删除用户手动放入的额外文件（如 v2rayN bin/naiveproxy/）。
                 # 同名文件会被覆盖，但仅在旧目录存在的额外文件得以保留。
                 # 如果用户需要完全干净的目录，应配置 delete_old_dir=true。
-                _copy_with_retry(copytree, (item, dest), {"dirs_exist_ok": True})
+                _copy_tree_with_retry(item, dest, dirs_exist_ok=True)
             else:
-                _copy_with_retry(copytree, (item, dest))
+                _copy_tree_with_retry(item, dest)
         else:
-            _copy_with_retry(copy2, (item, dest))
+            _copy_file_with_retry(item, dest)

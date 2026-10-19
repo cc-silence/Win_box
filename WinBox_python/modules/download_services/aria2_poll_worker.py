@@ -8,6 +8,7 @@
 """
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from .range_fallback import annotate_range_failure
 
 
 class Aria2PollWorker(QObject):
@@ -22,6 +23,7 @@ class Aria2PollWorker(QObject):
         self.rpc = rpc
         self.interval_ms = interval_ms
         self._gids = []
+        self._range_checked = set()
         self._timer = None
         self._polling = False
         self._stopping = False
@@ -39,6 +41,7 @@ class Aria2PollWorker(QObject):
     def set_gids(self, gids):
         """更新下一轮需要查询的任务 GID。"""
         self._gids = [str(gid) for gid in gids if gid]
+        self._range_checked.intersection_update(self._gids)
 
     @Slot()
     def stop(self):
@@ -73,6 +76,9 @@ class Aria2PollWorker(QObject):
                             "errorMessage",
                         ],
                     )
+                    if status.get("status") == "error" and gid not in self._range_checked:
+                        self._range_checked.add(gid)
+                        status = annotate_range_failure(self.rpc, status)
                     self.statusReady.emit([status])
                 except RuntimeError as exc:
                     self.taskError.emit(gid, str(exc))

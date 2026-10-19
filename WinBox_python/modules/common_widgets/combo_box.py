@@ -74,33 +74,56 @@ class CommonComboBox(QComboBox):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._configure_popup()
+        self._popup_view = None
+        self._popup_light = detect_light_theme(self, getattr(self, "_popup_light", False))
 
-    def _configure_popup(self):
-        """初建或替换视图后接回公共代理和主题，不丢失自定义弹出宽度策略。"""
-        self.view().setProperty("winboxComboPopup", True)
-        self.view().setItemDelegate(ComboPopupDelegate(self.view()))
+    def _configure_popup(self, view=None):
+        """首次使用或替换视图时接回公共代理和当前主题。"""
+        view = super().view() if view is None else view
+        if view is not getattr(self, "_popup_view", None):
+            self._popup_view = view
+            view.setProperty("winboxComboPopup", True)
+            view.setItemDelegate(ComboPopupDelegate(view))
         self.set_light_theme(detect_light_theme(self, getattr(self, "_popup_light", False)))
+        return view
+
+    def view(self):
+        """显式获取列表时才创建；自定义多选视图保持原有接口。"""
+        view = super().view()
+        if view is not getattr(self, "_popup_view", None):
+            self._configure_popup(view)
+        return view
 
     def setView(self, view):
+        self._popup_view = None
         super().setView(view)
+        self._configure_popup(view)
+
+    def showPopup(self):
+        """首次展开前使用当前主题和缩放，不提前常驻隐藏列表。"""
         self._configure_popup()
+        super().showPopup()
 
     def set_light_theme(self, light):
-        """显式刷新独立弹出窗口，不复制调用页面的整套样式。"""
+        """记住主题；仅已创建的列表需要生成和应用样式。"""
         self._popup_light = bool(light)
-        scale=UiScaleManager.for_widget(self)
-        key=(bool(light),scale.global_scale,scale._resolved_font())
-        if getattr(self,"_popup_scale_key",None)==key:
-            stylesheet=self._popup_stylesheet
+        view = getattr(self, "_popup_view", None)
+        if view is None:
+            return
+        scale = UiScaleManager.for_widget(self)
+        key = (bool(light), scale.global_scale, scale._resolved_font())
+        if getattr(self, "_popup_scale_key", None) == key:
+            stylesheet = self._popup_stylesheet
         else:
-            stylesheet=scale.scale_stylesheet(combo_popup_stylesheet(light))
-            self._popup_scale_key=key
-            self._popup_stylesheet=stylesheet
-        if self.view().styleSheet() != stylesheet:
-            self.view().setStyleSheet(stylesheet)
+            stylesheet = scale.scale_stylesheet(combo_popup_stylesheet(light))
+            self._popup_scale_key = key
+            self._popup_stylesheet = stylesheet
+        if view.styleSheet() != stylesheet:
+            view.setStyleSheet(stylesheet)
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() in (QEvent.StyleChange, QEvent.PaletteChange) and not getattr(QApplication.instance(),"_winbox_popup_theme_depth",0):
+        if (getattr(self, "_popup_view", None) is not None
+                and event.type() in (QEvent.StyleChange, QEvent.PaletteChange)
+                and not getattr(QApplication.instance(), "_winbox_popup_theme_depth", 0)):
             self.set_light_theme(detect_light_theme(self, getattr(self, "_popup_light", False)))

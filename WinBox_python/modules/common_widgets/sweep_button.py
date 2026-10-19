@@ -57,7 +57,8 @@ class SweepButton(QPushButton):
         self._always_sweep = bool(active)
         if active:
             self._sweep_pos = self._FADE_EDGE
-            self._timer.start(16)
+            if self.isVisible():
+                self._timer.start(16)
         else:
             self._sweep_pos = -1.0
             self._timer.stop()
@@ -75,7 +76,8 @@ class SweepButton(QPushButton):
             self._always_sweep = True
             self._hover_sweep = False
             self._sweep_pos = self._FADE_EDGE
-            self._timer.start(16)
+            if self.isVisible():
+                self._timer.start(16)
         else:
             self._always_sweep = False
             self._hover_sweep = True
@@ -100,13 +102,37 @@ class SweepButton(QPushButton):
                 self._breath_anim.setLoopCount(-1)
                 self._breath_anim.setEasingCurve(QEasingCurve.SineCurve)
             self.setGraphicsEffect(self._breath_effect)
-            self._breath_anim.start()
+            if self.isVisible():
+                self._breath_anim.start()
         else:
             if self._breath_anim:
                 self._breath_anim.stop()
+                self._breath_anim.deleteLater()
+                self._breath_anim = None
             self.setGraphicsEffect(None)
+            self._breath_effect = None
 
     # ---------- 事件 ----------
+    def hideEvent(self, event):
+        """不可见时暂停已有动画，不消耗后台刷新资源。"""
+        self._timer.stop()
+        if not self._always_sweep:
+            self._sweep_pos = -1.0
+        if self._breath_anim is not None:
+            self._breath_anim.pause()
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        """再次显示时恢复原来的引导或呼吸动画。"""
+        super().showEvent(event)
+        if self._always_sweep:
+            self._timer.start(16)
+        if self._breathing and self._breath_anim is not None:
+            if self._breath_anim.state() == QPropertyAnimation.Paused:
+                self._breath_anim.resume()
+            else:
+                self._breath_anim.start()
+
     def enterEvent(self, event):
         if self._hover_sweep and not self._always_sweep:
             self._sweep_pos = 0.0

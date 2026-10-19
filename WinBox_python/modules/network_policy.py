@@ -198,19 +198,32 @@ def _windows_system_proxy_url():
 
 
 def _parse_proxy_server(value):
-    """解析 Windows ProxyServer 字符串为 http://host:port。"""
+    """解析系统代理，保留 HTTP/SOCKS 协议。
 
-    text = unquote(str(value or "").strip())
+    参数是 Windows ProxyServer 原值；优先 HTTPS/HTTP，其次 SOCKS。
+    无协议的 socks 配置按 SOCKS5 代理端解析域名，不再当成 HTTP 主机名。
+    返回代理 URL；未知协议映射返回空值，无副作用。
+    """
+    text = str(value or "").strip()
     if not text:
         return ""
+    # 完整 URL 中的密码可能包含等号，不能按 Windows 映射拆分。
+    if "://" in text and ";" not in text and text.split("://", 1)[0].lower() in (
+        "http", "https", "socks4", "socks4a", "socks5", "socks5h",
+    ):
+        return text
+    text = unquote(text)
     candidates = {}
     for part in text.split(";"):
         if "=" in part:
             key, raw = part.split("=", 1)
             candidates[key.strip().lower()] = raw.strip()
-    proxy = candidates.get("https") or candidates.get("http") or text.split(";")[0].strip()
-    if not proxy:
+    if candidates:
+        for protocol in ("https", "http", "socks", "socks5", "socks4"):
+            proxy = candidates.get(protocol)
+            if proxy:
+                scheme = {"socks": "socks5h", "socks5": "socks5h", "socks4": "socks4a"}.get(protocol, "http")
+                return proxy if "://" in proxy else f"{scheme}://{proxy}"
         return ""
-    if "://" not in proxy:
-        proxy = "http://" + proxy
-    return proxy
+    proxy = text.split(";")[0].strip()
+    return proxy if "://" in proxy else "http://" + proxy

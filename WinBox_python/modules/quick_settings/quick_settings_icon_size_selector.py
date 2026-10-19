@@ -1,4 +1,4 @@
-"""主界面常用设置的内嵌图标尺寸控制器。
+"""主界面常用脚本的内嵌图标尺寸控制器。
 
 主要作用：在堆栈页左下角提供一个无边框图标按钮和可展开的五档刻度滑条。
 输入参数：允许的尺寸刻度和当前尺寸；不直接读取或写入配置文件。
@@ -44,7 +44,7 @@ class IconSizeSelector(QWidget):
         self.slider.set_tick_configuration(self.steps)
         self.slider.setValue(self.current_size)
         UiScaleManager.for_widget(self).bind_metrics(self.slider, fixed_width=250)
-        self.slider.setToolTip("拖动刻度调整常用设置按钮和图标大小")
+        self.slider.setToolTip("拖动刻度调整常用脚本按钮和图标大小")
         self.slider.hide()
 
         layout = QHBoxLayout(self)

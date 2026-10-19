@@ -121,12 +121,13 @@ class AccessPointTable(QTableWidget):
     def _can_paint(self, index):
         point = next((entry for entry in self._points if entry.bssid == index.data(Qt.UserRole)), None)
         return bool(not self._updating and point and
-                    not self._is_open(point))
+                    not self._selection_blocked(point))
 
     @staticmethod
-    def _is_open(point):
-        """统一判断开放网络，不因名称隐藏或大小写不同放宽勾选限制。"""
-        return str(point.encryption or "").strip().upper() == "OPN"
+    def _selection_blocked(point):
+        """已知名称的开放网络仍禁选；扫描器标记的隐藏信号允许勾选。"""
+        return (str(point.encryption or "").strip().upper() == "OPN"
+                and point.ssid != "__hidden__")
 
     def _paint_finished(self):
         """一次涂选结束后统一通知服务，避免每行快照回放打断排序冻结。"""
@@ -434,7 +435,7 @@ class AccessPointTable(QTableWidget):
                     continue
                 self._refresh_status_cell(row, point)
                 status_item = self.item(row, self.STATUS_COLUMN)
-                checked = Qt.Checked if point.selected and not self._is_open(point) else Qt.Unchecked
+                checked = Qt.Checked if point.selected and not self._selection_blocked(point) else Qt.Unchecked
                 if not self._checkbox_paint.active and status_item.checkState() != checked:
                     status_item.setCheckState(checked)
                 self._apply_capturing_row(row, point.bssid)
@@ -571,7 +572,7 @@ class AccessPointTable(QTableWidget):
         """
 
         status_item = self.item(row, self.STATUS_COLUMN)
-        if self._is_open(point):
+        if self._selection_blocked(point):
             status_item.setFlags((status_item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsEnabled)
             status_item.setCheckState(Qt.Unchecked)
             status_item.setText("没有密码")
@@ -659,7 +660,7 @@ class AccessPointTable(QTableWidget):
             return
         point = next((entry for entry in self._points if entry.bssid == item.data(Qt.UserRole)), None)
         if point is not None and item.checkState() == Qt.Checked:
-            if self._is_open(point):
+            if self._selection_blocked(point):
                 self._updating = True
                 item.setCheckState(Qt.Unchecked)
                 self._updating = False
@@ -710,7 +711,7 @@ class AccessPointTable(QTableWidget):
         self._select_matching(lambda _point: False)
 
     def invert_selection(self):
-        """反选：已勾选变不勾选、未勾选变勾选，开放无密码网络始终不勾选。"""
+        """反选：已勾选变不勾选、未勾选变勾选，已知名称的开放网络不勾选。"""
 
         with self._stable_update(True):
             for row in range(self.rowCount()):
@@ -719,7 +720,7 @@ class AccessPointTable(QTableWidget):
                     continue
                 bssid = str(item.data(Qt.UserRole))
                 point = next((entry for entry in self._points if entry.bssid == bssid), None)
-                selectable = bool(point and not self._is_open(point))
+                selectable = bool(point and not self._selection_blocked(point))
                 if not selectable:
                     item.setCheckState(Qt.Unchecked)
                 else:
@@ -750,6 +751,6 @@ class AccessPointTable(QTableWidget):
                     continue
                 bssid = str(item.data(Qt.UserRole))
                 point = next((entry for entry in self._points if entry.bssid == bssid), None)
-                selectable = bool(point and not self._is_open(point))
+                selectable = bool(point and not self._selection_blocked(point))
                 item.setCheckState(Qt.Checked if selectable and predicate(point) else Qt.Unchecked)
         self.selectionChangedByUser.emit(self.selected_bssids())

@@ -1,0 +1,17 @@
+{
+  "rules": {
+    "project": "Winapp2",
+    "url": "https://github.com/MoscaDotTo/Winapp2",
+    "source": "https://raw.githubusercontent.com/MoscaDotTo/Winapp2/master/Non-CCleaner/Winapp2.ini",
+    "version": "260915",
+    "license": "CC-BY-SA-4.0",
+    "sha256": "c109621ff8c4b02211462e0137fc7b14fa03b07edc8c7b7814b5722cb9b2bba7",
+    "modifications": "Upstream file unchanged. WinBox exposes reviewed FileKey entries only. Registry, credentials, history and arbitrary commands are excluded."
+  },
+  "implementation_reference": {
+    "project": "FluentCleaner",
+    "url": "https://github.com/builtbybel/FluentCleaner",
+    "license": "MIT",
+    "note": "Winapp2 parsing and service separation reference. The WinBox execution adapter uses Python and Windows handles; no C# runtime or GUI is bundled."
+  }
+}

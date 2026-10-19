@@ -104,17 +104,8 @@ class RouterSignalManager:
         except (ValueError, TypeError, KeyError, AttributeError):
             raise SignalError("internal", "路由器依赖探针响应异常；请检查连接后刷新。") from None
 
-    def install_dependencies(self, cancel_event, message=None):
-        """确认后在线安装白名单信号依赖，装完复测；缺项仍在则诚实报错。
-
-        包名写死 4 个，不拼用户输入。先预检 opkg/root/空间，分“更新源”“装包”
-        两步执行，每步失败都给出具体原因，不共用一句糊话。
-        联网类失败转 offline_retry，由上层决定是否走离线安装。
-        """
-        tell = message or (lambda _text, _level: None)
-        before = self.probe_dependencies(cancel_event)
-        if all(before[key] for key in ("lua", "uci", "ubus", "jsonc")):
-            return before
+    def _installation_environment(self, before):
+        """在安装前统一核对包管理器、权限和空间。"""
         try:
             package_manager = PackageManager.from_probe(before)
         except ValueError as exc:
@@ -131,6 +122,20 @@ class RouterSignalManager:
                 "environment",
                 "路由器剩余空间不足 1MB，无法安装；请清理空间后重试。",
             )
+        return package_manager
+
+    def install_dependencies(self, cancel_event, message=None):
+        """确认后在线安装白名单信号依赖，装完复测；缺项仍在则诚实报错。
+
+        包名写死 4 个，不拼用户输入。先预检 opkg/root/空间，分“更新源”“装包”
+        两步执行，每步失败都给出具体原因，不共用一句糊话。
+        联网类失败转 offline_retry，由上层决定是否走离线安装。
+        """
+        tell = message or (lambda _text, _level: None)
+        before = self.probe_dependencies(cancel_event)
+        if all(before[key] for key in ("lua", "uci", "ubus", "jsonc")):
+            return before
+        package_manager = self._installation_environment(before)
         try:
             tell("正在更新软件源…", "info")
             self._execute_stage(
@@ -161,11 +166,14 @@ class RouterSignalManager:
         return after
 
     def install_auto(self, device, cache_dir, cancel_event, message=None, uploader=None):
-        """先在线装；路由器没网则自动转离线（本机下载→传包→本地装）。
+        """内置离线包优先；不匹配才联网安装，保留本机代下载回退。
 
         device 取探测到的设备档案（版本/架构/包管理）；cache_dir 为空用默认缓存。
         message 为播报回调；uploader 只用于单测注入，生产走 SSH 文件传输。
         """
+        bundled = self._install_bundled(device, cancel_event, message, uploader)
+        if bundled is not None:
+            return bundled
         try:
             return self.install_dependencies(cancel_event, message)
         except SignalError as exc:
@@ -174,6 +182,36 @@ class RouterSignalManager:
         tell = message or (lambda _text, _level: None)
         tell("路由器无法联网，改用本机下载安装（需要这台电脑联网）。", "warning")
         return self.install_offline(device, cache_dir, cancel_event, message, uploader)
+
+    def _install_bundled(self, device, cancel_event, message=None, uploader=None):
+        """先完成内置包适配与校验，不适用才在安装前回退联网。"""
+        from .bundled_signal_packages import SignalBundleRepository, SignalBundleUnavailable
+        tell = message or (lambda _text, _level: None)
+        repository = SignalBundleRepository()
+        try:
+            if not repository.matches(device):
+                tell('未内置当前固件的信号依赖，使用联网安装。', 'info')
+                return None
+        except SignalBundleUnavailable as exc:
+            tell(str(exc)+'；改用联网安装。', 'warning')
+            return None
+        tell('正在核对内置信号依赖与路由器环境…', 'info')
+        before = self.probe_dependencies(cancel_event)
+        if all(before[key] for key in ('lua','uci','ubus','jsonc')):
+            return before
+        package_manager = self._installation_environment(before)
+        if package_manager.name != 'opkg':
+            raise SignalError('environment','设备包管理器与探测档案不一致，请重新登录。')
+        installed = self._execute_stage('router_signal_list_installed', signal_list_installed_command(),
+                                      30, cancel_event, '读取已装软件包')
+        try:
+            paths = repository.select(device, parse_installed(installed),
+                lambda a, op, b: compare_opkg_versions(self.runner, a, op, b, cancel_event), cancel_event)
+        except SignalBundleUnavailable as exc:
+            tell('内置包暂不可用：'+str(exc)+'；改用联网安装。', 'warning')
+            return None
+        tell(f'使用 {len(paths)} 个内置离线包，无需读取网络软件源。', 'info')
+        return self._install_ipk_paths(paths, cancel_event, message, uploader)
 
     @offline_cache_transaction(lambda result: all(result.get(key) for key in ("lua", "uci", "ubus", "jsonc")))
     def install_offline(self, device, cache_dir, cancel_event, message=None, uploader=None):
@@ -206,6 +244,10 @@ class RouterSignalManager:
             raise SignalError("environment", str(exc)) from None
         except RuntimeError as exc:
             raise SignalError("transport", f"本机下载安装包失败：{exc}") from None
+        return self._install_ipk_paths(paths, cancel_event, message, uploader)
+
+    def _install_ipk_paths(self, paths, cancel_event, message=None, uploader=None):
+        """内置包和本机下载共用传输、安装预演、清理与实际复测。"""
         if not paths:
             return self.probe_dependencies(cancel_event)
         push = uploader or self._sftp_upload
@@ -221,6 +263,8 @@ class RouterSignalManager:
                     raise SignalError("cancelled", "信号管理已取消；请刷新核对设备状态。")
                 tell(f"正在传输 {path.name}（第 {position}/{total} 个）…", "info")
                 push(str(path), REMOTE_PACKAGE_DIR + "/" + path.name)
+            if cancel_event is not None and cancel_event.is_set():
+                raise SignalError('cancelled','信号依赖安装已取消。')
             package_manager = PackageManager("opkg")
             remote_paths = [REMOTE_PACKAGE_DIR + "/" + path.name for path in paths]
             plan = self._execute_stage("router_signal_local_plan",
@@ -230,11 +274,13 @@ class RouterSignalManager:
                 package_manager.verify_plan(plan, ())
             except ValueError as exc:
                 raise SignalError("environment", str(exc)) from exc
+            if cancel_event is not None and cancel_event.is_set():
+                raise SignalError('cancelled','信号依赖安装已取消。')
             tell(f"正在安装 {total} 个离线包…", "info")
             self._execute_stage(
                 "router_signal_offline_install",
                 package_manager.local_install(remote_paths),
-                240, cancel_event, "WinBox 下载安装信号依赖",
+                240, cancel_event, "安装信号依赖",
             )
         finally:
             try:
@@ -242,13 +288,13 @@ class RouterSignalManager:
                     "router_signal_cleanup", signal_cleanup_command(), 30, cancel_event,
                 )
             except SignalError:
-                pass
+                tell('路由器临时安装包清理未确认，请在连接恢复后核对。','warning')
         after = self.probe_dependencies(cancel_event)
         missing = [key for key in ("lua", "uci", "ubus", "jsonc") if not after[key]]
         if missing:
             raise SignalError(
                 "dependencies",
-                "WinBox 下载安装后仍缺少：" + "、".join(missing) + "；请确认本机联网正常、设备档案匹配后重试。",
+                "安装信号依赖后仍缺少：" + "、".join(missing) + "；请确认本机联网正常、设备档案匹配后重试。",
             )
         return after
 
@@ -324,9 +370,9 @@ class RouterSignalManager:
             )
         return (result.stdout or "") + "\n" + (result.stderr or "") if command_name.endswith("_plan") else result.stdout
 
-    def read(self, cancel_event):
+    def read(self, cancel_event, *, details=False):
         """后台读取全部 wifi-iface，包括禁用项；只返回白名单，不写本地文件。"""
-        data = self._run("read", cancel_event)
+        data = self._run("read", cancel_event, details=True) if details else self._run("read", cancel_event)
         try:
             revision = data["revision"]
             if not isinstance(revision, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", revision):
@@ -337,6 +383,7 @@ class RouterSignalManager:
                 source = []
             if not isinstance(source, list) or len(source) > 512:
                 raise ValueError()
+            from .signal_details import parse_details
             rows = []
             for item in source:
                 fields = ("section", "ssid", "mode", "radio", "band", "running", "reason")
@@ -356,7 +403,12 @@ class RouterSignalManager:
                 rows.append(RouterSignal(
                     item["section"], item["ssid"], item["mode"], item["radio"], item["band"],
                     item["disabled"], item["radio_disabled"], item["running"], reason,
+                    parse_details(item.get("details")),
+                    {"": "", "pending": "无线网卡正在重新加载", "setup_failed": "固件报告无线初始化失败"}.get(
+                        item.get("runtime_note", ""), "固件返回未知运行状态"),
                 ))
+            if sum(len(row.details.clients) for row in rows if row.details is not None) > 512:
+                raise ValueError()
             if len({row.section for row in rows}) != len(rows):
                 raise ValueError()
             return SignalInventory(tuple(rows), revision)

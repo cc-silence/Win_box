@@ -143,6 +143,7 @@ if "%errorlevel%"=="3" exit
 goto :Begin
 
 :updatefire
+set "WINBOX_FIREFOX_UPDATED="
 pushd "%WINBOX_WORK_DIR%"
 call :check
 cls
@@ -151,9 +152,12 @@ echo.
 echo 正在更新simproxy软件内的火狐，请稍后...
 echo.
 call :exfirefox
+if errorlevel 1 exit /b 1
 echo.
 timeout /t 3 >nul
 xcopy /e /y /q core "C:\software\simproxy\firefox"
+if errorlevel 1 exit /b 1
+set "WINBOX_FIREFOX_UPDATED=1"
 ping /n 2 127.1>nul
 echo.
 echo simproxy内的火狐已更新完成
@@ -175,10 +179,13 @@ echo.
 if not exist core (
 pushd "%WINBOX_WORK_DIR%"
 call :exfirefox
+if errorlevel 1 exit /b 1
 timeout /t 3 >nul
 )
 echo.
 xcopy /e /y /q core "C:\software\Mozilla firefox\Mozilla Firefox\"
+if errorlevel 1 exit /b 1
+set "WINBOX_FIREFOX_UPDATED=1"
 ping /n 2 127.1>nul
 echo.
 echo 火狐多开浏览器已更新完成
@@ -192,10 +199,12 @@ rem WinBox直接读取下载目录中的火狐扩展，不删除下载目录资源 >nul 2>nul
 del "%userprofile%\Desktop\*firefox*esr*.exe" >nul 2>nul
 rd /s /q "%userprofile%\Desktop\火狐扩展" >nul 2>nul
 rd /s /q "Mozilla Firefox" >nul 2>nul
+if not defined WINBOX_FIREFOX_UPDATED exit /b 1
+> "%WINBOX_WORK_DIR%\winbox-update-completed.txt" echo completed
 echo 操作已完成，5秒后自动退出
 echo.
 timeout /t 5
-exit
+exit /b 0
 
 :check
 if not exist "%WINBOX_7Z%" echo 请安装7z软件。&pause &exit
@@ -233,6 +242,7 @@ taskkill /f /t /im Firefox.exe >nul 2>nul
 call :getNewFirefoxName
 echo. && echo  正在解压新版火狐安装包【%new_firefox_name%】，请稍候...
 "%WINBOX_7Z%" x -y "%new_firefox_name%" -O"%WINBOX_WORK_DIR%\Mozilla firefox" >nul 2>nul
+if errorlevel 1 exit /b 1
 echo. && echo  新版火狐安装包解压完成,正在删除多余文件...
 timeout /t 1 >nul
 
@@ -262,7 +272,7 @@ echo.
 echo 更新替换文件……
 cd /d "%WINBOX_WORK_DIR%\Mozilla Firefox"
 
-exit /b
+exit /b 0
 
 
 :firefoxset
@@ -380,6 +390,7 @@ del "%userprofile%\desktop\*firefox*专用*.lnk" >nul 2>nul
 call :getNewFirefoxName
 echo. && echo  正在解压新版火狐安装包【%new_firefox_name%】，请稍候...
 "%WINBOX_7Z%" x -y "%new_firefox_name%" -O"C:\software\Mozilla firefox" >nul 2>nul
+if errorlevel 1 exit /b 1
 
 
 ren "C:\software\Mozilla Firefox\core" "Mozilla Firefox" >nul 2>nul
@@ -704,6 +715,8 @@ del "%userprofile%\Desktop\*firefox*esr*.exe" >nul 2>nul
 rd /s /q "%userprofile%\Desktop\火狐扩展" >nul 2>nul
 
 echo.
+if not exist "C:\software\Mozilla Firefox\Mozilla Firefox\firefox.exe" exit /b 1
+> "%WINBOX_WORK_DIR%\winbox-update-completed.txt" echo completed
 echo   火狐浏览器全部操作完成，3秒后自动退出！&timeout /t 3 >nul
 exit /b 0
 

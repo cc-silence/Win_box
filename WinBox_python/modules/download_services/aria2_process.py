@@ -1,6 +1,6 @@
 """aria2 子进程管理。
 
-主要作用：负责 aria2c.exe 的启动、停止、RPC 就绪等待、stderr 排空和异常重启。
+主要作用：负责 aria2c.exe 的启动、停止、RPC 就绪等待、输出排空和异常重启。
 
 输入参数：初始化时传入 DownloadConfigManager；启动时从配置读取 aria2 路径、RPC、
 下载目录、重试次数等参数。
@@ -23,6 +23,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from modules.config_manager import ARIA2_EXE, ARIA2_SESSION_FILE, DownloadConfigManager
 from modules.download_services.aria2_rpc_client import Aria2RpcClient
+from modules.download_services.engine_diagnostics import EngineDiagnostics
 from modules.download_services.compatibility_mode import low_disk_io_mode_enabled
 from modules.platform_services.process_service import kill_processes_by_name
 from modules.platform_services.runtime import subprocess_creationflags
@@ -82,8 +83,8 @@ class Aria2Process(QObject):
         self._restart_timer.setSingleShot(True)
         self._restart_timer.timeout.connect(self._auto_restart)
         self._intentional_stop = False
-        self._stderr_buf = []
-        self._stderr_thread = None
+        self._diagnostics = EngineDiagnostics()
+        self._output_thread = None
         # 主窗口自动启动和用户首次下载都可能触发 start_async()。启动过程包含 RPC
         # 就绪等待，必须串行化，避免较慢电脑同时拉起多个 aria2c.exe 争用端口。
         self._start_lock = Lock()
@@ -104,14 +105,20 @@ class Aria2Process(QObject):
 
         return self._start_lock.locked()
 
-    def _drain_stderr(self):
-        """后台线程持续读取 stderr，防止管道缓冲区填满导致进程阻塞。"""
+    def _drain_output(self, process, diagnostics):
+        """后台线程持续读取合并输出，防止管道缓冲区填满导致进程阻塞。"""
 
         try:
-            for line in iter(self._process.stderr.readline, b""):
-                self._stderr_buf.append(line.decode("utf-8", errors="replace"))
+            for line in iter(lambda: process.stdout.readline(8192), b""):
+                diagnostics.feed(line)
         except (ValueError, OSError):
             pass
+        finally:
+            process.stdout.close()
+
+    def failure_details(self, url, since):
+        """按任务原始地址和开始时间返回脱敏诊断，不访问 RPC。"""
+        return self._diagnostics.snapshot(url, since)
 
     @staticmethod
     def _is_port_in_use(host, port):
@@ -175,8 +182,8 @@ class Aria2Process(QObject):
         if self.is_running:
             return
         self._intentional_stop = False
-        self._stderr_buf.clear()
-        self._stderr_thread = None
+        self._diagnostics = EngineDiagnostics()
+        self._output_thread = None
 
         config = self.download_manager.load()
         aria2_path = self.download_manager.resolve_path(
@@ -252,6 +259,8 @@ class Aria2Process(QObject):
             f"--max-tries={retry_times}",
             f"--retry-wait={retry_interval}",
             "--console-log-level=warn",
+            "--enable-color=false",
+            "--show-console-readout=false",
             "--summary-interval=0",
             "--human-readable=true",
             f"--save-session={session_file}",
@@ -278,8 +287,8 @@ class Aria2Process(QObject):
         try:
             self._process = subprocess.Popen(
                 args,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 env=env,
                 creationflags=subprocess_creationflags(),
             )
@@ -290,8 +299,9 @@ class Aria2Process(QObject):
 
         self.processStarted.emit()
 
-        self._stderr_thread = Thread(target=self._drain_stderr, daemon=True)
-        self._stderr_thread.start()
+        self._output_thread = Thread(target=self._drain_output,
+                                     args=(self._process, self._diagnostics), daemon=True)
+        self._output_thread.start()
 
         if rpc_enabled:
             rpc = Aria2RpcClient(host=rpc_host, port=int(rpc_port), secret=rpc_secret)
@@ -307,7 +317,7 @@ class Aria2Process(QObject):
                     time.sleep(RPC_READY_POLL)
 
             if self.is_running:
-                stderr_tail = "".join(self._stderr_buf[-20:]).strip()
+                stderr_tail = self._diagnostics.snapshot()
                 msg = "aria2 RPC 启动超时，请检查端口是否被占用。"
                 if stderr_tail:
                     msg += f"\n\naria2 错误输出：\n{stderr_tail}"
@@ -344,9 +354,9 @@ class Aria2Process(QObject):
                 pass
 
         self._process = None
-        if self._stderr_thread is not None:
-            self._stderr_thread.join(timeout=2)
-            self._stderr_thread = None
+        if self._output_thread is not None:
+            self._output_thread.join(timeout=2)
+            self._output_thread = None
         self.processStopped.emit()
 
     def _on_process_finished(self):
@@ -355,7 +365,7 @@ class Aria2Process(QObject):
         if self._process is None:
             return
 
-        stderr_output = "".join(self._stderr_buf).strip()
+        stderr_output = self._diagnostics.snapshot()
         self._process = None
 
         if not self._intentional_stop:

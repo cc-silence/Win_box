@@ -8,8 +8,8 @@
 """
 
 from modules.platform_services.elevated_process_kill import run_elevated_pid_kill
-from modules.platform_services.process_service import kill_processes_by_name, list_processes_by_name
-from modules.platform_services.windows_uac import run_elevated
+from modules.platform_services.process_service import kill_processes_by_name, list_processes_by_names
+
 
 
 def configured_process_names(config):
@@ -33,16 +33,7 @@ def configured_running_processes(config):
     进程名都展示给用户，否则会造成“明明没有运行也要求关闭”的误导。
     """
 
-    processes = []
-    seen_pids = set()
-    for process_name in configured_process_names(config):
-        for process in list_processes_by_name(process_name):
-            pid = str(process.get("pid", "")).strip()
-            if not pid or pid in seen_pids:
-                continue
-            seen_pids.add(pid)
-            processes.append({"name": str(process.get("name", process_name)), "pid": pid})
-    return processes
+    return list_processes_by_names(configured_process_names(config))
 
 
 def kill_configured_processes(config):

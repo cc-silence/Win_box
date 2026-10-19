@@ -7,6 +7,7 @@ POSIX 引用双重隔离；不拼接 SSID、密码或用户提供的命令。
 
 import json
 from .takeover_config import TAKEOVER_LUA
+from .signal_detail_commands import DETAIL_LUA
 
 from modules.capture_services.openwrt.command_builder import quote_argument
 from modules.capture_services.openwrt.signal_package_feed import is_safe_filename
@@ -73,6 +74,7 @@ local function same(a, b)
     for k in pairs(b) do if a[k] == nil then return false end end
     return true
 end
+-- WINBOX_SIGNAL_DETAILS
 local function inventory()
     clean()
     local revision = hash()
@@ -109,6 +111,13 @@ local function inventory()
             end
             if matches > 1 then state = "unknown" end
         end
+        local runtime_note = ""
+        if type(rs) == "table" then
+            if rs.pending then runtime_note="pending"
+            elseif rs.retry_setup_failed then runtime_note="setup_failed" end
+        end
+        local detail = nil
+        if request.details == true then detail = signal_details(bus, s, radio, rs) end
         local band = radio and radio.band or ""
         if band == "" and radio then
             if radio.hwmode == "11a" then band = "5g"
@@ -116,7 +125,7 @@ local function inventory()
         end
         rows[#rows+1] = {section=s[".name"], ssid=type(s.ssid)=="string" and s.ssid or "",
             mode=type(s.mode)=="string" and s.mode or "", radio=type(s.device)=="string" and s.device or "",
-            band=band, disabled=d==true, radio_disabled=rd==true, running=state, reason=reason}
+            band=band, disabled=d==true, radio_disabled=rd==true, running=state, reason=reason, details=detail, runtime_note=runtime_note}
     end)
     bus:close()
     clean()
@@ -186,7 +195,7 @@ def signal_command(action, lua_bin="lua", **values):
         raise ValueError("不支持的 lua 解释器。")
     payload = json.dumps(dict(action=action, **values), ensure_ascii=True)
     takeover = action in {"takeover_prepare", "takeover_disable", "takeover_restore"}
-    body = _LUA + (TAKEOVER_LUA if takeover else "") + _LUA_RESULT
+    body = _LUA.replace("-- WINBOX_SIGNAL_DETAILS", DETAIL_LUA if values.get("details") is True else "") + (TAKEOVER_LUA if takeover else "") + _LUA_RESULT
     script = lua_bin + " - " + quote_argument(payload) + " <<'WINBOX_SIGNAL_LUA'\n" + body + "\nWINBOX_SIGNAL_LUA"
     return (
         "command -v " + lua_bin + " >/dev/null 2>&1 || { printf '%s' '{\"ok\":false,\"code\":\"dependencies\"}'; exit 0; }; "

@@ -9,7 +9,7 @@
 
 from modules.config_manager import BASE_DIR
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPalette
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QTableWidgetItem, QWidget, QSizePolicy
 
 from .download_status import STATUS_NOT_CHECKED
@@ -220,6 +220,9 @@ class DownloadRowBuilder:
         """
         page = self._page
         display_text = str(text or "--")
+        if column == 1:
+            from .download_status import current_version_display
+            display_text = current_version_display(text)
         # 版本列由 OverflowMarqueeLabel 独占文字绘制。底层 item 只承载行数据；如果这里
         # 同时保存可见文字，QTableWidget 会在 cellWidget 下方再次换行绘制，形成文字叠加。
         item = QTableWidgetItem("" if column in (1, 2) else display_text)
@@ -233,9 +236,10 @@ class DownloadRowBuilder:
             if not isinstance(version_label, OverflowMarqueeLabel):
                 version_label = OverflowMarqueeLabel(parent=page.table)
                 page.table.setCellWidget(row, column, version_label)
+            version_label.setFont(page.table.font())
             version_label.setText(display_text)
             # 版本列使用表格默认字体和默认前景色，不再单独放大或高亮。
-            version_label.setTextColor(None)
+            version_label.setTextColor(page.table.palette().color(QPalette.Text))
 
     def _category_font(self):
         """返回分类行字体，确保设置中的字号变化能传递到主下载页。"""

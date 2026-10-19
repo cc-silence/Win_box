@@ -8,7 +8,7 @@
 调用限制：适合短文本，不支持富文本、手动换行或用户选择复制。
 """
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QEvent
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -26,6 +26,8 @@ class OverflowMarqueeLabel(QWidget):
 
         super().__init__(parent)
         self._text = str(text or "")
+        self._layout_key = None
+        self._layout_lines = None
         self._text_color = None
         self._offset = 0
         self._pause_ticks = self._START_PAUSE_TICKS
@@ -45,7 +47,10 @@ class OverflowMarqueeLabel(QWidget):
     def setText(self, text):
         """更新完整文字，并从起点重新判断是否需要滚动。"""
 
-        self._text = str(text or "")
+        text = str(text or "")
+        if text == self._text:
+            return
+        self._text = text
         self._offset = 0
         self._pause_ticks = self._START_PAUSE_TICKS
         self._refresh_overflow_state()
@@ -69,6 +74,14 @@ class OverflowMarqueeLabel(QWidget):
         状态说明通常没有空格，不能只依赖按单词换行。
         """
 
+        key = (self._text, self.width(), self.font().toString())
+        if key != self._layout_key:
+            self._layout_key = key
+            self._layout_lines = self._calculate_lines()
+        return self._layout_lines
+
+    def _calculate_lines(self):
+        """只在文字、宽度或字体变化时重算换行，避免每帧重复测量。"""
         available = max(0, self.width() - self._SIDE_MARGIN * 2)
         if available <= 0:
             return None
@@ -125,6 +138,7 @@ class OverflowMarqueeLabel(QWidget):
         """绘制一至两行居中文字，或两份首尾衔接的滚动文字。"""
 
         painter = QPainter(self)
+        painter.setFont(self.font())
         painter.setClipRect(self.rect())
         painter.setPen(self._text_color or self.palette().color(self.foregroundRole()))
         metrics = self.fontMetrics()
@@ -142,6 +156,13 @@ class OverflowMarqueeLabel(QWidget):
         first_x = self._SIDE_MARGIN - self._offset
         painter.drawText(first_x, baseline, self._text)
         painter.drawText(first_x + text_width + self._TEXT_GAP, baseline, self._text)
+
+    def changeEvent(self, event):
+        """字体变化后重新计算换行和滚动状态。"""
+        super().changeEvent(event)
+        if event.type() == QEvent.FontChange and hasattr(self, "_timer"):
+            self._refresh_overflow_state()
+            self.update()
 
     def resizeEvent(self, event):
         """列宽变化后重新判断是否溢出。"""

@@ -1,0 +1,205 @@
+"""Offline checks for the real update navigation, shared state and UI lifetime."""
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import tempfile
+import unittest
+from contextlib import ExitStack
+from configparser import ConfigParser
+from pathlib import Path
+from unittest.mock import patch
+from PySide6.QtCore import QObject, QCoreApplication, QEvent
+from PySide6.QtWidgets import QApplication, QWidget
+from modules.app_update_services.manifest import Release
+from modules.desktop_shell.app_update_presenter import AppUpdatePresenter
+from modules.settings_pages.app_update_page import AppUpdatePage
+
+APP = QApplication.instance() or QApplication([])
+RELEASE = Release("2.0.9_alpha", "Notes <script>plain text</script>",
+                  "https://example.com/update.zip", "a" * 64, 100, "2026-10-19T12:00:00+08:00")
+
+
+class UpdatePageTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = QObject()
+        self.runtime.config = ConfigParser()
+        self.runtime._exiting = False
+        self.runtime.main_window = QWidget()
+        self.runtime.main_window.show()
+        self.presenter = AppUpdatePresenter("2.0.8_alpha", self.runtime)
+        self.page = AppUpdatePage(self.presenter)
+        self.page.show()
+        APP.processEvents()
+
+    def tearDown(self):
+        self.page.close()
+        self.page.deleteLater()
+        self.presenter.stop()
+        APP.removeEventFilter(self.presenter)
+        self.runtime.main_window.close()
+        self.runtime.main_window.deleteLater()
+        self.runtime.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def test_shared_manual_result_plain_notes_and_download(self):
+        with patch.object(self.presenter.checker, "check") as check:
+            self.page.check_button.click()
+            check.assert_called_once_with(manual=True)
+        self.presenter._completed(RELEASE, True)
+        self.assertIsNone(self.presenter.dialog)
+        self.assertEqual(self.page.notes.toPlainText(), RELEASE.notes)
+        self.assertIn(RELEASE.version, self.page.status_label.text())
+        self.assertTrue(self.page.download_button.isVisible())
+        with patch("PySide6.QtGui.QDesktopServices.openUrl", return_value=True) as opened:
+            self.page.download_button.click()
+            self.assertEqual(opened.call_args.args[0].toString(), RELEASE.url)
+        self.presenter._inline_check = True
+        self.presenter._completed(None, True)
+        self.assertIsNone(self.presenter.dialog)
+        self.assertFalse(self.page.download_button.isVisible())
+        self.assertTrue(self.presenter.last_checked)
+        self.assertEqual(self.presenter.state, "current")
+
+    def test_download_progress_and_current_state(self):
+        self.presenter.state='downloading'
+        self.presenter._transfer_progress(50,100,'resources/private-detail.dll')
+        self.assertTrue(self.page.progress_bar.isVisible())
+        self.assertEqual(self.page.progress_bar.value(),500)
+        self.assertEqual(self.page.progress_label.text(),'50%')
+        self.assertNotIn('private-detail',self.page.status_label.text())
+        self.presenter.state='ready';self.page.refresh()
+        self.assertEqual(self.page.progress_bar.value(),1000)
+        self.presenter._inline_check=True;self.presenter._completed(None,True)
+        self.assertFalse(self.page.progress_bar.isVisible())
+
+    def test_code_validation_save_failure_and_opt_out(self):
+        original=self.presenter.checker.test_code
+        with patch("modules.platform_services.app_update_access.save_code") as saved, patch("modules.platform_services.app_update_access.read_code",return_value=original), patch.object(self.presenter.checker,"check",return_value=True):
+            self.page.test_code_input.setText("fixture-code")
+            self.page.test_code_button.click()
+            saved.assert_not_called()
+            self.presenter._inline_check=True;self.presenter._completed(RELEASE,True)
+            saved.assert_called_once_with("fixture-code")
+            self.assertIsNone(self.presenter._pending_test_code)
+            saved.reset_mock()
+            self.presenter.set_test_code("wrong-code",self.page)
+            self.presenter._failed("Invalid testing code",True)
+            saved.assert_not_called()
+            self.assertEqual(self.presenter.checker.test_code,original)
+            self.presenter.checker.test_code="fixture-code"
+            self.presenter.set_test_code("",self.page)
+            saved.assert_called_once_with("")
+            self.assertEqual(self.presenter.checker.test_code,"")
+            self.assertIsNone(self.presenter.release)
+        self.presenter.checker.test_code=original
+
+    def test_thin_blue_download_progress_bar(self):
+        from modules.ui_scale_manager import UiScaleManager
+        from modules.dialog_theme import task_progress_stylesheet
+        for light in (False,True):
+            self.presenter.state="downloading";self.presenter._transfer_progress(1,2,"file")
+            self.page.progress_bar.setStyleSheet(task_progress_stylesheet(light,UiScaleManager.for_widget(self.page)))
+            APP.processEvents()
+            self.assertEqual(self.page.progress_bar.height(),6)
+            pixels=self.page.progress_bar.grab().toImage()
+            self.assertEqual(pixels.pixelColor(pixels.width()//4,pixels.height()//2).name(),"#5ba0e0" if light else "#0078d4")
+        self.assertGreater(self.page.test_code_input.y(),self.page.notes.y())
+        self.assertGreater(self.page.test_code_input.y(),self.page.hint.y())
+
+    def test_error_host_mode_and_browser_failure(self):
+        self.runtime.config.read_dict({"ui":{"host_mode":"true"}})
+        with patch.object(self.presenter.checker, "check") as check:
+            self.page.check_button.click()
+            check.assert_not_called()
+        self.assertEqual(self.presenter.state, "error")
+        self.assertIsNone(self.presenter.dialog)
+        self.runtime.config.set("ui", "host_mode", "false")
+        self.presenter._inline_check = True
+        self.presenter._completed(RELEASE, True)
+        with patch("PySide6.QtGui.QDesktopServices.openUrl", return_value=False):
+            self.page.download_button.click()
+        self.assertEqual(self.presenter.state, "error")
+        self.assertTrue(self.page.download_button.isEnabled())
+        self.assertTrue(self.page.status_label.text())
+
+    def test_view_lifetime_does_not_cancel_runtime_check(self):
+        from shiboken6 import isValid
+        with patch.object(self.presenter.checker, "cancel") as cancel:
+            page = AppUpdatePage(self.presenter)
+            page.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            self.assertFalse(isValid(page))
+            self.presenter._inline_check = True
+            self.presenter._completed(RELEASE, True)
+            cancel.assert_not_called()
+        with patch.object(self.presenter.checker, "check") as check:
+            reopened = AppUpdatePage(self.presenter)
+            self.assertEqual(reopened.notes.toPlainText(), RELEASE.notes)
+            check.assert_not_called()
+            reopened.deleteLater()
+
+    def test_real_navigation_lazy_creation_themes_and_reopen(self):
+        from modules import settings_window as module
+        with ExitStack() as stack:
+            directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            for name in ("ConfigManager", "DownloadConfigManager", "SoftwareItemsConfigManager",
+                         "UpdateSettingsManager", "ProxyConfigManager", "QuickSettingsManager",
+                         "CommandItemsManager", "ShortcutFilesManager"):
+                original = getattr(module, name)
+                path = directory / (name + ".json")
+                stack.enter_context(patch.object(module, name,
+                    side_effect=lambda original=original, path=path: original(path=path)))
+            previous = getattr(APP, "winbox_app_updates", None)
+            APP.winbox_app_updates = self.presenter
+            window = module.SettingsWindow()
+            try:
+                self.assertEqual(window.pages.count(), 8)
+                self.assertFalse(hasattr(window, "app_update_page"))
+                self.assertIs(window.category_buttons[4], window.update_btn)
+                self.assertIs(window.category_buttons[7], window.app_update_btn)
+                window.show()
+                window.check_app_updates_btn.click()
+                APP.processEvents()
+                self.assertIs(window.pages.currentWidget(), window.app_update_page)
+                page = window.app_update_page
+                from dataclasses import replace
+                catalog={"history":[{"version":"2.0.8_alpha","notes":"Previous release","published_at":"2026-10-18"},
+                                    {"version":"2.0.9_alpha","notes":"History, small file updates and preserved settings.","published_at":"2026-10-19"}]}
+                with patch.object(self.presenter,"prepare_plan"):
+                    self.presenter._inline_check=True
+                    self.presenter._completed(replace(RELEASE,catalog=catalog),True)
+                self.presenter.plan={"files":[{"path":"user_scripts/provider.py","before":"a"*64}],"removed":[],"conflicts":[],"unchanged":123,"download_bytes":1024}
+                page.refresh()
+                self.assertIn("small file updates",page.notes.toPlainText())
+                page.view_mode.setCurrentIndex(1)
+                self.assertIn("Previous release",page.notes.toPlainText())
+                self.assertEqual(page.view_mode.count(),2)
+                self.assertIn("1.0 KB",page.plan_label.text())
+                self.assertNotIn("user_scripts/provider.py",page.notes.toPlainText())
+                self.assertNotIn("123",page.plan_label.text())
+                page.view_mode.setCurrentIndex(0)
+                for theme in ("dark.qss", "light.qss"):
+                    window.sync_runtime_theme(theme)
+                    APP.processEvents()
+                    image = window.grab()
+                    self.assertFalse(image.isNull())
+                    preview = os.environ.get("WINBOX_UPDATE_PREVIEW_DIR")
+                    if preview:
+                        Path(preview).mkdir(parents=True, exist_ok=True)
+                        self.assertTrue(image.save(str(Path(preview) / ("update-page-" + theme + ".png"))))
+                window._select_category(0, animate=False)
+                window._select_category(7, animate=False)
+                self.assertIs(window.app_update_page, page)
+                self.assertTrue(window.app_update_btn.isChecked())
+                window.reject()
+                window.prepare_for_open()
+                self.assertEqual(window._selected_category_index, 0)
+                window._select_category(7, animate=False)
+                self.assertIs(window.app_update_page, page)
+            finally:
+                window.deleteLater()
+                APP.winbox_app_updates = previous
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+if __name__ == "__main__":
+    unittest.main()

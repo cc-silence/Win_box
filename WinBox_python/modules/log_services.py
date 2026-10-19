@@ -316,18 +316,20 @@ class ExportWorker(QThread):
     """\u540e\u53f0\u53ea\u5904\u7406\u51bb\u7ed3\u5feb\u7167\uff0c\u4e0d\u6301\u6709\u9875\u9762\u6216\u521b\u5efa\u5f39\u7a97\u3002"""
     completed = Signal(object)
     failed = Signal(str)
-    def __init__(self, arguments, parent):
+    def __init__(self, arguments, parent, export_operation=None):
         super().__init__(parent)
         self.arguments = arguments
+        self.export_operation = export_operation
         self.cancel_event = threading.Event()
 
     def run(self):
         try:
-            self.completed.emit(export_logs(**self.arguments, cancel=self.cancel_event))
+            self.completed.emit((self.export_operation or export_logs)(**self.arguments, cancel=self.cancel_event))
         except Exception as exc:
             self.failed.emit(f'{type(exc).__name__}: {exc}')
         finally:
             self.arguments = None
+            self.export_operation = None
 
 
 class LogExportService(QObject):
@@ -344,10 +346,10 @@ class LogExportService(QObject):
     def active(self):
         return self.worker is not None
 
-    def start(self, **arguments):
+    def start(self, export_operation=None, **arguments):
         if self.active:
             return False
-        self.worker = ExportWorker(arguments, self)
+        self.worker = ExportWorker(arguments, self, export_operation)
         self.worker.completed.connect(self.completed)
         self.worker.failed.connect(self.failed)
         self.worker.finished.connect(self._finished)

@@ -21,14 +21,16 @@ from shutil import copy2, rmtree, copytree
 from threading import Event, Thread
 
 from modules.config_manager import resolve_portable_path
-from scripts.python_script_host import build_python_script_command
+from scripts.python_script_host import build_python_script_command, build_logged_python_script_command
+from modules.platform_services.update_script_runtime import script_needs_console, run_visible_script
 from modules.update_services.process_actions import (
     configured_process_names,
     kill_configured_processes,
     kill_configured_processes_elevated,
 )
 from modules.update_services.file_deletion_actions import apply_delete_paths
-from modules.platform_services.windows_uac import run_elevated
+from modules.platform_services.update_elevation import run_elevated_update as run_elevated
+from modules.platform_services.runtime import subprocess_creationflags, background_script_command, background_script_options
 from modules.platform_services.process_service import find_processes_holding_file, group_process_holders
 from modules.platform_services.windows_exit_codes import explain_standard_exit_code
 from modules.platform_services.windows_archive_tools import required_7zip_message, resolve_7zip_executable
@@ -46,6 +48,8 @@ from modules.update_services.backup_manager import (
 from modules.update_services.update_workspace import ensure_update_workspace
 from modules.update_services.update_logging import timed_update_step, write_update_log
 from modules.update_services.strategy_dispatcher import UpdateStrategyDispatcher
+from modules.update_services.package_naming import resolve_rename_source, validate_rename_sources
+from modules.update_services.script_completion import reset_script_completion, completed_before_interrupt
 
 
 # 补丁脚本单次 DISM 最多运行 2 小时；提权宿主必须再多留出时间，避免脚本正常处理
@@ -166,6 +170,25 @@ def _custom_script_failure_details(exit_code, workspace: Path, script: Path):
     if note:
         # 脚本已写出具体失败原因时，以该说明为主，避免 1603 等通用退出码误导用户去卸载旧版本。
         return f"退出码：{exit_code}；{note}"
+    from user_scripts.update.diagnostic_paths import diagnostic_log_path
+    output_log = diagnostic_log_path(workspace, "elevated-script.log")
+    if output_log.is_file():
+        try:
+            with output_log.open("rb") as file:
+                file.seek(max(0, output_log.stat().st_size - 12000))
+                output = file.read().decode("utf-8", errors="replace").strip()
+            import json
+            for line in reversed(output.splitlines()):
+                try:
+                    payload = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(payload, dict) and payload.get("error"):
+                    return f"退出码：{exit_code}；{payload['error']}；脚本输出日志：{output_log}"
+            if output:
+                return f"退出码：{exit_code}；{output[-1600:]}；脚本输出日志：{output_log}"
+        except OSError:
+            pass
     if script.name != "安装Windows补丁.py":
         return _exit_code_details(exit_code)
 
@@ -287,7 +310,7 @@ def apply_extra_copy_rules(config, target_dir):
     return warnings
 
 
-def apply_rename_rules(config):
+def apply_rename_rules(config, package_path=None):
     """更新后重命名指定文件。
 
     读取 config 中的 rename_enabled 和 rename_rules 字段。
@@ -310,7 +333,7 @@ def apply_rename_rules(config):
         new_name = str(rule.get("name", "") or "").strip()
         if not raw_source or not new_name:
             continue
-        source_path = resolve_portable_path(raw_source)
+        source_path = resolve_portable_path(resolve_rename_source(raw_source, package_path))
         if not source_path.exists():
             warnings.append(f"重命名失败：文件不存在 {source_path}")
             continue
@@ -378,6 +401,7 @@ def create_desktop_shortcut(config):
         subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
             capture_output=True, timeout=15,
+            creationflags=subprocess_creationflags(),
         )
     except Exception:
         pass
@@ -422,6 +446,10 @@ class StrategyExecutor:
         - extract_copy 的 pre-delete / delete_old_dir 在确认解压成功后执行
         - 核心执行失败时恢复备份，不会静默丢弃
         """
+        try:
+            validate_rename_sources(config, download_path)
+        except ValueError as exc:
+            return False, str(exc)
         # ========== PRE ==========
         if config.get("verify_signature"):
             write_update_log(config, "预处理：验证下载包数字签名")
@@ -488,7 +516,7 @@ class StrategyExecutor:
                             post_messages.extend(copy_warnings)
 
             with timed_update_step(config, "重命名与快捷方式"):
-                post_messages.extend(apply_rename_rules(config))
+                post_messages.extend(apply_rename_rules(config, download_path))
                 create_desktop_shortcut(config)
 
             with timed_update_step(config, "LocalGPO 防火墙"):
@@ -580,6 +608,7 @@ class StrategyExecutor:
                 capture_output=True,
                 text=True,
                 timeout=600,
+                creationflags=subprocess_creationflags(),
             )
             write_update_log(config, f"安装器退出码：{result.returncode}")
             if result.stderr or result.stdout:
@@ -765,7 +794,6 @@ class StrategyExecutor:
         副作用：任何原因退出都回收子进程，不留 cmd 孤儿；输出超过 4MB 时主动终止。
         """
 
-        no_window = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
         try:
             preferred_encoding = locale.getpreferredencoding(False) or "utf-8"
         except Exception:
@@ -774,7 +802,7 @@ class StrategyExecutor:
             command,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, cwd=str(workspace),
-            creationflags=no_window, text=True, encoding=preferred_encoding,
+            **background_script_options(), text=True, encoding=preferred_encoding,
             errors="replace", bufsize=1,
         )
         pending = queue.Queue()
@@ -856,11 +884,16 @@ class StrategyExecutor:
             return False, f"更新脚本不存在：{script}"
 
         workspace = ensure_update_workspace(config, name)
+        reset_script_completion(workspace)
         write_update_log(
             config,
             f"自定义脚本：{script}；类型={script_type}；提权={'是' if require_admin else '否'}；工作目录：{workspace}",
         )
         script_arg_values = StrategyExecutor._script_arg_values(config, download_path, None, name)
+        visible = script_needs_console(script)
+        progress = config.get("_progress_callback")
+        if callable(progress):
+            progress(f"{name}：正在运行更新脚本，请等待安装器完成。")
 
         if require_admin:
             if script_type == "bat":
@@ -870,16 +903,18 @@ class StrategyExecutor:
                 success, exit_code = run_elevated(
                     "cmd.exe", f"/d /s /c {bat_command}",
                     working_directory=workspace,
-                    show_window=False
+                    show_window=visible
                 )
             elif script_type == "python":
                 # 提权运行 Python 脚本时不能直接用 sys.executable（打包后指向
                 # WinBox.exe），必须用 build_python_script_command 获取正确的可执行文件。
                 # 源码环境是 python.exe，打包环境是 WinBoxScriptHost.exe。
-                cmd_parts = build_python_script_command(
-                    script,
-                    script_arg_values,
-                )
+                if visible:
+                    cmd_parts = build_python_script_command(script, script_arg_values)
+                else:
+                    from user_scripts.update.diagnostic_paths import diagnostic_log_path
+                    output_log = diagnostic_log_path(workspace, "elevated-script.log")
+                    cmd_parts = build_logged_python_script_command(script, script_arg_values, output_log)
                 host_path = Path(cmd_parts[0])
                 if not host_path.is_file():
                     return False, (
@@ -892,7 +927,7 @@ class StrategyExecutor:
                     subprocess.list2cmdline(cmd_parts[1:]),
                     timeout_ms=PATCH_SCRIPT_ELEVATED_TIMEOUT_MS,
                     working_directory=workspace,
-                    show_window=False
+                    show_window=visible
                 )
             else:
                 return False, f"不支持的脚本类型：{script_type}"
@@ -910,22 +945,27 @@ class StrategyExecutor:
                 if exit_code in (3010, 1641):
                     message += "，需要重启 Windows 后才能完全生效"
                 return True, message + (f"；{note}" if note else "")
+            if completed_before_interrupt(exit_code, workspace):
+                write_update_log(config, "脚本已确认本次更新完成，随后关闭窗口；继续完成更新后处理")
+                return True, f"{name} 更新已完成，脚本窗口已关闭"
             details = _custom_script_failure_details(exit_code, workspace, script)
             write_update_log(config, f"自定义脚本退出码：{exit_code}；{details}")
             return False, f"{name} 自定义更新失败（{details}）"
 
         try:
-            if script_type == "python":
+            if visible:
+                command = build_python_script_command(script, script_arg_values) if script_type == "python" else (
+                    "cmd.exe /d /s /c call " + subprocess.list2cmdline([str(script), *script_arg_values]))
+                result = run_visible_script(command, workspace, timeout=600)
+            elif script_type == "python":
                 result = subprocess.run(
-                    build_python_script_command(script, script_arg_values),
+                    background_script_command(build_python_script_command(script, script_arg_values)),
                     capture_output=True, text=True, timeout=600, encoding="utf-8", errors="replace",
                     cwd=str(workspace),
-                    creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                    **background_script_options(),
                 )
             elif script_type == "bat":
-                # BAT 更新一律后台运行，不再弹出可见 cmd 窗口：输出流式捕获，
-                # 以“[”开头的标记行实时回调给界面做进度显示，其余只进失败信息；
-                # 仓库内更新脚本均无交互式输入，不会因此卡住。
+                # 无交互 BAT 保持后台流式输出；需要 choice/set /p 的脚本已走可见控制台。
                 # call 处理带空格路径并保留 BAT 的真实退出码；工作目录由 WinBox
                 # 提供，脚本中的相对临时文件不会写入 Program Files 安装目录。
                 # cmd.exe 必须接收完整原始命令字符串。若把 call 子命令拆成参数列表，
@@ -944,14 +984,9 @@ class StrategyExecutor:
                 if result.returncode in (3010, 1641):
                     message += "，需要重启 Windows 后才能完全生效"
                 return True, message + (f"；{note}" if note else "")
-            # 0xC000013A 表示控制台被用户中断或关闭。部分交互 BAT 已经完成安装，
-            # 但用户提前关掉脚本窗口时会返回这个码。此时如果配置的启动程序已存在，
-            # 说明核心更新结果可用，避免把成功安装误报为失败。
-            restart_exe = str(config.get("restart_exe", "") or "").strip()
-            if result.returncode == 3221225786 and restart_exe:
-                restart_path = resolve_portable_path(restart_exe)
-                if Path(restart_path).is_file():
-                    return True, f"{name} 自定义更新完成（脚本窗口被提前关闭）"
+            if completed_before_interrupt(result.returncode, workspace):
+                write_update_log(config, "脚本已确认本次更新完成，随后关闭窗口；继续完成更新后处理")
+                return True, f"{name} 更新已完成，脚本窗口已关闭"
             message = result.stderr or result.stdout if hasattr(result, "stderr") else ""
             details = _exit_code_details(result.returncode)
             write_update_log(config, f"自定义脚本退出码：{result.returncode}；{details}")
@@ -1010,35 +1045,5 @@ class StrategyExecutor:
     @staticmethod
     def _verify_signature(download_path, config, name):
         """验证下载文件的 Authenticode 数字签名。"""
-        publisher = str(config.get("signature_publisher", "") or "").strip().lower()
-        command = (
-            "$sig = Get-AuthenticodeSignature -LiteralPath $args[0]; "
-            "if ($sig.Status -ne 'Valid') { exit 2 }; "
-            "if ($args.Count -gt 1 -and $args[1]) { "
-            "$subject = [string]$sig.SignerCertificate.Subject; "
-            "if ($subject.ToLower().IndexOf($args[1].ToLower()) -lt 0) { exit 3 } }; "
-            "exit 0"
-        )
-        try:
-            args = [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                command,
-                str(download_path),
-            ]
-            if publisher:
-                args.append(publisher)
-            result = subprocess.run(
-                args, capture_output=True, text=True, timeout=60,
-                creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            return False, f"{name} 签名验证失败：{exc}"
-        if result.returncode == 0:
-            return True, "签名验证通过"
-        if result.returncode == 3:
-            return False, f"{name} 签名发布者不匹配"
-        return False, f"{name} 数字签名无效或无法验证"
+        from modules.update_services.signature_verification import verify_signature
+        return verify_signature(download_path, config, name)

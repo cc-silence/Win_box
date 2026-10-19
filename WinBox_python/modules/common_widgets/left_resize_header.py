@@ -71,9 +71,11 @@ class LeftResizeHeaderView(QHeaderView):
 
     def _fit_preferred_widths(self):
         widths = {section: max(self._minimum_for_section(section), self._preferred_widths.get(section, self.sectionSize(section)))
-                  for section in range(self.count())}
+                  for section in range(self.count()) if not self.isSectionHidden(section)}
         extra = max(0, self.viewport().width() - sum(widths.values()))
-        flexible = [*self._companion_sections, self._status_section]
+        flexible = [section for section in (*self._companion_sections, self._status_section) if section in widths]
+        if not flexible:
+            return
         total = sum(widths[section] for section in flexible)
         remaining = extra
         for section in flexible[:-1]:

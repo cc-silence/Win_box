@@ -1,4 +1,10 @@
 {
   "paused": {},
-  "active": {}
+  "active": {
+    "3864c95cfdff45e790fd56dd670c86e3": {
+      "url": "https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/2026/10/windows10.0-kb5126657-x64_6ea46ad975176d6c6e9dcc79859d67c5193d6fc0.msu",
+      "filename": "windows10.0-kb5126657-x64_6ea46ad975176d6c6e9dcc79859d67c5193d6fc0.msu",
+      "save_dir": "C:\\Users\\CC\\Downloads\\winbox下载\\Win10 21H2月度更新"
+    }
+  }
 }

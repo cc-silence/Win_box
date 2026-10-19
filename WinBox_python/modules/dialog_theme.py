@@ -21,14 +21,14 @@ from modules.config_manager import BASE_DIR, THEMES_DIR
 _THEME_TEXT_CACHE = {}
 
 
-def build_base_stylesheet(config_manager, light_theme=False, theme_name=None, scale_manager=None):
+def build_base_stylesheet(config_manager, light_theme=False, theme_name=None, scale_manager=None, *, themes_dir=None):
     """构建指定主题的通用弹窗基础 QSS。
 
     返回的最终 QSS 在主题和设置片段之后追加公共复选框与下拉列表规则，
     确保主窗口、设置窗口和 FramelessDialog 弹窗使用同一套公共片段。
     """
     theme_stylesheet = theme_stylesheet_text(config_manager, theme_name)
-    fallback_stylesheet = fallback_settings_stylesheet(theme_name, light_theme)
+    fallback_stylesheet = fallback_settings_stylesheet(theme_name, light_theme, themes_dir=themes_dir)
     if "#settingsWindowFrame" in theme_stylesheet:
         base_stylesheet = theme_stylesheet
     else:
@@ -89,12 +89,12 @@ def replace_light_theme_qss_icons(stylesheet_text):
     return stylesheet_text
 
 
-def fallback_settings_stylesheet(theme_name=None, light_theme=False):
+def fallback_settings_stylesheet(theme_name=None, light_theme=False, *, themes_dir=None):
     """读取内置明暗弹窗 QSS 兜底片段。"""
     fallback_name = "settings_light.qss" if is_light_theme(theme_name, light_theme) else "settings_dark.qss"
     try:
         from modules.config_manager import THEMES_DIR
-        fallback_path = THEMES_DIR / "settings_partials" / fallback_name
+        fallback_path = Path(themes_dir or THEMES_DIR) / "settings_partials" / fallback_name
     except Exception:
         return ""
     return _read_stylesheet_text(fallback_path)
@@ -245,6 +245,20 @@ def create_themed_menu(parent, light_theme):
     menu = QMenu(parent)
     menu.setStyleSheet(context_menu_stylesheet(light_theme))
     return menu
+
+
+def task_progress_stylesheet(light_theme, scale_manager=None):
+    """复用页面的唯一进度条样式，保证弹窗与入口无关。"""
+    filename = 'light_page_base.qss' if light_theme else 'dark_page_base.qss'
+    template = _read_stylesheet_text(THEMES_DIR / filename)
+    rules = []
+    for selectors, body in re.findall(r'([^{}]+)\{([^{}]*)\}', template):
+        selected = [selector.strip() for selector in selectors.split(',')
+                    if '#taskDialogProgressBar' in selector]
+        if selected:
+            rules.append(', '.join(selected) + ' {' + body + '}')
+    stylesheet = '\n'.join(rules)
+    return scale_manager.scale_stylesheet(stylesheet) if scale_manager else stylesheet
 
 
 def detect_light_theme(widget, fallback=False):

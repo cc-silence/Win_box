@@ -51,7 +51,7 @@ class UpdatePageStyleManager:
         if page.scale_manager is None:
             return
         pm = page.scale_manager.px
-        page.right_panel.setMaximumWidth(pm(350))
+        page.right_panel.setMinimumWidth(pm(220))
         # 缩放变化时同步更新所有表格的字体，保持与下载页一致。
         family = base_font_family(page.scale_manager)
         _, _, body_pt = base_font_points(page.scale_manager)

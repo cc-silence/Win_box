@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, Slot
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -24,6 +24,7 @@ from .main_page_workspace import create_main_page_workspace
 from .update_icon_helper import themed_update_software_icon
 from .update_page_styles import UpdatePageStyleManager
 from .update_preflight_controller import UpdatePreflightController
+from .update_queue_controller import UpdateQueueController
 from .update_row_builder import append_update_row
 from .update_scan_rows import build_update_scan_rows
 from .update_status_widget_factory import install_update_status_cell
@@ -85,6 +86,7 @@ class SoftwareUpdatePage(QFrame):
         # 预检完成时误清理正式更新 worker 的对象引用。
         self._preflight_workers = {}
         self._preflight_threads = {}
+        self._update_queue = UpdateQueueController(self)
         self._update_log_paths = {}
         self._active_update_id = None
         self._update_started_at = 0.0
@@ -234,6 +236,10 @@ class SoftwareUpdatePage(QFrame):
                 STATUS_READY,
                 STATUS_NO_PLAN,
             )
+            task_status = self._update_queue.status(record.software_id)
+            if task_status:
+                for data in [*scan_rows['rows'], scan_rows['all_row'], scan_rows['primary_row']]:
+                    data['status'] = task_status
             for row_data in scan_rows["rows"]:
                 self.rows.append(row_data)
                 self._append_row(row_data)
@@ -311,6 +317,8 @@ class SoftwareUpdatePage(QFrame):
         return find_software_node(full_config.get("items", []), software_id)
 
     def start_update(self, row_data):
+        if self._update_queue.contains(row_data.get('id', '')):
+            return
         # 从配置文件重新读取节点数据，确保更新方案是用户最新保存的
         software_id = row_data.get("id", "")
         fresh_node = self._fresh_software_node(software_id)
@@ -326,6 +334,20 @@ class SoftwareUpdatePage(QFrame):
         if not package_path.is_file():
             self._append_info(f"{row_data.get('name')}：更新包不存在：{package_path}", level="error")
             return
+        self._update_queue.enqueue(
+            row_data, exclusive_key='windows_patch' if self._is_windows_patch_update(update_config) else ''
+        )
+
+    def _begin_queued_update(self, row_data):
+        """获得名额后再重检安装包，并执行点击时的更新方案。"""
+        software_id = row_data.get('id', '')
+        package_path = Path(row_data.get('package_path', ''))
+        if not package_path.is_file():
+            self._set_rows_status(software_id, STATUS_FAILED)
+            self._append_info(f"{row_data.get('name')}：更新包已不存在：{package_path}", level='error')
+            return
+        update_config = self.software_manager.normalize_update_config(row_data.get('node', {}).get('update', {}))
+        strategy = update_config.get('strategy', 'download_only')
         self._preflight.begin(
             row_data,
             package_path,
@@ -430,11 +452,11 @@ class SoftwareUpdatePage(QFrame):
             self._active_update_id = None
             self._append_info(f"更新任务结束，耗时 {elapsed // 60} 分 {elapsed % 60} 秒。")
         row_data = self.row_by_id.get(software_id)
+        self._set_rows_status(software_id, STATUS_SUCCESS if success else STATUS_FAILED)
         if row_data:
             if log_path:
                 self._update_log_paths[software_id] = Path(log_path)
                 self.info_panel.add_diagnostic_reference(log_path)
-            self._set_rows_status(software_id, STATUS_SUCCESS if success else STATUS_FAILED)
             self._append_info(f"{row_data.get('name')}：{message}", level="success" if success else "error")
             if success and restart_reasons:
                 if confirm_windows_restart(row_data.get("name", "VMware"), restart_reasons, self):
@@ -444,10 +466,24 @@ class SoftwareUpdatePage(QFrame):
                     self._append_info(restart_message, level="warning" if restarted else "error")
                 else:
                     self._append_info("已选择稍后重启。请在重启 Windows 后再启动 VMware。", level="warning")
+
+    @Slot(str)
+    def _on_update_thread_finished(self, software_id):
+        """线程完成资源清理后释放名额，不在结果信号到达时提前启动下一件。"""
+        if self._update_queue.status(software_id) == STATUS_UPDATING:
+            self._set_rows_status(software_id, STATUS_FAILED)
+            self._append_info('更新线程已退出，但未返回结果，请查看日志。', level='error')
         self._workers.pop(software_id, None)
         self._threads.pop(software_id, None)
-        if self.runtime is not None:
-            self.runtime.notify_activity_changed()
+        self._update_queue.finish(software_id)
+
+    def has_background_activity(self):
+        """等待、预检和更新均阻止页面或窗口被自动释放。"""
+        return bool(self._update_queue.busy or self._threads or self._preflight_threads)
+
+    def cancel_queued_update(self, row_data):
+        """取消尚未开始的更新，恢复所有标签中的按钮。"""
+        self._update_queue.cancel(row_data.get('id', ''))
 
     def open_update_log_folder(self, row_data):
         """在资源管理器中打开当前软件最近一次更新日志所在目录。
@@ -527,6 +563,7 @@ class SoftwareUpdatePage(QFrame):
             )
 
     def _set_rows_status(self, software_id, status):
+        self._update_queue.record_status(software_id, status)
         for row_data in self.rows:
             if row_data.get("id") == software_id:
                 row_data["status"] = status

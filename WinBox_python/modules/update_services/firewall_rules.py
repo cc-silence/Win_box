@@ -14,6 +14,7 @@ from pathlib import Path
 
 from modules.config_manager import resolve_portable_path
 from modules.platform_services.windows_firewall import ensure_persistent_allow_rules
+from modules.update_services.update_logging import write_update_log
 
 
 def apply_firewall_rules(config, targets, software_id):
@@ -108,12 +109,17 @@ def apply_firewall_rules(config, targets, software_id):
     # 更新规则在 gpedit 中直接显示 EXE 完整路径；软件 ID 只放在内部 owner 中，
     # 用于路径变化时删除该软件旧规则，避免不同软件或启动规则互相覆盖。
     owner = f"update:{software_id}"
-    messages.append(f"防火墙规则存储：LocalGPO；所有权：{owner}")
-    messages.extend(f"防火墙规则程序：{path.resolve()}" for path in valid_paths)
+    write_update_log(config, f"防火墙规则存储：LocalGPO；所有权：{owner}")
+    for path in valid_paths:
+        write_update_log(config, f"防火墙规则程序：{path.resolve()}")
+    diagnostics = []
     firewall_messages = ensure_persistent_allow_rules(
         valid_paths,
         owner=owner,
         display_names=[str(path.resolve()) for path in valid_paths],
+        diagnostics=diagnostics,
     )
+    for detail in diagnostics:
+        write_update_log(config, detail)
     messages.extend(firewall_messages)
     return not any("失败" in message for message in firewall_messages), messages

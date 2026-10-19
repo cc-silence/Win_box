@@ -49,7 +49,7 @@ class DownloadTask:
         "gid", "software_id", "software_name", "url", "filename",
         "save_dir", "status", "total_length", "completed_length",
         "download_speed", "progress", "progress_percent", "error_message", "error_code",
-        "retry_count", "max_retries", "options", "created_at",
+        "retry_count", "max_retries", "options", "created_at", "engine_diagnostic",
         "last_progress_at", "last_completed_length",
         "_speed_sample", "_speed_sample_time", "_has_speed_sample", "_differential_speed",
     )
@@ -76,6 +76,7 @@ class DownloadTask:
         self.progress_percent = 0.0
         self.error_message = ""
         self.error_code = ""
+        self.engine_diagnostic = ""
         self.retry_count = 0
         self.max_retries = max_retries
         self.options = dict(options or {})

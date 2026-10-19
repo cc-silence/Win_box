@@ -41,6 +41,11 @@ def install_update_status_cell(page, row_data):
         )
         layout.addWidget(label_btn)
         layout.addWidget(btn)
+    elif status == "queued":
+        status_btn = _mini_button(page, "等待中", None)
+        status_btn.setEnabled(False)
+        layout.addWidget(status_btn, 1)
+        layout.addWidget(_mini_button(page, "取消排队", lambda checked=False, rd=row_data: page.cancel_queued_update(rd)))
     elif status == "checking_processes":
         status_btn = _mini_button(page, "正在检查更新环境...", None)
         status_btn.set_guided_mode(True)

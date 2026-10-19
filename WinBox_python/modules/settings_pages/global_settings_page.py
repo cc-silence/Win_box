@@ -186,6 +186,13 @@ def build_global_page(window):
     layout.addWidget(create_separator(container))
     layout.addWidget(create_settings_section_title("关于", container))
 
+    window.export_error_logs_btn = create_settings_button("导出错误日志", container, "toolbar")
+    window.export_error_logs_btn.setToolTip("导出最近 7 天的错误和可捕获的崩溃记录；重开软件后也可导出。\n不保存普通进度或成功消息，过期日志自动清理。")
+    layout.addWidget(window.export_error_logs_btn, alignment=Qt.AlignLeft)
+    layout.addWidget(create_hint_label("只记录错误，默认保留 7 天。启动、记录错误或导出时自动清理过期记录；异常大量报错时会控制日志体积。", container))
+    from .error_log_controller import ErrorLogController
+    window._error_log_controller = ErrorLogController(window, window.export_error_logs_btn)
+
     window.update_notes_btn = create_settings_button("更新说明", container, "toolbar")
     window.update_notes_btn.setToolTip("查看 WinBox 每个版本的主要功能变更、问题修复和已知限制。")
 
@@ -204,6 +211,11 @@ def build_global_page(window):
     about_btn_layout = QHBoxLayout()
     about_btn_layout.setContentsMargins(0, 0, 0, 0)
     window.scale_manager.bind_layout(about_btn_layout, margins=(0, 0, 0, 0), spacing=8)
+    window.check_app_updates_btn = create_settings_button("WinBox \u66f4\u65b0", container, "toolbar")
+    window.check_app_updates_btn.setToolTip("\u68c0\u67e5 WinBox \u672c\u8eab\u7684\u65b0\u7248\u672c\uff0c\u4e0d\u4f1a\u81ea\u52a8\u8986\u76d6\u5f53\u524d\u7a0b\u5e8f\u3002")
+    window.check_app_updates_btn.clicked.connect(
+        lambda: window._select_category(window.category_buttons.index(window.app_update_btn)))
+    about_btn_layout.addWidget(window.check_app_updates_btn)
     about_btn_layout.addWidget(window.update_notes_btn)
     about_btn_layout.addWidget(window.create_desktop_shortcut_btn)
     about_btn_layout.addWidget(window.remove_startup_firewall_rules_btn)

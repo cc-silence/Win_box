@@ -1,6 +1,6 @@
-"""主窗口堆栈中的“常用设置”页面。
+"""主窗口堆栈中的“常用脚本”页面。
 
-主要作用：读取设置页保存的常用设置项目，按布局档位展示按钮并执行目标文件。
+主要作用：读取设置页保存的常用脚本项目，按布局档位展示按钮并执行目标文件。
 输入参数：parent 是主窗口堆栈页面的父控件；项目数据来自 quick_settings.json。
 返回值：QuickSettingsMainPage 页面控件。
 副作用：点击按钮会启动 BAT、HTA 或 EXE；切换布局档位会保存显示配置。
@@ -39,7 +39,7 @@ def _icon_from_path(icon_path):
 
 
 class QuickSettingsButton(GroupedLauncherTile):
-    """主界面中的单个常用设置执行按钮。
+    """主界面中的单个常用脚本执行按钮。
 
     外框尺寸由当前图标档位固定，图标和文字各占独立区域。文字使用 QLabel
     自动换行，避免 QToolButton 的单行文本把不同项目撑成不一致的视觉高度。
@@ -76,11 +76,11 @@ class QuickSettingsButton(GroupedLauncherTile):
         """执行当前配置的目标文件，失败时显示可定位的错误提示。"""
         success, message = QuickSettingsExecutor.run(self.item)
         if not success:
-            MessageDialog("启动常用设置失败", message, self.window()).exec()
+            MessageDialog("启动常用脚本失败", message, self.window()).exec()
 
 
 class QuickSettingsSeparator(QFrame):
-    """主界面中的整行常用设置分隔符。
+    """主界面中的整行常用脚本分隔符。
 
     有名称时名称靠左、横线从名称右侧延伸；名称为空时只显示整行横线。
     该控件只负责展示，不响应脚本执行或配置修改。
@@ -108,7 +108,7 @@ class QuickSettingsSeparator(QFrame):
 
 
 class QuickSettingsMainPage(QWidget):
-    """与软件下载、软件更新同级的常用设置堆栈页面。"""
+    """与软件下载、软件更新同级的常用脚本堆栈页面。"""
 
     def __init__(self, parent=None, scale_manager=None):
         super().__init__(parent)
@@ -124,7 +124,7 @@ class QuickSettingsMainPage(QWidget):
         self._refresh_grid()
 
     def _setup_ui(self):
-        """创建页面标题、布局选择器和常用设置网格。"""
+        """创建页面标题、布局选择器和常用脚本网格。"""
         main_layout = QVBoxLayout(self)
         apply_page_content_margins(main_layout)
         main_layout.setSpacing(8)
@@ -188,7 +188,7 @@ class QuickSettingsMainPage(QWidget):
         self._refresh_grid()
 
     def reload_items(self):
-        """重新读取常用设置配置并刷新主界面。
+        """重新读取常用脚本配置并刷新主界面。
 
         设置窗口点击“确定”后由主窗口调用；只更新快捷设置项目显示，
         不改变当前图标尺寸和页面切换状态。
@@ -250,7 +250,7 @@ class QuickSettingsMainPage(QWidget):
         """控制侧栏动画期间的网格重建。
 
         参数 active 表示侧栏宽度是否正在动画。动画中只记录待刷新状态，结束后才按最终
-        viewport 宽度重建一次，避免每个动画帧删除并创建全部常用设置按钮。
+        viewport 宽度重建一次，避免每个动画帧删除并创建全部常用脚本按钮。
         """
         active = bool(active)
         if self._sidebar_resizing == active:

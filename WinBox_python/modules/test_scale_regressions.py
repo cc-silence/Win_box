@@ -26,10 +26,10 @@ class ScaleRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             table = QTableWidget(1, 7)
             table.resize(700, 300)
-            header = LeftResizeHeaderView(Qt.Horizontal, 6, (0, 3), {0: 60, 3: 60, 6: 250}, table)
+            header = LeftResizeHeaderView(Qt.Horizontal, 6, (0,), {0: 60, 6: 250}, table)
             table.setHorizontalHeader(header)
             page = SimpleNamespace(table=table, config_manager=ConfigManager(Path(directory) / "settings.ini"),
-                                   scale_manager=UiScaleManager(), _resizable_columns=(0, 3, 6),
+                                   scale_manager=UiScaleManager(), _resizable_columns=(0, 6),
                                    _applying_column_widths=False, _column_width_save_timer=SimpleNamespace(start=lambda _: None))
             manager = DownloadTableLayoutManager(page)
             header.sectionResized.connect(manager.schedule_column_width_save)
@@ -38,8 +38,9 @@ class ScaleRegressionTests(unittest.TestCase):
                 page.scale_manager = UiScaleManager(level)
                 manager.apply_default_column_widths()
                 self.app.processEvents()
-                for column, width in enumerate((220, 75, 75, 220, 70, 70, 250)):
-                    self.assertEqual(table.columnWidth(column), page.scale_manager.px(width), (level, column))
+                for column, width in enumerate((370, 110, 110, 0, 70, 70, 250)):
+                    self.assertEqual(table.columnWidth(column), (page.scale_manager.px(width) if width else 0), (level, column))
+                self.assertTrue(table.isColumnHidden(3))
             table.setColumnWidth(0, 300)
             self.app.processEvents()
             manager.save_column_widths()
@@ -55,6 +56,26 @@ class ScaleRegressionTests(unittest.TestCase):
             self.assertEqual(table.columnWidth(0), 525)
             table.close()
             table.deleteLater()
+
+    def test_download_filename_width_migrates_once_to_software(self):
+        from modules.main_pages.download.download_table_layout import DownloadTableLayoutManager
+        with tempfile.TemporaryDirectory() as directory:
+            config_manager=ConfigManager(Path(directory)/"settings.ini")
+            config=config_manager.load()
+            section="software_download_table"
+            if not config.has_section(section):config.add_section(section)
+            config.set(section,"widths_version","5")
+            config.set(section,"column_0","260")
+            config.set(section,"column_3","180")
+            config.set(section,"column_6","280")
+            config_manager.save(config)
+            page=SimpleNamespace(config_manager=config_manager,_resizable_columns=(0,6))
+            manager=DownloadTableLayoutManager(page)
+            self.assertEqual(manager.load_column_widths(),{0:440,6:280})
+            manager._logical_widths=manager.load_column_widths()
+            manager.save_column_widths()
+            self.assertEqual(manager.load_column_widths(),{0:440,6:280})
+            self.assertEqual(config_manager.load().get(section,"widths_version"),"6")
 
     def test_restore_focus_preserves_window_state(self):
         from modules.settings_pages.quick_settings_page import _restore_parent_window

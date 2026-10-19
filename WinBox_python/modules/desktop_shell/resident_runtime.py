@@ -78,6 +78,8 @@ class ResidentRuntime(QObject):
         # 防火墙审计属于进程级后台任务，不应由会被待机释放的 MainWindow 持有。
         self._startup_firewall_controller = StartupFirewallController(self)
         self._startup_firewall_controller.activity_changed.connect(self.notify_activity_changed)
+        from modules.desktop_shell.startup_firewall_presenter import StartupFirewallPresenter
+        self._startup_firewall_presenter = StartupFirewallPresenter(self._startup_firewall_controller, self)
         self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.timeout.connect(self._dispose_if_idle)
         self._features = [QuickLauncherFeature()]
         icon = next((p for p in (BASE_DIR / "resources" / "icon.ico", BASE_DIR / "_internal" / "icon.ico", BASE_DIR / "icon.ico") if p.is_file()), BASE_DIR / "icon.ico")
@@ -90,6 +92,8 @@ class ResidentRuntime(QObject):
             from modules.download_services.aria2_downloader import Aria2Downloader
             from modules.config_manager import DownloadConfigManager
             self._download_service = Aria2Downloader(DownloadConfigManager(), self)
+            from modules.error_log_bridge import connect_download_errors
+            connect_download_errors(self._download_service)
             self._download_service.activityChanged.connect(self.notify_activity_changed)
         return self._download_service
     @property
@@ -106,6 +110,9 @@ class ResidentRuntime(QObject):
         if self._capture_service is None:
             from modules.capture_services.capture_service import CaptureService
             self._capture_service = CaptureService(self)
+            from modules.error_log_bridge import connect_capture_errors
+            connect_capture_errors(self._capture_service)
+            self._capture_service.network_ready = self._startup_firewall_controller.wait_ready
             self._capture_service.activityChanged.connect(self.notify_activity_changed)
             self._capture_service.openwrtSnapshotChanged.connect(self.display_privacy.register_snapshot)
             self._capture_service.router_signals.snapshotChanged.connect(self.display_privacy.register_snapshot)
@@ -239,6 +246,9 @@ class ResidentRuntime(QObject):
         if self.main_window.isMinimized():
             self.main_window.setWindowState(self.main_window.windowState() & ~Qt.WindowMinimized)
         self.main_window.show(); self.main_window.raise_(); self.main_window.activateWindow()
+        self._startup_firewall_presenter.show_for(self.main_window)
+        if getattr(self, "app_updates", None) is not None and self._startup_firewall_presenter.done:
+            self.app_updates.window_ready()
     def request_hide_main_window(self, window):
         if window is not self.main_window or self._exiting: return
         if not self.tray_controller.available:
@@ -323,6 +333,9 @@ class ResidentRuntime(QObject):
                 blockers.append("下载引擎正在启动")
         if self._version_checker is not None and self._version_checker.is_busy:
             blockers.append("版本检测仍在运行")
+        updates = getattr(self, "app_updates", None)
+        if updates is not None and (updates.active or updates.dialog is not None):
+            blockers.append("\u6b63\u5728\u68c0\u67e5 WinBox \u66f4\u65b0\u6216\u663e\u793a\u66f4\u65b0\u63d0\u793a")
         if self._startup_firewall_controller.active:
             blockers.append("启动防火墙审计仍在运行")
         if self._capture_service is not None and self._capture_service.is_busy:
@@ -364,7 +377,12 @@ class ResidentRuntime(QObject):
     def exit_application(self):
         if self._exiting: return
         self._exiting = True; self._timer.stop()
+        if getattr(self, "app_updates", None) is not None:
+            self.app_updates.stop()
         for feature in self._features: feature.stop()
+        cleaner = getattr(self.main_window, "cleanup_feature", None)
+        if cleaner is not None:
+            cleaner.shutdown(self._finish_exit)
         if self._log_export_service is not None:
             self._log_export_service.cancel()
         if self._download_service is not None:
@@ -376,6 +394,12 @@ class ResidentRuntime(QObject):
 
     def _finish_exit(self):
         """抓包任务完成取消清理后再结束事件循环。"""
+        if getattr(self, "app_updates", None) is not None and self.app_updates.active:
+            self._app_update_exit_waiting = True
+            return
+        cleaner = getattr(self.main_window, "cleanup_feature", None)
+        if cleaner is not None and cleaner.active:
+            return
         if self._log_export_service is not None and self._log_export_service.active:
             return
         if self.cache_maintenance.active:

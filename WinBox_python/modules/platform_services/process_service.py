@@ -59,6 +59,46 @@ def list_processes_by_name(process_name, timeout=5):
     return processes
 
 
+class _ProcessEntry32(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def list_processes_by_names(process_names, timeout=5):
+    """用一份 Windows 原生快照匹配多个进程名，返回名称和 PID。
+
+    仅查询不结束进程，异常不当作空结果；始终释放快照句柄。
+    timeout 保留为接口兼容参数，此方法不启动外部查询命令。
+    """
+    names = {str(name).strip().casefold() for name in process_names if str(name).strip()}
+    if not names or not is_windows():
+        return []
+    kernel32 = _configured_kernel32()
+    snapshot = kernel32.CreateToolhelp32Snapshot(2, 0)
+    if snapshot == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        entry = _ProcessEntry32()
+        entry.dwSize = ctypes.sizeof(entry)
+        available = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        result = []
+        while available:
+            if entry.szExeFile.casefold() in names:
+                result.append({"name": entry.szExeFile, "pid": str(entry.th32ProcessID)})
+            available = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        error = ctypes.get_last_error()
+        if error != 18:  # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(error)
+        return result
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+
 def kill_process_by_pid(pid, timeout=5):
     """按 PID 强制结束进程。
 
@@ -229,6 +269,11 @@ def _configured_kernel32():
     global _kernel32
     if _kernel32 is None:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        for function in (k32.Process32FirstW, k32.Process32NextW):
+            function.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32)]
+            function.restype = wintypes.BOOL
         k32.OpenProcess.restype = wintypes.HANDLE
         k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         k32.CloseHandle.restype = wintypes.BOOL

@@ -21,8 +21,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from diagnostic_paths import diagnostic_log_path
+from bitvise_installer_result import installer_warning_message
 
 
 DEFAULT_INSTALL_DIR = r"C:\software\Bitvise SSH Client"
@@ -58,14 +60,18 @@ def run_command(command: list[str], timeout: int = 120) -> subprocess.CompletedP
         将命令和输出写入日志文件。
     """
     log("运行命令：" + subprocess.list2cmdline(command))
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        encoding="mbcs",
-        errors="replace",
-        timeout=timeout,
-    )
+    started = time.monotonic()
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="mbcs",
+            errors="replace",
+            timeout=timeout,
+        )
+    finally:
+        log(f"\u547d\u4ee4\u8017\u65f6\uff1a{Path(command[0]).name}={time.monotonic() - started:.3f} \u79d2")
     if result.stdout:
         log(result.stdout.strip())
     if result.stderr:
@@ -87,14 +93,19 @@ def prepare_install_dir(install_dir: Path) -> None:
     user_domain = os.environ.get("USERDOMAIN", "")
     current_user = f"{user_domain}\\{username}" if user_domain and username else ""
 
-    commands = [
-        ["icacls", str(install_dir), "/inheritance:d"],
-        ["icacls", str(install_dir), "/grant", "*S-1-5-18:(OI)(CI)F", "/T"],
-        ["icacls", str(install_dir), "/grant", "*S-1-5-32-544:(OI)(CI)F", "/T"],
-        ["icacls", str(install_dir), "/grant", "*S-1-5-32-545:(OI)(CI)RX", "/T"],
+    grants = [
+        "*S-1-5-18:(OI)(CI)F",
+        "*S-1-5-32-544:(OI)(CI)F",
+        "*S-1-5-32-545:(OI)(CI)RX",
     ]
     if current_user:
-        commands.append(["icacls", str(install_dir), "/grant", f"{current_user}:(OI)(CI)M", "/T"])
+        grants.append(f"{current_user}:(OI)(CI)M")
+
+    # 同一次递归设置原有授权，避免为每个用户重复遍历安装目录。
+    commands = [
+        ["icacls", str(install_dir), "/inheritance:d"],
+        ["icacls", str(install_dir), "/grant", *grants, "/T"],
+    ]
 
     for command in commands:
         result = run_command(command, timeout=60)
@@ -102,7 +113,7 @@ def prepare_install_dir(install_dir: Path) -> None:
             raise RuntimeError(f"安装目录权限准备失败：{subprocess.list2cmdline(command)}")
 
 
-def run_installer(installer_path: Path, install_dir: Path) -> None:
+def run_installer(installer_path: Path, install_dir: Path) -> str:
     """调用 Bitvise 官方安装器执行静默安装。"""
     command = [
         str(installer_path),
@@ -113,14 +124,19 @@ def run_installer(installer_path: Path, install_dir: Path) -> None:
         "-autoUpdates=0",
     ]
     result = run_command(command, timeout=600)
-    if result.returncode != 0:
-        raise RuntimeError(f"Bitvise 安装器失败，退出码 {result.returncode}，日志：{LOG_PATH}")
+    if not 0 <= result.returncode <= 63:
+        raise RuntimeError(f"Bitvise 安装器未能完成安装，退出码 {result.returncode}，日志：{LOG_PATH}")
+    # 官方 -help-codes：1～63 表示安装完成但带警告，不使用 -exitZero 隐藏这些警告。
+    return installer_warning_message(result.returncode, (result.stdout or "") + "\n" + (result.stderr or ""))
 
 
 def main() -> None:
     """脚本入口：校验下载包、准备目录、运行官方安装器。"""
     global LOG_PATH
     workspace_text = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] not in ("", ".") else ""
+    note_path = Path(workspace_text) / "winbox-update-note.txt" if workspace_text else None
+    if note_path:
+        note_path.unlink(missing_ok=True)
     if workspace_text:
         workspace = Path(workspace_text) / "bitvise"
         workspace.mkdir(parents=True, exist_ok=True)
@@ -140,13 +156,18 @@ def main() -> None:
         log(f"Bitvise 安装器：{installer_path}")
         log(f"目标安装目录：{install_dir}")
         prepare_install_dir(install_dir)
-        run_installer(installer_path, install_dir)
+        warning_note = run_installer(installer_path, install_dir)
 
         main_exe = install_dir / "BvSsh.exe"
         if not main_exe.is_file():
             raise RuntimeError(f"安装完成但未找到主程序：{main_exe}")
 
-        output_json({"success": True, "message": f"Bitvise SSH Client 已安装到 {install_dir}"})
+        if warning_note:
+            log(warning_note)
+            if note_path:
+                note_path.write_text(warning_note, encoding="utf-8")
+        output_json({"success": True, "message": f"Bitvise SSH Client 已安装到 {install_dir}",
+                     "warning": warning_note})
     except Exception as exc:
         log(f"ERROR: {exc}")
         output_json({"success": False, "error": str(exc), "log": str(LOG_PATH)}, 1)

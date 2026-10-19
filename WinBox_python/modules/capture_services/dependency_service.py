@@ -97,10 +97,11 @@ class OpenWrtDependencyService(QObject):
     def _start(self,action,group,enabled_features,packages=None):
         if group not in {"all","capture","common","terminal"} | TOOL_KEYS:raise ValueError("未知依赖分组。")
         if group in TOOL_KEYS and action=="uninstall":
-            allowed=(TOOL_BY_KEY[group].package,)
+            if not TOOL_BY_KEY[group].removable:raise ValueError('信号管理组件与系统共用，不提供一键卸载。')
+            allowed=TOOL_BY_KEY[group].package_names
             if packages is not None and tuple(packages)!=allowed:raise ValueError("常用工具项只能卸载自己的软件包。")
             packages=allowed
-        if group=="capture" and packages and set(packages).intersection(tool.package for tool in TOOL_BY_KEY.values()):
+        if group=="capture" and packages and set(packages).intersection(package for tool in TOOL_BY_KEY.values() for package in tool.package_names):
             raise ValueError("常用工具不能从抓包分组卸载。")
         if group=="terminal" and action=="uninstall":
             if packages is not None and tuple(packages)!=("tmux",):raise ValueError("Terminal scope only removes tmux.")

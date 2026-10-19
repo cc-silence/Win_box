@@ -40,6 +40,20 @@
       "sort_order": 2
     },
     {
+      "id": "quick-setting-change-user-name",
+      "entry_type": "action",
+      "name": "更改用户名",
+      "target_type": "ps1",
+      "target_path": "{APP_DIR}\\user_scripts\\setting\\rename_local_user.ps1",
+      "icon_path": "{APP_DIR}\\images\\user_icons\\icons_quick_settings\\businessapplication_edit_male_user_thepencil_theclient_negocio_2321.png",
+      "notes": "修改当前 Windows 本地账户登录名：从预置列表随机推荐名称，也可手工输入，运行时申请管理员权限，确认后修改。不更改密码和用户文件夹路径，完成后需注销重新登录。",
+      "arguments": "",
+      "working_dir": "",
+      "admin_required": false,
+      "pass_caller_desktop": false,
+      "sort_order": 3
+    },
+    {
       "id": "quick-setting-change-mac",
       "entry_type": "action",
       "name": "更改网卡MAC",
@@ -50,7 +64,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
-      "sort_order": 3
+      "sort_order": 4
     },
     {
       "id": "quick-setting-change-sid",
@@ -63,7 +77,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
-      "sort_order": 4
+      "sort_order": 5
     },
     {
       "id": "quick-setting-change-mac-name",
@@ -76,7 +90,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
-      "sort_order": 5
+      "sort_order": 6
     },
     {
       "id": "quick-setting-cloudflare-best-ip",
@@ -90,7 +104,7 @@
       "working_dir": "{APP_DIR}\\user_scripts\\setting",
       "admin_required": true,
       "pass_caller_desktop": true,
-      "sort_order": 6
+      "sort_order": 7
     },
     {
       "id": "ba4d6661-fa54-419c-a083-29b6d1f81e42",
@@ -103,7 +117,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": false,
-      "sort_order": 7
+      "sort_order": 8
     },
     {
       "id": "2c1ddba9-0439-471d-9dab-ee7b33b3aabb",
@@ -116,7 +130,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": false,
-      "sort_order": 8
+      "sort_order": 9
     },
     {
       "id": "39eeab9f-5e08-495c-b834-35af8dfab9df",
@@ -129,7 +143,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": false,
-      "sort_order": 9
+      "sort_order": 10
     },
     {
       "id": "quick-setting-clean-vm-guest",
@@ -143,7 +157,7 @@
       "working_dir": "{APP_DIR}\\user_scripts\\setting",
       "admin_required": false,
       "pass_caller_desktop": false,
-      "sort_order": 10
+      "sort_order": 11
     },
     {
       "id": "quick-setting-clean-vm-host",
@@ -157,7 +171,7 @@
       "working_dir": "{APP_DIR}\\user_scripts\\setting",
       "admin_required": false,
       "pass_caller_desktop": false,
-      "sort_order": 11
+      "sort_order": 12
     },
     {
       "id": "quick-setting-file-move-vbox",
@@ -170,7 +184,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
-      "sort_order": 12
+      "sort_order": 13
     },
     {
       "id": "quick-setting-file-move-vmware",
@@ -183,7 +197,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
-      "sort_order": 13
+      "sort_order": 14
     },
     {
       "id": "81a9ef6c-336d-432f-84a3-7b0db7a97931",
@@ -196,7 +210,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": false,
-      "sort_order": 14
+      "sort_order": 15
     },
     {
       "id": "quick-setting-clean-system",
@@ -209,7 +223,7 @@
       "arguments": "",
       "working_dir": "{APP_DIR}\\user_scripts\\setting",
       "admin_required": true,
-      "sort_order": 15
+      "sort_order": 16
     },
     {
       "id": "quick-setting-change-time",
@@ -222,7 +236,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
-      "sort_order": 16
+      "sort_order": 17
     },
     {
       "id": "quick-setting-deepfreeze-icons",
@@ -235,7 +249,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
-      "sort_order": 17
+      "sort_order": 18
     },
     {
       "id": "quick-setting-idm-reset",
@@ -248,7 +262,7 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
-      "sort_order": 18
+      "sort_order": 19
     }
   ],
   "icon_size": 96,

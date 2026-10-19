@@ -76,10 +76,19 @@ class OpenWrtCapturePage(QWidget):
         self.access_points.selectionChangedByUser.connect(self._selection_changed)
         self.access_points.clearStatusRequested.connect(self.service.clear_verified_result)
         self.access_points.columnWidthsChanged.connect(self.columnWidthsChanged)
-        self.tools.actionRequested.connect(self.actionRequested)
+        from .signal_list_export import SignalListExportController
+        self.signal_export = SignalListExportController(self)
+        self.tools.actionRequested.connect(self._handle_tool_action)
         self.tools.advancedWpsRequested.connect(self.advancedWpsRequested)
         service.openwrtSnapshotChanged.connect(self.apply_snapshot)
         self.apply_snapshot(service.openwrt_snapshot)
+
+    def _handle_tool_action(self, action):
+        """本机导出由独立控制器处理，其他动作仍走原业务入口。"""
+        if action == "export_signals":
+            self.signal_export.export()
+        else:
+            self.actionRequested.emit(action)
 
     def _sync_display_privacy(self):
         if not hasattr(self, "progress"):
@@ -104,6 +113,7 @@ class OpenWrtCapturePage(QWidget):
         """从常驻快照刷新表格、进度和动作状态。"""
 
         self.access_points.set_access_points(snapshot.access_points)
+        self.signal_export.set_has_points(snapshot.access_points)
         self._sync_display_privacy()
         # 仅握手类任务进行中才点亮“正在抓包”行；其它任务或空闲一律清空，
         # 即使快照残留旧值也不显示，避免绿行与任务状态脱节。
@@ -289,6 +299,7 @@ class OpenWrtPage(QWidget):
     def dispose(self):
         """页面释放前断开服务快照信号。"""
 
+        self.capture_page.signal_export.dispose()
         try:
             self.files_page.dispose()
             self.terminal_page.dispose()

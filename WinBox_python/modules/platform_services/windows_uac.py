@@ -36,6 +36,15 @@ def _terminate_process_tree(process_handle):
 
 
 def run_elevated(filepath, args="", timeout_ms=600000, show_window=True, working_directory=None):
+    """交互任务按原方式显示；后台控制台通过无窗口宿主提权，避免黑窗和子进程闪窗。"""
+    if not show_window:
+        from modules.platform_services.elevated_background_command import needs_hidden_host, run_hidden_elevated
+        if needs_hidden_host(filepath):
+            return run_hidden_elevated(filepath, args, timeout_ms, working_directory, _run_elevated_direct)
+    return _run_elevated_direct(filepath, args, timeout_ms, show_window, working_directory)
+
+
+def _run_elevated_direct(filepath, args="", timeout_ms=600000, show_window=True, working_directory=None):
     """使用 UAC 提权运行外部程序，等待完成后返回退出码。
 
     通过 ShellExecuteExW + runas verb 实现真正的 UAC 弹窗提权，

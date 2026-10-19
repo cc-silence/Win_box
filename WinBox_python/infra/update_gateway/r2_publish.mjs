@@ -1,0 +1,176 @@
+import fs from "node:fs";
+import crypto from "node:crypto";
+import {S3Client, ListObjectsV2Command, HeadObjectCommand, PutObjectCommand, GetObjectCommand, DeleteObjectCommand} from "@aws-sdk/client-s3";
+import {NodeHttpHandler} from "@smithy/node-http-handler";
+import {HttpsProxyAgent} from "https-proxy-agent";
+
+import {checkCapacity,checkUpgrade,verifyEnvelope} from "./release_policy.mjs";
+
+const required = ["CLOUDFLARE_ACCOUNT_ID", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"];
+if (required.some(name => !process.env[name])) throw new Error("R2 credentials are not configured");
+if (!/^[a-f0-9]{32}$/.test(process.env.CLOUDFLARE_ACCOUNT_ID)) throw new Error("Invalid account ID");
+const proxy = process.env.HTTPS_PROXY || process.env.HTTP_PROXY;
+const client = new S3Client({
+  region: "auto", endpoint: "https://" + process.env.CLOUDFLARE_ACCOUNT_ID + ".r2.cloudflarestorage.com",
+  credentials: {accessKeyId: process.env.AWS_ACCESS_KEY_ID, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY},
+  requestHandler: new NodeHttpHandler({connectionTimeout: 10000, socketTimeout: 120000,
+    ...(proxy ? {httpsAgent: new HttpsProxyAgent(proxy)} : {})}),
+  maxAttempts: 2,
+});
+const bucket = "winbox-updates";
+const send = (command) => client.send(command, {abortSignal: AbortSignal.timeout(180000)});
+async function bytes(body, limit=65536) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of body) {
+    total += chunk.length;
+    if (total > limit) throw new Error("Remote manifest exceeds size limit");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, total);
+}
+async function list(name) {
+  let token, objects = [];
+  do {
+    const result = await send(new ListObjectsV2Command({Bucket: name, ContinuationToken: token}));
+    objects.push(...(result.Contents || []));
+    if (objects.length > 100000) throw new Error("Storage inventory exceeds safety limit");
+    token = result.NextContinuationToken;
+  } while (token);
+  return objects;
+}
+async function main() {
+  const mode = process.argv[2];
+  if (mode === "check") {
+    const key = "checks/publisher-" + crypto.randomUUID() + ".txt";
+    const payload = Buffer.from("WinBox publisher permission check\n");
+    await send(new PutObjectCommand({Bucket:bucket,Key:key,Body:payload,
+      ContentLength:payload.length,ContentType:"text/plain",IfNoneMatch:"*"}));
+    try {
+      const result = await send(new GetObjectCommand({Bucket:bucket,Key:key}));
+      if (!(await bytes(result.Body)).equals(payload)) throw new Error("R2 permission check read-back mismatch");
+    } finally {
+      await send(new DeleteObjectCommand({Bucket:bucket,Key:key}));
+    }
+    console.log("R2 upload, read-back and temporary-object cleanup verified");
+    return;
+  }
+  if (mode === "status") {
+    console.log(JSON.stringify({bucket, objects: (await list(bucket)).map(({Key, Size}) => ({key: Key, size: Size}))}));
+    return;
+  }
+  if (mode === "snapshot") {
+    const folder=process.argv[3];
+    fs.mkdirSync(folder,{recursive:true});
+    for(const name of ["manifest.json","catalog.json"]) {
+      const path=folder+"/"+name; if(fs.existsSync(path))fs.unlinkSync(path);
+    }
+    let result;
+    try {result=await send(new GetObjectCommand({Bucket:bucket,Key:"channel/manifest.json"}));}
+    catch(error) {if(error.name==="NoSuchKey"){console.log("No previous publication");return;}throw error;}
+    const manifest=await bytes(result.Body); fs.writeFileSync(folder+"/manifest.json",manifest);
+    const payload=JSON.parse(manifest.toString("utf8")).payload;
+    if(payload.catalog_sha256) {
+      if(!/^[a-f0-9]{64}$/.test(payload.catalog_sha256))throw new Error("Invalid catalog reference");
+      const catalog=await send(new GetObjectCommand({Bucket:bucket,Key:"catalog/"+payload.catalog_sha256+".json"}));
+      fs.writeFileSync(folder+"/catalog.json",await bytes(catalog.Body,8*1024*1024));
+    }
+    console.log("Previous publication snapshot saved for signature verification");return;
+  }
+  if (mode !== "publish") throw new Error("Expected check, status, snapshot or publish");
+  const job = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+  // An account-wide manual usage check is still needed: R2 allowance is shared.
+  const objects = await list(bucket);
+  const current = objects.reduce((sum, item) => sum + Number(item.Size || 0), 0);
+  const archive = job.archive ? fs.statSync(job.archive) : {size:job.size};
+  if(job.archive) {
+    const digest=crypto.createHash("sha256");
+    for await(const chunk of fs.createReadStream(job.archive))digest.update(chunk);
+    if(digest.digest("hex")!==job.sha256 || archive.size!==job.size)throw new Error("Archive changed since verification");
+  }
+  const existing = objects.find(item => item.Key === job.key);
+  const additions=(job.objects||[]).reduce((total,item)=>total+(objects.some(o=>o.Key===item.key)?0:item.size),0);
+  checkCapacity(current, (existing ? 0 : archive.size)+additions);
+  const manifests = Buffer.from(fs.readFileSync(job.manifest));
+  if (manifests.length > 65536) throw new Error("Manifest exceeds safety limit");
+  const incoming = verifyEnvelope(manifests, job.publicKey);
+  const envelope = {payload:incoming};
+  if (envelope.payload.sha256 !== job.sha256 || envelope.payload.size !== job.size)
+    throw new Error("Manifest and archive differ");
+  // Validate any active version before upload; never replace an existing archive.
+  let previous, previousEtag;
+  try {
+    const result = await send(new GetObjectCommand({Bucket: bucket, Key: "channel/manifest.json"}));
+    previous = await bytes(result.Body);
+    previousEtag = result.ETag;
+  } catch (error) { if (error.name !== "NoSuchKey") throw error; }
+  if (previous) {
+    const old = verifyEnvelope(previous, job.publicKey);
+    checkUpgrade(old, incoming);
+    if(job.base_sha256!==crypto.createHash("sha256").update(previous).digest("hex"))
+      throw new Error("Remote publication changed after catalog preparation; prepare again");
+  }
+  if (!previous && job.base_sha256)throw new Error("Publication baseline disappeared");
+  let catalogProof=false;
+  const uploadObject=async(item)=> {
+    if(!/^(blobs\/[a-f0-9]{64}\.z|catalog\/[a-f0-9]{64}\.json)$/.test(item.key) || !item.key.includes(item.sha256))
+      throw new Error("Invalid immutable object key");
+    const localHash=crypto.createHash("sha256");
+    for await(const chunk of fs.createReadStream(item.path))localHash.update(chunk);
+    if(fs.statSync(item.path).size!==item.size || localHash.digest("hex")!==item.sha256)
+      throw new Error("Local incremental object changed");
+    if(item.key.startsWith("catalog/")) {
+      if(item.sha256!==incoming.catalog_sha256 || item.size!==incoming.catalog_size)throw new Error("Unsigned catalog reference");
+      catalogProof=true;
+    }
+    if(!objects.some(o=>o.Key===item.key)) {
+      await send(new PutObjectCommand({Bucket:bucket,Key:item.key,Body:fs.createReadStream(item.path),ContentLength:item.size,
+        ContentType:item.key.startsWith("catalog/")?"application/json":"application/octet-stream",
+        IfNoneMatch:"*",Metadata:{sha256:item.sha256}}));
+    }
+    const remote=await send(new GetObjectCommand({Bucket:bucket,Key:item.key}));
+    let count=0;const hash=crypto.createHash("sha256");
+    for await(const chunk of remote.Body){count+=chunk.length;hash.update(chunk);}
+    if(count!==item.size || hash.digest("hex")!==item.sha256)throw new Error("Incremental upload read-back mismatch");
+  };
+  for(let offset=0;offset<(job.objects||[]).length;offset+=4) {
+    await Promise.all(job.objects.slice(offset,offset+4).map(uploadObject));
+    if(offset%20===0)console.log("Verified incremental objects: "+Math.min(offset+4,job.objects.length)+"/"+job.objects.length);
+  }
+  if(incoming.catalog_url && !catalogProof)throw new Error("Catalog was not verified before publication");
+  if (!existing) {
+    if(!job.archive)throw new Error("Resource update requires the existing signed full package");
+    await send(new PutObjectCommand({Bucket: bucket, Key: job.key, Body: fs.createReadStream(job.archive),
+      ContentLength: archive.size, ContentType: "application/zip", IfNoneMatch: "*",
+      Metadata: {sha256: job.sha256}}));
+  }
+  const head = await send(new HeadObjectCommand({Bucket: bucket, Key: job.key}));
+  if (head.ContentLength !== job.size || head.Metadata?.sha256 !== job.sha256)
+    throw new Error("Remote archive verification failed; active manifest unchanged");
+  const remote = await send(new GetObjectCommand({Bucket:bucket,Key:job.key}));
+  const remoteDigest = crypto.createHash("sha256");
+  let remoteBytes = 0;
+  for await (const chunk of remote.Body) { remoteDigest.update(chunk); remoteBytes += chunk.length; }
+  if (remoteDigest.digest("hex") !== job.sha256 || remoteBytes !== job.size)
+    throw new Error("Remote package SHA256 mismatch; active manifest unchanged");
+  // Keep the manifest last, with a condition so concurrent publishers cannot overwrite each other.
+  await send(new PutObjectCommand({Bucket: bucket, Key: "channel/manifest.json", Body: manifests,
+    ContentType: "application/json", CacheControl: "public, max-age=300",
+    ...(previousEtag ? {IfMatch: previousEtag} : {IfNoneMatch: "*"})}));
+  if (/^\d+(?:\.\d+){1,3}$/.test(incoming.version)) {
+    let stableEtag;
+    try {
+      const stable=await send(new GetObjectCommand({Bucket:bucket,Key:"channel/stable.json"}));
+      const oldStable=verifyEnvelope(await bytes(stable.Body),job.publicKey);
+      checkUpgrade(oldStable,incoming);stableEtag=stable.ETag;
+    } catch(error) {if(error.name!=="NoSuchKey")throw error;}
+    await send(new PutObjectCommand({Bucket:bucket,Key:"channel/stable.json",Body:manifests,
+      ContentType:"application/json",CacheControl:"no-store",
+      ...(stableEtag ? {IfMatch:stableEtag} : {IfNoneMatch:"*"})}));
+  }
+  console.log(JSON.stringify({status: "published", bytes: archive.size, storageBytes: current + (existing ? 0 : archive.size)}));
+}
+try { await main(); } catch (error) {
+  console.error(error.name + ": " + (error.message || "R2 publication failed"));
+  process.exitCode = 1;
+} finally { client.destroy(); }

@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout, redirect_stderr
 import runpy
 import sys
 import traceback
@@ -22,6 +23,7 @@ from pathlib import Path
 SCRIPT_HOST_ARG = "--winbox-run-python-script"
 SCRIPT_COMPILE_ARG = "--winbox-compile-python-script"
 SCRIPT_HOST_EXE = "WinBoxScriptHost.exe"
+SCRIPT_LOG_ARG = "--winbox-script-log"
 
 
 def is_frozen_app() -> bool:
@@ -70,6 +72,14 @@ def build_python_script_command(script_path: str | Path, extra_args: list[str] |
     return [sys.executable, *args]
 
 
+def build_logged_python_script_command(script_path, extra_args, log_path):
+    """提权后台脚本直接由宿主写 UTF-8 日志，不经过 cmd 重定向或丢弃原始错误。"""
+    command = build_python_script_command(script_path, extra_args)
+    if is_frozen_app():
+        return [command[0], SCRIPT_LOG_ARG, str(log_path), *command[1:]]
+    return [command[0], str(Path(__file__).resolve()), SCRIPT_LOG_ARG, str(log_path), *command[1:]]
+
+
 def run_python_script_file(argv: list[str]) -> int:
     """直接按 ``脚本.py 参数...`` 格式执行用户脚本。
 
@@ -78,6 +88,17 @@ def run_python_script_file(argv: list[str]) -> int:
     副作用：会执行用户脚本，并把脚本 stdout/stderr 原样输出给调用方。
     """
 
+    if argv and argv[0] == SCRIPT_LOG_ARG:
+        if len(argv) < 3:
+            return 2
+        log = Path(argv[1])
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("w", encoding="utf-8", buffering=1) as output, redirect_stdout(output), redirect_stderr(output):
+                return run_python_script_file(argv[2:])
+        except OSError:
+            traceback.print_exc()
+            return 1
     if argv and argv[0] == SCRIPT_COMPILE_ARG:
         return compile_python_script_file(argv[1:])
     if not argv:
@@ -171,3 +192,7 @@ def _run_python_script(script: Path, script_args: list[str]) -> int:
             sys.path.remove(script_dir)
         except ValueError:
             pass
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_python_script_file(sys.argv[1:]))

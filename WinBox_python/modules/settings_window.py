@@ -392,8 +392,11 @@ class SettingsWindow(FramelessDialog):
         self.nav_panel.add_section("用户设置")
         self.software_items_btn = self.nav_panel.add_button("软件配置列表", ":/icons/images/icons/cil-description.png")
         self.update_btn = self.nav_panel.add_button("更新设置", ":/icons/images/icons/cil-reload.png")
-        self.quick_settings_btn = self.nav_panel.add_button("常用设置列表", ":/icons/images/icons/cil-star.png")
+        self.quick_settings_btn = self.nav_panel.add_button("常用脚本列表", ":/icons/images/icons/cil-star.png")
         self.command_items_btn = self.nav_panel.add_button("快捷命令", ":/icons/images/icons/cil-terminal.png")
+        self.nav_panel.add_spacing()
+        self.nav_panel.add_section("WinBox")
+        self.app_update_btn = self.nav_panel.add_button("WinBox \u66f4\u65b0", ":/icons/images/icons/cil-reload.png")
         self.nav_panel.add_stretch()
 
         # 保持对外接口兼容：category_buttons 列表供 settings_page_host 等外部代码使用
@@ -423,13 +426,16 @@ class SettingsWindow(FramelessDialog):
         self.pages.addWidget(QWidget(self.pages))
         self._lazy_category_builders[3] = build_software_items_page
         self.pages.addWidget(build_update_page(self))
-        # 常用设置网格会创建大量卡片和图标，首次打开设置时不需要立即构建。
+        # 常用脚本网格会创建大量卡片和图标，首次打开设置时不需要立即构建。
         # 先保留轻量占位页，用户点击该分类时由 _ensure_category_page() 原位替换。
         self.pages.addWidget(QWidget(self.pages))
         self._lazy_category_builders[5] = build_quick_settings_page
         # 命令和文件分类内会生成两组资源图标网格，首次打开设置时保持为占位页。
         self.pages.addWidget(QWidget(self.pages))
         self._lazy_category_builders[6] = build_shortcut_command_page
+        from .settings_pages.app_update_page import build_app_update_page
+        self.pages.addWidget(QWidget(self.pages))
+        self._lazy_category_builders[7] = build_app_update_page
 
         # 底部按钮区只属于右栏；其背景和右下圆角由 settingsButtonPanel 的主题 QSS 控制。
         self.button_panel = QFrame(self.window_frame)
@@ -597,6 +603,9 @@ class SettingsWindow(FramelessDialog):
         self.retry_times.setValue(download.getint("retry_times", fallback=3))
         self.retry_interval.setValue(download.getint("retry_interval", fallback=5))
         self.resume_download.setChecked(self.download_config_manager.bool_value(download.get("resume", "true")))
+        self.auto_download_after_check.setChecked(
+            self.download_config_manager.bool_value(download.get("auto_download_after_check", "true"))
+        )
 
         self.aria2_path_input.setText(str(self.download_config_manager.resolve_path(aria2.get("aria2_path", ""))))
         self.gradual_file_allocation.setChecked(
@@ -907,12 +916,12 @@ class SettingsWindow(FramelessDialog):
         )
 
     def _export_quick_settings(self):
-        """导出当前常用设置列表及其图标、脚本和程序资源。"""
+        """导出当前常用脚本列表及其图标、脚本和程序资源。"""
         config = self._quick_settings_manager.load()
         self.quick_settings_share_io.export_list(self, config.get("items", []), config)
 
     def _import_quick_settings(self):
-        """按名称合并导入常用设置列表，并登记资源回滚事务。"""
+        """按名称合并导入常用脚本列表，并登记资源回滚事务。"""
         ok, result = self.quick_settings_share_io.import_list(self)
         if not ok:
             return
@@ -921,13 +930,13 @@ class SettingsWindow(FramelessDialog):
             self._quick_settings_manager.save(result["config"])
         except OSError as error:
             transaction.rollback()
-            MessageDialog("导入失败", f"无法保存合并后的常用设置列表：{error}", self).exec()
+            MessageDialog("导入失败", f"无法保存合并后的常用脚本列表：{error}", self).exec()
             return
         self._track_import_resource_transaction(transaction)
         self._quick_settings_grid.set_items(self._quick_settings_manager.get_items())
 
     def _import_quick_setting_item(self):
-        """导入单个常用设置预设并按名称合并。"""
+        """导入单个常用脚本预设并按名称合并。"""
         ok, result = self.quick_settings_share_io.import_item(self)
         if ok:
             transaction = result["resource_transaction"]
@@ -939,13 +948,13 @@ class SettingsWindow(FramelessDialog):
                 self._quick_settings_manager.save(config)
             except (OSError, ValueError) as error:
                 transaction.rollback()
-                MessageDialog("导入失败", f"无法保存合并后的常用设置预设：{error}", self).exec()
+                MessageDialog("导入失败", f"无法保存合并后的常用脚本预设：{error}", self).exec()
                 return
             self._track_import_resource_transaction(transaction)
             self._quick_settings_grid.set_items(self._quick_settings_manager.get_items())
 
     def _export_quick_setting_item(self, item_data):
-        """导出右键选中的单个常用设置预设。"""
+        """导出右键选中的单个常用脚本预设。"""
         self.quick_settings_share_io.export_item(self, item_data)
 
     def _export_command_items(self):
@@ -1077,7 +1086,7 @@ class SettingsWindow(FramelessDialog):
         self.software_items_dirty = True
         # 合并更新设置
         self.update_settings_config = result["update_settings"]
-        # 合并常用设置
+        # 合并常用脚本
         self._quick_settings_manager.save(result["quick_settings_config"])
         if hasattr(self, "_quick_settings_grid"):
             from .settings_pages.quick_settings_page import _load_quick_settings_data
@@ -1262,7 +1271,7 @@ class SettingsWindow(FramelessDialog):
         self._update_options_ctrl.save_values(persist=False)
         update_changed = self._config_changed("update_settings_config", self.update_settings_config)
 
-        # 常用设置/命令/快捷文件编辑时已直接写入文件，用 dirty 标记避免磁盘 reload + 深比较。
+        # 常用脚本/命令/快捷文件编辑时已直接写入文件，用 dirty 标记避免磁盘 reload + 深比较。
         quick_settings_changed = self._quick_settings_manager.is_dirty()
         command_items_changed = self._command_items_manager.is_dirty()
         shortcut_files_changed = self._shortcut_files_manager.is_dirty()
@@ -1329,6 +1338,7 @@ class SettingsWindow(FramelessDialog):
         self.download_config["download"]["retry_times"] = str(self.retry_times.value())
         self.download_config["download"]["retry_interval"] = str(self.retry_interval.value())
         self.download_config["download"]["resume"] = str(self.resume_download.isChecked()).lower()
+        self.download_config["download"]["auto_download_after_check"] = str(self.auto_download_after_check.isChecked()).lower()
 
         self.download_config["aria2"]["aria2_path"] = self.download_config_manager.portable_path(
             self.aria2_path_input.text().strip()

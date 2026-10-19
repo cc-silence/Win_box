@@ -20,23 +20,6 @@ from modules.platform_services.process_service import group_process_holders
 from modules.update_services.process_preflight import process_pids
 
 
-def confirm_update_start(software_name, package_path, parent, stylesheet=""):
-    """确认用户是否开始执行软件更新方案。
-
-    参数：software_name 是软件显示名称；package_path 是本次使用的更新包路径；
-    parent 是弹窗父窗口；stylesheet 是当前主题 QSS。
-    返回值：用户确认返回 True，取消返回 False。
-    副作用：只显示项目统一风格的模态确认框，不修改文件、配置或进程状态。
-    """
-    message = (
-        f"将按更新方案执行：{software_name}\n\n"
-        f"更新包：{package_path}\n\n"
-        "请确认已了解该软件的更新风险。"
-    )
-    dialog = create_themed_confirm_dialog("确认更新", message, parent, stylesheet)
-    return dialog.exec() == ConfirmDialog.Accepted
-
-
 def confirm_process_close_plan(plan, parent=None, stylesheet=""):
     """在主线程确认是否允许后台关闭进程。
 

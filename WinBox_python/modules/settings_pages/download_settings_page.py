@@ -50,6 +50,8 @@ def build_download_page(window):
     window.max_overall_download_limit_mbps.setSuffix(" MB/s")
     window.retry_times = create_spin_box(0, 99, container)
     window.retry_interval = create_spin_box(0, 3600, container)
+    window.auto_download_after_check = QCheckBox("检测完自动下载", container)
+    window.auto_download_after_check.setToolTip("开启后，检测到可下载版本会倒计时 10 秒自动下载；关闭后只显示下载按钮，由你手动开始。不会停止已经开始的下载。")
     window.resume_download = QCheckBox("启用断点续传", container)
     window.gradual_file_allocation = QCheckBox("兼容模式：下载文件逐步增长", container)
     window.gradual_file_allocation_hint = create_hint_label(
@@ -98,6 +100,7 @@ def build_download_page(window):
         create_path_row(window.download_dir_input, window.download_dir_button),
         window,
     )
+    row = add_grid_row(download_grid, row, "", window.auto_download_after_check, window)
     row = add_grid_separator(download_grid, row, window)
     row = add_grid_row(download_grid, row, "", window.use_aria2, window)
     row = add_grid_row(

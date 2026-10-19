@@ -46,6 +46,9 @@ class RouterSignalPage(QWidget):
         self._mask_names = False
         self._privacy = controller_for(self)
         self._name_labels = []
+        self._row_widgets = {}
+        self._group_labels = {}
+        self._layout_keys = ()
         self._ssid_values = set()
         if self._privacy is not None:
             self._privacy.changed.connect(self._refresh_display_privacy)
@@ -85,7 +88,12 @@ class RouterSignalPage(QWidget):
         self.mask_names_check.setToolTip(
             "勾选后，列表里的 WiFi 名称只显示圆点，不分自己发的还是连上级的；启停操作不受影响，确认框里仍能看到频段和网卡来分辨是哪一个。"
         )
+        self.details_check = QCheckBox("显示信号详情", left)
+        self.details_check.setObjectName("captureCheckBox")
+        self.details_check.setToolTip("勾选后读取接口、信道、带宽配置、加密和已连接设备；只读不改路由器。未勾选时不读取详情。")
+        self.details_check.setChecked(bool(getattr(service, 'details_enabled', False)))
         top_row.addWidget(self.mask_names_check)
+        top_row.addWidget(self.details_check)
         top_row.addWidget(self.status_label, 1)
         top_row.addWidget(self.install_button)
         top_row.addWidget(self.refresh_button)
@@ -114,6 +122,7 @@ class RouterSignalPage(QWidget):
         self.stop_button.clicked.connect(self._on_stop)
         self.install_button.clicked.connect(self._on_install)
         self.mask_names_check.toggled.connect(lambda _checked: self._on_mask_toggled())
+        self.details_check.toggled.connect(self._on_details_toggled)
         service.snapshotChanged.connect(self.apply_snapshot)
         service.reconnectRequired.connect(self._on_reconnect_required)
         if info_panel is not None:
@@ -257,6 +266,8 @@ class RouterSignalPage(QWidget):
         if len(self._ssid_values) < 50000:
             self._ssid_values.update(values[:50000 - len(self._ssid_values)])
         if self._privacy is not None:
+            self._privacy.register_values(value for row in snapshot.inventory.rows if row.details is not None
+                                          for client in row.details.clients for value in (client.name, client.ip))
             self._privacy.register_snapshot(snapshot)
             self._privacy.register_values(values)
         self.status_label.setText(snapshot.detail)
@@ -291,111 +302,65 @@ class RouterSignalPage(QWidget):
         self._rebuild_rows(snapshot)
         self._refresh_display_privacy()
 
+    def _on_details_toggled(self, checked):
+        """勾选后才读取和显示详情，取消后立即收起。"""
+        self.service.set_details_enabled(checked)
+        self._rebuild_rows(self.service.snapshot)
+
     def _rebuild_rows(self, snapshot):
-        """清空并按“自身发射 / 连接上级”两组重建行；只使用白名单模型。"""
-
+        """按配置段复用行，仅增删真正变化的控件。"""
+        from .signal_row import SignalRowWidget
+        rows = snapshot.inventory.rows
+        keys = {row.section for row in rows}
+        for key in set(self._row_widgets) - keys:
+            widget = self._row_widgets.pop(key)
+            self.rows_layout.removeWidget(widget)
+            widget.hide()
+            widget.deleteLater()
+        ap = [r for r in rows if r.mode == 'ap' and not r.reason]
+        sta = [r for r in rows if r.mode == 'sta' and not r.reason]
+        groups = [('自身发射的信号（AP）',ap),
+                  ('连接上级网络的信号（STA · 2.4G）',[r for r in sta if r.band == '2g']),
+                  ('连接上级网络的信号（STA · 5G）',[r for r in sta if r.band == '5g'])]
+        other = [r for r in sta if r.band not in ('2g','5g')]
+        unsupported = [r for r in rows if r.reason]
+        if other: groups.append(('连接上级网络的信号（STA · 未知频段）',other))
+        if unsupported: groups.append(('暂不支持操作的信号',unsupported))
+        desired, used_labels = [], set()
         self._name_labels.clear()
-        while self.rows_layout.count():
-            item = self.rows_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        ap_rows = [row for row in snapshot.inventory.rows if row.mode == "ap" and not row.reason]
-        sta_rows = [row for row in snapshot.inventory.rows if row.mode == "sta" and not row.reason]
-        unsupported = [row for row in snapshot.inventory.rows if row.reason]
-        # 未连接/快照过期时保留旧行仅标注，不删除用户可见的信息。
-        editable = bool(snapshot.connected)
-        self._add_section("自身发射的信号（AP）",
-                          sorted(ap_rows, key=self._activity_key),
-                          snapshot, editable=editable)
-        self._add_section("连接上级网络的信号（STA · 2.4G）",
-                          sorted((row for row in sta_rows if row.band == "2g"),
-                                 key=self._activity_key),
-                          snapshot, editable=editable)
-        self._add_section("连接上级网络的信号（STA · 5G）",
-                          sorted((row for row in sta_rows if row.band == "5g"),
-                                 key=self._activity_key),
-                          snapshot, editable=editable)
-        sta_other = [row for row in sta_rows if row.band not in ("2g", "5g")]
-        if sta_other:
-            self._add_section("连接上级网络的信号（STA · 未知频段）",
-                              sorted(sta_other, key=self._activity_key),
-                              snapshot, editable=editable)
-        if unsupported:
-            self._add_section("暂不支持操作的信号",
-                              sorted(unsupported, key=self._activity_key),
-                              snapshot, editable=False)
-        if not snapshot.inventory.rows:
-            placeholder = QLabel("尚未读取到无线配置；连接路由器后点击“刷新信号列表”。", self.content)
-            placeholder.setObjectName("captureDescription")
-            placeholder.setWordWrap(True)
-            placeholder.setAlignment(Qt.AlignTop)
-            self.rows_layout.addWidget(placeholder)
-        self.rows_layout.addStretch(1)
-
-    def _add_section(self, title, rows, snapshot, editable):
-        """添加一个分组标题和若干行；每组之间自然分隔。"""
-        header = QLabel(title, self.content)
-        header.setObjectName("captureSignalSectionTitle")
-        self.rows_layout.addWidget(header)
+        def label(key, text, object_name):
+            used_labels.add(key)
+            if key not in self._group_labels:
+                w = QLabel(text, self.content)
+                w.setObjectName(object_name)
+                self._group_labels[key] = w
+            return self._group_labels[key]
+        for title, members in groups:
+            desired.append(label(title,title,'captureSignalSectionTitle'))
+            if not members:
+                desired.append(label(title+'empty','（无）','captureSignalEmpty'))
+            for row in sorted(members,key=self._activity_key):
+                widget = self._row_widgets.get(row.section)
+                if widget is None:
+                    widget = self._row_widgets[row.section] = SignalRowWidget(self,row)
+                widget.update_row(row,snapshot,snapshot.connected and not row.reason,self.details_check.isChecked())
+                self._name_labels.append((widget.name_label,row))
+                desired.append(widget)
         if not rows:
-            empty = QLabel("（无）", self.content)
-            empty.setObjectName("captureSignalEmpty")
-            self.rows_layout.addWidget(empty)
-            return
-        for row in rows:
-            self.rows_layout.addWidget(
-                self._build_row(row, snapshot, bool(editable))
-            )
-
-    def _build_row(self, row, snapshot, editable):
-        """构造单行：名称、频段/radio、当前状态和互斥启停按钮。"""
-
-        frame = QFrame(self.content)
-        frame.setObjectName("captureSignalRow")
-        layout = QHBoxLayout(frame)
-        layout.setContentsMargins(10, 4, 10, 4)
-        layout.setSpacing(8)
-        name_label = QLabel(self._shown_name(row), frame)
-        self._name_labels.append((name_label, row))
-        name_label.setObjectName("captureDescription")
-        name_label.setToolTip(f"这个信号使用的网卡：{row.radio}。同一网卡上的信号在启用或禁用时可能一起短暂断网。")
-        state_label = QLabel(self._state_text(row), frame)
-        state_label.setObjectName("captureStatusValue")
-        state_label.setProperty("captureStatus", self._state_kind(row))
-        frame.setProperty("rowSection", row.section)
-        button = QPushButton(self._button_text(row), frame)
-        button.setObjectName("captureSecondaryButton")
-        button.setCursor(Qt.PointingHandCursor)
-        from modules.ui_scale_manager import UiScaleManager
-        UiScaleManager.for_widget(self).bind_metrics(button, fixed_height=26)
-        # 互斥逻辑：每行只显示一个按钮，文字按当前配置状态决定。
-        # “已启用但未运行”是运行态损坏，走修复不走禁用；执行中/不可编辑/
-        # 已失效时禁用；点击后由快照回放刷新按钮文字。
-        can_change = (
-            editable
-            and not snapshot.busy
-            and not snapshot.stale
-            and not row.reason
-            and not row.radio_disabled
-        )
-        repairing = self._needs_repair(row)
-        button.setEnabled(bool(can_change))
-        button.setToolTip(
-            "这个信号配置是启用的但实际没运行起来，点我只重载它所在的无线网卡并核实回来，"
-            "不改名称密码等任何配置。操作时可能短暂断网，开始前会要求确认；建议用网线连接路由器后操作。"
-            if repairing else
-            "启用或禁用这个信号，重启路由器后仍然生效。操作时可能短暂断网，开始前会要求确认；建议用网线连接路由器后操作。"
-        )
-        if repairing:
-            button.clicked.connect(lambda _checked=False, r=row: self._request_repair(r))
-        else:
-            button.clicked.connect(lambda _checked=False, r=row: self._request_change(r))
-        layout.addWidget(name_label, 1)
-        layout.addWidget(self._band_label(row, frame), 2)
-        layout.addWidget(state_label, 1)
-        layout.addWidget(button, 0)
-        return frame
+            desired.append(label('placeholder','尚未读取到无线配置；连接后点击“刷新信号列表”。','captureDescription'))
+        for key in set(self._group_labels) - used_labels:
+            w = self._group_labels.pop(key)
+            self.rows_layout.removeWidget(w)
+            w.hide()
+            w.deleteLater()
+        order = tuple(id(w) for w in desired)
+        if order != self._layout_keys:
+            while self.rows_layout.count(): self.rows_layout.takeAt(0)
+            for widget in desired:
+                self.rows_layout.addWidget(widget)
+                widget.show()
+            self.rows_layout.addStretch(1)
+            self._layout_keys = order
 
     @staticmethod
     def _display_name(row):
@@ -429,6 +394,10 @@ class RouterSignalPage(QWidget):
         else:
             run = "状态未知"
         text = f"{config} · {run}"
+        if row.runtime_note:
+            text += f"（{row.runtime_note}）"
+        elif row.running == "inactive" and not row.disabled and not row.radio_disabled:
+            text += "（原因尚未确定，请查看路由器无线日志）"
         if row.reason:
             text += f"（{row.reason}）"
         return text
@@ -472,7 +441,7 @@ class RouterSignalPage(QWidget):
         name = self._shown_name(row)
         dialog = ConfirmDialog(
             f"重新启用信号：{name}",
-            f"信号“{name}”配置是启用的，但实际没有运行起来（多半是之前任务中断留下的）。\n\n"
+            f"信号“{name}”配置是启用的，但实际没有运行起来（原因尚未确定）。\n\n"
             f"频段：{self._band_text(row)}，所属无线：{row.radio}\n"
             "WinBox 只重新加载该无线网卡并核实接口回来，"
             "不修改信号名称、密码、加密方式，不增删任何配置。\n\n"

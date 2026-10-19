@@ -5,6 +5,7 @@
 """
 
 import threading
+import time
 
 from PySide6.QtCore import QObject, Signal
 
@@ -22,6 +23,7 @@ class StartupFirewallController(QObject):
 
     activity_changed = Signal()
     failed = Signal(str)
+    finished = Signal(bool, str)
 
     def __init__(self, parent=None):
         """初始化一次性审计状态，不执行平台操作。"""
@@ -29,6 +31,8 @@ class StartupFirewallController(QObject):
         self._lock = threading.Lock()
         self._active = False
         self._completed = False
+        self._ready = threading.Event()
+        self._error = ""
 
     @property
     def active(self):
@@ -46,9 +50,26 @@ class StartupFirewallController(QObject):
             if self._active or self._completed:
                 return False
             self._active = True
+            self._ready.clear()
+            self._error = ""
         self.activity_changed.emit()
         threading.Thread(target=self._run_audit, daemon=True, name="WinBoxStartupFirewallAudit").start()
         return True
+
+    def wait_ready(self, cancel_event, timeout=180):
+        """后台登录等待审计完成，支持取消和超时。"""
+        self.start()
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("登录已取消")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("防火墙检查超时，尚未连接路由器；请检查管理员授权窗口后重试。")
+            if self._ready.wait(min(remaining, 0.1)):
+                break
+        if self._error:
+            raise OSError(self._error)
 
     def _run_audit(self):
         """执行平台审计并把结果转换为主线程可消费的信号。
@@ -62,10 +83,12 @@ class StartupFirewallController(QObject):
             for message in messages:
                 print(f"[防火墙] {message}")
             if any("失败" in message for message in messages):
+                self._error = "防火墙放行未完成；" + "；".join(messages)
                 self.failed.emit("防火墙放行规则未创建。下载时请确认管理员授权或检查 Windows 防火墙设置。")
             else:
                 completed = True
         except Exception as exc:
+            self._error = "防火墙检查失败：" + str(exc)
             print(f"[防火墙] 启动防火墙规则失败：{exc}")
             self.failed.emit("启动防火墙规则检查失败。下载受阻时请检查 Windows 防火墙设置。")
         finally:
@@ -73,4 +96,6 @@ class StartupFirewallController(QObject):
                 self._active = False
                 # UAC 取消或平台失败时允许同一进程后续再次尝试。
                 self._completed = completed
+                self._ready.set()
+            self.finished.emit(completed, self._error)
             self.activity_changed.emit()

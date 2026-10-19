@@ -23,7 +23,7 @@ def response(text='', code=0, **kwargs):
 
 def rows(state='ready'):
     return tuple(DependencyInfo(t.key,t.title,DependencyState(state),
-        (t.package,) if state=='missing' else ()) for t in TOOLS)
+        t.package_names if state=='missing' else ()) for t in TOOLS)
 
 
 class CommonProbeTests(unittest.TestCase):
@@ -37,9 +37,9 @@ class CommonProbeTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 runner=self.runner(marker,listing)
                 result=check_tools(runner,TOOL_KEYS)
-                self.assertEqual([r.state.value for r in result],['ready','ready','ready','missing','missing'])
-                self.assertEqual(runner.run.call_count,3)
-                self.assertEqual(result[-1].missing_packages,('luci-i18n-commands-zh-cn',))
+                self.assertEqual([r.state.value for r in result],['ready','ready','ready','missing','missing','unknown'])
+                self.assertEqual(runner.run.call_count,4)
+                self.assertEqual(next(r for r in result if r.key=='luci_commands_zh').missing_packages,('luci-i18n-commands-zh-cn',))
 
     def test_single_command_does_not_query_package_database(self):
         runner=NS(run=Mock(return_value=response('MISSING')))
@@ -75,7 +75,7 @@ class CommonProbeTests(unittest.TestCase):
 
     def test_package_mapping_matches_command_list(self):
         for tool in TOOLS:
-            self.assertEqual(OpenWrtDependencyManager.FEATURE_PACKAGES[tool.key],(tool.package,))
+            self.assertEqual(OpenWrtDependencyManager.FEATURE_PACKAGES[tool.key],tool.package_names)
 
 
 class CommonTaskTests(unittest.TestCase):
@@ -146,7 +146,7 @@ class CommonPageTests(unittest.TestCase):
         self.section.dispose();self.parent.deleteLater();self.owner.deleteLater();self.app.processEvents()
 
     def test_all_labels_contain_chinese_and_real_package_name(self):
-        self.assertEqual(len(self.section.rows),7)
+        self.assertEqual(len(self.section.rows),8)
         for tool in TOOLS:
             self.assertIn(tool.title,self.section.names[tool.key].text())
             self.assertIn(tool.package,self.section.names[tool.key].text())
@@ -159,7 +159,7 @@ class CommonPageTests(unittest.TestCase):
         self.assertTrue(all(not button.isEnabled() for _,button in self.section.rows.values()))
         snapshot=replace(self.owner.openwrt_snapshot,dependencies=rows())
         self.section.apply_snapshot(snapshot)
-        for tool in TOOLS:self.assertEqual(self.section.rows[tool.key][1].text(),'卸载')
+        for tool in TOOLS:self.assertEqual(self.section.rows[tool.key][1].text(),'卸载' if tool.removable else '检查依赖')
 
     def test_confirm_cancel_does_not_start_install(self):
         self.owner.openwrt_backend.snapshot=replace(self.owner.openwrt_snapshot,dependencies=rows('missing'))
@@ -239,3 +239,46 @@ class CommonPageTests(unittest.TestCase):
                     self.assertLess(button.sizeHint().height(),reference.sizeHint().height())
                 reference.deleteLater()
                 self.assertFalse(self.parent.grab().isNull())
+
+
+class SignalCommonDependencyTests(unittest.TestCase):
+    def test_probe_checks_real_modules_and_reports_exact_missing(self):
+        from .openwrt.common_tool_dependencies import check_signal_support
+        manager='modules.capture_services.openwrt.signal_manager.RouterSignalManager'
+        for state,missing in (({'lua':True,'uci':True,'ubus':True,'jsonc':True,'sha256sum':True},()),
+                              ({'lua':True,'uci':False,'ubus':True,'jsonc':False,'sha256sum':True},('libuci-lua','luci-lib-jsonc'))):
+            with patch(manager) as factory:
+                factory.return_value.probe_dependencies.return_value=state
+                item=check_signal_support(NS(run=Mock()))
+                self.assertEqual(item.missing_packages,missing)
+                self.assertEqual(item.state,DependencyState.MISSING if missing else DependencyState.READY)
+
+    def test_probe_timeout_is_unknown_and_cancellation_propagates(self):
+        from .openwrt.common_tool_dependencies import check_signal_support
+        from .openwrt.signal_manager import SignalError
+        with patch('modules.capture_services.openwrt.signal_manager.RouterSignalManager') as factory:
+            factory.return_value.probe_dependencies.side_effect=SignalError('transport','fixture')
+            self.assertEqual(check_signal_support(NS()).state,DependencyState.UNKNOWN)
+            factory.return_value.probe_dependencies.side_effect=SignalError('cancelled','fixture')
+            with self.assertRaises(InterruptedError):check_signal_support(NS())
+
+    def test_signal_uses_existing_installer_instead_of_capture_space_limit(self):
+        manager=OpenWrtDependencyManager(Mock())
+        missing=next(item for item in rows('missing') if item.key=='signal')
+        ready=replace(missing,state=DependencyState.READY,missing_packages=())
+        manager.check=Mock(side_effect=[(missing,),(ready,),(ready,)])
+        manager._install_online=Mock()
+        with patch('modules.capture_services.openwrt.signal_manager.RouterSignalManager') as factory:
+            manager.install_all({'signal':True},None,NS(),None,Event(),include_sftp=False)
+            factory.return_value.install_auto.assert_called_once()
+        manager._install_online.assert_not_called()
+
+    def test_shared_lua_libraries_cannot_be_uninstalled(self):
+        from .openwrt.dependency_manager import _removable_packages
+        from .openwrt.signal_commands import SIGNAL_PACKAGES
+        self.assertFalse(set(SIGNAL_PACKAGES).intersection(_removable_packages()))
+        app=QApplication.instance() or QApplication([])
+        owner=Owner()
+        try:
+            with self.assertRaises(ValueError):owner.dependency_service.uninstall_async({},scope='signal')
+        finally:owner.deleteLater();app.processEvents()

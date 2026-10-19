@@ -454,7 +454,7 @@ class DownloadCheckCoordinator:
                 page._set_status(row_data, STATUS_MANUAL_DECISION)
                 page._append_info(
                     f"{name}：无法可靠判断是否需要更新。当前版本：{current_version}，"
-                    f"网上版本：{latest_version}。请根据软件来源、文件名和实际需要自行决定是否加入队列或下载。",
+                    f"网上版本：{latest_version}。请根据软件来源、文件名和实际需要自行决定是否下载。",
                     level="warning",
                 )
             elif has_update:

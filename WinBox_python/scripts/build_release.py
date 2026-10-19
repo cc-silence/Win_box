@@ -57,13 +57,18 @@ EDITABLE_RESOURCE_DIRS = ["images", "config", "themes", "bin", "user_scripts"]
 # 发布包必须存在的关键文件。新增强依赖资源时同步加到这里。
 REQUIRED_PATHS = [
     PACKAGE_DIR / "WinBox.exe",
+    PACKAGE_DIR / "bin" / "openwrt_signal" / "catalog.json",
     PACKAGE_DIR / "bin" / "router_terminal" / "winbox_terminal.dll",
     PACKAGE_DIR / "bin" / "router_terminal" / "build-manifest.json",
     PACKAGE_DIR / "bin" / "router_terminal" / "kodoterm-LICENSE.txt",
     PACKAGE_DIR / "bin" / "router_terminal" / "libvterm-LICENSE.txt",
     RESOURCES_DIR / "WinBoxScriptHost.exe",
+    RESOURCES_DIR / "WinBoxUpdater.exe",
+    RESOURCES_DIR / "python310.dll",
+    RESOURCES_DIR / "base_library.zip",
     RESOURCES_DIR / "icon.ico",
     PACKAGE_DIR / "config" / "settings.ini",
+    PACKAGE_DIR / "config" / "app_update.json",
     PACKAGE_DIR / "config" / "download.ini",
     PACKAGE_DIR / "config" / "software_items.json",
     PACKAGE_DIR / "config" / "capture" / "openwrt_settings.json",
@@ -215,6 +220,9 @@ def postprocess_package() -> None:
     if not host_src.is_file():
         raise BuildError("缺少 WinBoxScriptHost.exe，无法执行 Python 用户脚本。")
     host_src.replace(host_dst)
+    (PACKAGE_DIR / "WinBoxUpdater.exe").replace(RESOURCES_DIR / "WinBoxUpdater.exe")
+    subprocess.run([str(RESOURCES_DIR / "WinBoxUpdater.exe"), "--self-test"], check=True, timeout=45,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def make_package_paths_portable() -> None:
@@ -442,6 +450,9 @@ def verify_required_paths() -> None:
     verify_no_removed_resources(p.relative_to(PACKAGE_DIR) for p in PACKAGE_DIR.rglob("*"))
     from scripts.native_terminal_assets import verify_native_terminal
     verify_native_terminal(PACKAGE_DIR, ROOT_DIR)
+    from scripts.signal_bundle_assets import verify_signal_bundle_assets
+    signal_bundle = verify_signal_bundle_assets(PACKAGE_DIR, ROOT_DIR)
+    log(f"signal bundle verified: {signal_bundle}")
     log("verify required files")
     missing = [path for path in REQUIRED_PATHS if not path.exists()]
     if missing:

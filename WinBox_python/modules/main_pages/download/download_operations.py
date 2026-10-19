@@ -52,7 +52,6 @@ from .download_status import (
     STATUS_PAUSED,
     STATUS_PROXY_SKIPPED,
     STATUS_READY_DOWNLOAD,
-    STATUS_WAITING,
 )
 from .download_task_status import DownloadTaskStatusCoordinator
 from .multi_file_selection import choose_multi_downloads, is_multi_file_result, selected_multi_downloads
@@ -76,39 +75,7 @@ class DownloadOperationsCoordinator:
 
     # ── 队列操作 ──────────────────────────────────────────
 
-    def queue_single(self, software_id):
-        """将单个软件加入等待队列。保存前一个状态，以便取消队列时恢复。"""
-        page = self._page
-        page._auto_action_coordinator.cancel(software_id)
-        row_data = page.row_by_id.get(software_id)
-        if row_data:
-            # 用户手动入队后即使多文件选择被取消，也不能让已停止的按钮继续显示旧秒数。
-            page._set_status(row_data, row_data.get("status", STATUS_NOT_CHECKED))
-            if not network_channels(row_data, page.config_manager):
-                page._append_info(
-                    blocked_proxy_message(row_data["node"].get("name", "这个软件")),
-                    level="warning",
-                )
-                return
-            if not self._ensure_multi_file_selection(software_id, row_data):
-                return
-            row_data["prev_status"] = row_data.get("status", STATUS_NOT_CHECKED)
-            page._set_status(row_data, STATUS_WAITING)
-            page._append_info(f"{row_data['node'].get('name', '')}：已加入等待队列。", level="success")
 
-    def cancel_queue_single(self, software_id):
-        """将软件移出等待队列，恢复到加入队列前的状态。"""
-        page = self._page
-        row_data = page.row_by_id.get(software_id)
-        if row_data and row_data.get("status") == STATUS_WAITING:
-            prev_status = row_data.pop("prev_status", STATUS_NOT_CHECKED)
-            # 如果在等待期间 aria2 已创建了下载任务，一并取消
-            task = page._download_tasks.pop(software_id, None)
-            if task and page.download_service:
-                page.download_service.cancel(task.gid)
-            page.state_manager.remove(software_id)
-            page._set_status(row_data, prev_status)
-            page._append_info(f"{row_data['node'].get('name', '')}：已取消队列。", level="warning")
 
     def copy_download_link(self, software_id):
         """复制检测出的下载链接到系统剪贴板。"""
@@ -144,16 +111,11 @@ class DownloadOperationsCoordinator:
         page = self._page
         for row_data in self._rows_in_category(category):
             status = row_data.get("status")
-            if status in (STATUS_READY_DOWNLOAD, STATUS_WAITING):
+            if status == STATUS_READY_DOWNLOAD:
                 sid = row_data.get("id", "")
                 if sid:
                     page.download_single(sid)
 
-    def queue_category(self, category):
-        """将指定分类下所有可更新的软件加入等待队列。"""
-        for row_data in self._rows_in_category(category):
-            if row_data.get("status") == STATUS_READY_DOWNLOAD:
-                self.queue_single(row_data.get("id", ""))
 
     # ── 选中项批量操作 ────────────────────────────────────
 
@@ -166,10 +128,12 @@ class DownloadOperationsCoordinator:
         """
         self._page._check_coordinator.check_selected(selected)
 
-    def queue_selected(self, selected):
-        """将所有选中软件加入等待队列。"""
+
+    def download_selected(self, selected):
+        """立即提交选中的可下载项，并发数量继续由下载引擎限制。"""
         for row_data in selected:
-            self.queue_single(row_data.get("id", ""))
+            if row_data.get("status") in (STATUS_READY_DOWNLOAD, STATUS_MANUAL_DECISION):
+                self._page.download_single(row_data.get("id", ""))
 
     def pause_selected(self, selected):
         """暂停所有选中软件的下载任务。"""
@@ -259,14 +223,14 @@ class DownloadOperationsCoordinator:
             pending_ids.append(software_id)
         if page.download_service.is_starting:
             if is_new_pending:
-                page._append_info("下载引擎正在启动，已加入下载等待队列。", level="warning")
+                page._append_info("下载引擎正在启动，就绪后会自动开始下载。", level="warning")
             return False
         # RPC 就绪后会重走 _do_download，因此已有文件仍会再次优先检查。
         if page.download_service.start_async():
             page._append_info("正在启动下载引擎...", level="warning")
         elif is_new_pending:
             # start_async() 在检查 is_starting 后抢先被其他线程调用时也不会重复启动。
-            page._append_info("下载引擎正在启动，已加入下载等待队列。", level="warning")
+            page._append_info("下载引擎正在启动，就绪后会自动开始下载。", level="warning")
         return False
 
     def _do_download(self, software_id, row_data):
@@ -666,9 +630,11 @@ class DownloadOperationsCoordinator:
         options["winbox-network-channel"] = channel.name
         row_data["active_network_channel"] = channel.name
         if channel.name == CHANNEL_DIRECT:
-            options["max-tries"] = "1"
-            options["timeout"] = "20"
-            options["lowest-speed-limit"] = "1K"
+            # 直连仍快速建连，传输阶段允许短暂停顿和慢速。
+            # 重试仅由 aria2 在原任务内执行，调用方保持 max_retries=0，避免次数叠加。
+            options["max-tries"] = "3"
+            options["retry-wait"] = "5"
+            options["lowest-speed-limit"] = "0"
         # 下载脚本可以为单个软件声明 HTTP 请求头，例如 VPN Gate 的 Referer 和浏览器
         # User-Agent。请求头只随当前任务传给 aria2，不写入全局配置，避免污染其他下载。
         check_result = page._check_results.get(row_data.get("id", ""), {})
@@ -744,26 +710,19 @@ class DownloadOperationsCoordinator:
     # ── 批量下载入口 ──────────────────────────────────────
 
     def download_updates(self):
-        """下载等待队列和所有可更新的软件（需人工判断的项不包含在内）。"""
+        """下载所有可更新的软件（需人工判断的项不包含在内）。"""
         page = self._page
         download_rows = [
             r for r in page.rows
-            if r.get("status") in (STATUS_WAITING, STATUS_READY_DOWNLOAD)
+            if r.get("status") == STATUS_READY_DOWNLOAD
             and network_channels(r, page.config_manager)
         ]
         if not download_rows:
             page._append_info("没有可下载的更新。请先检测更新。", level="warning")
             return
-        queued_count = sum(1 for r in download_rows if r.get("status") == STATUS_WAITING)
-        ready_count = sum(1 for r in download_rows if r.get("status") == STATUS_READY_DOWNLOAD)
         for row_data in download_rows:
             page.download_single(row_data["node"].get("id", ""))
-        parts = []
-        if queued_count:
-            parts.append(f"等待队列 {queued_count} 个")
-        if ready_count:
-            parts.append(f"可更新项 {ready_count} 个")
-        page._append_info(f"开始下载 {'，'.join(parts)}。", level="success")
+        page._append_info(f"开始下载 {len(download_rows)} 个可更新项。", level="success")
 
     # ── 暂停 / 恢复 / 取消 ────────────────────────────────
 
@@ -918,20 +877,16 @@ class DownloadOperationsCoordinator:
             page._append_info("没有需要取消的下载任务。", level="warning")
 
     def resume_all(self):
-        """恢复所有等待中和已暂停的下载任务。"""
+        """恢复所有已暂停的下载任务。"""
         page = self._page
         resumed = 0
         for sid, row_data in list(page.row_by_id.items()):
             status = row_data.get("status")
-            if status == STATUS_WAITING:
-                page.download_single(sid)
-                page._append_info(f"{row_data['node'].get('name', '')}：已开始下载", level="success")
-                resumed += 1
-            elif status == STATUS_PAUSED:
+            if status == STATUS_PAUSED:
                 page.resume_single(sid)
                 resumed += 1
         if resumed == 0:
-            page._append_info("没有等待或暂停的下载任务。", level="warning")
+            page._append_info("没有已暂停的下载任务。", level="warning")
 
     # ── 任务状态回调 ──────────────────────────────────────
 

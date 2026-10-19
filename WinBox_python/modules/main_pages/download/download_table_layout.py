@@ -50,11 +50,8 @@ class DownloadTableLayoutManager:
                 page.table.setRowHeight(row, scale.px(40))
         self.apply_default_column_widths()
 
-        right_panel_max_width = scale.px(350)
-        page.right_panel.setMaximumWidth(right_panel_max_width)
-        page.info_panel.setMaximumWidth(right_panel_max_width)
+        page.right_panel.setMinimumWidth(scale.px(220))
         page.info_panel.info_box.setMinimumWidth(scale.px(220))
-        page.info_panel.info_box.setMaximumWidth(right_panel_max_width)
         for button in (
             page.open_dir_btn,
             page.settings_btn,
@@ -73,14 +70,15 @@ class DownloadTableLayoutManager:
         scale = page.scale_manager
         px = scale.px if scale is not None else lambda value: value
         if self._logical_widths is None:
-            self._logical_widths = {0: 220, 1: 75, 2: 75, 3: 220, 4: 70, 5: 70, 6: 250}
+            self._logical_widths = {0: 440, 1: 110, 2: 110, 3: 150, 4: 70, 5: 70, 6: 250}
             self._logical_widths.update(self.load_column_widths())
         widths = {column: px(width) for column, width in self._logical_widths.items()}
         page._applying_column_widths = True
         try:
+            page.table.setColumnHidden(3, True)
             header = page.table.horizontalHeader()
             header.setMinimumSectionSize(px(60))
-            header.set_preferred_widths(widths, {0: px(60), 3: px(60), 6: px(250)})
+            header.set_preferred_widths(widths, {0: px(60), 6: px(250)})
             # 先设置固定列，避免架构/下载方式控件的尺寸测量反过来挤压可调列。
             column_order = (1, 2, 4, 5, 0, 3, 6)
             for column in column_order:
@@ -108,7 +106,8 @@ class DownloadTableLayoutManager:
             return {}
         # 旧版本曾把自动补齐后的宽度写入配置，不能当成用户自定义宽度恢复。
         # 第 4 版保存 100% 逻辑宽度；旧像素宽度可能是自动压缩结果，恢复默认值。
-        if config.get(section, "widths_version", fallback="") != "4":
+        version = config.get(section, "widths_version", fallback="")
+        if version not in {"5", "6", "7"}:
             return {}
         widths = {}
         for column in page._resizable_columns:
@@ -119,6 +118,15 @@ class DownloadTableLayoutManager:
                 continue
             if width >= 40:
                 widths[column] = width
+        if version == "5":
+            try:
+                filename_width = max(40, config.getint(section, "column_3", fallback=150))
+            except ValueError:
+                filename_width = 150
+            widths[0] = widths.get(0, 220) + filename_width
+        if version != "7":
+            # 迁移旧版过窄的软件列，新版用户手动设置的宽度仍原样恢复。
+            widths[0] = max(440, widths.get(0, 440))
         return widths
 
     def schedule_column_width_save(self, logical_index, old_size, new_size):
@@ -147,7 +155,7 @@ class DownloadTableLayoutManager:
         section = "software_download_table"
         if not config.has_section(section):
             config.add_section(section)
-        config.set(section, "widths_version", "4")
+        config.set(section, "widths_version", "7")
         for column in page._resizable_columns:
             if self._logical_widths is not None:
                 config.set(section, f"column_{column}", str(self._logical_widths[column]))

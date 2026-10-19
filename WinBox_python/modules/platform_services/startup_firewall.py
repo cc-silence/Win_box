@@ -10,6 +10,7 @@ from modules.config_manager import BASE_DIR
 from modules.platform_services.windows_firewall import (
     ensure_persistent_allow_rules,
     outbound_is_blocked,
+    persistent_allow_rules_ready,
     remove_persistent_allow_rules,
 )
 
@@ -26,6 +27,10 @@ def startup_network_programs():
     """
 
     candidates = [Path(sys.executable)]
+    if not getattr(sys, 'frozen', False):
+        executable = Path(sys.executable)
+        if executable.name.casefold() in {'python.exe', 'pythonw.exe'}:
+            candidates.extend(executable.with_name(name) for name in ('python.exe', 'pythonw.exe'))
     for resource_dir in (BASE_DIR / "resources", BASE_DIR / "_internal", BASE_DIR):
         host = resource_dir / "WinBoxScriptHost.exe"
         if host.is_file():
@@ -57,10 +62,13 @@ def ensure_startup_firewall_rules():
     with _AUDIT_LOCK:
         if _AUDIT_COMPLETE:
             return ["本进程已完成联网组件防火墙审计"]
+        programs = startup_network_programs()
+        if persistent_allow_rules_ready(programs):
+            _AUDIT_COMPLETE = True
+            return ["全部防火墙规则已验证且未变化，已批量通过，无需重复检查或添加。"]
         if not outbound_is_blocked():
             _AUDIT_COMPLETE = True
             return ["默认出站未阻止，无需创建放行规则"]
-        programs = startup_network_programs()
         if not programs:
             return ["未找到需要检测的联网组件，跳过规则检查"]
         messages = ensure_persistent_allow_rules(programs)

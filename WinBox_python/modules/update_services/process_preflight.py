@@ -6,11 +6,16 @@
 """
 
 import os
+import logging
+import subprocess
 import time
 import zipfile
 from pathlib import Path
 
 from modules.config_manager import resolve_portable_path
+from modules.platform_services.file_occupancy import find_file_holders, FileHolderLookupError
+from modules.update_services.file_inventory import iter_files
+from modules.update_services.package_naming import resolve_rename_source
 from modules.platform_services.process_service import (
     close_processes_by_pids,
     find_processes_holding_file,
@@ -44,8 +49,23 @@ def build_process_close_plan(config):
     只会关闭一次。调用方可用返回结果构造一次确认框。
     """
 
-    running_configured = configured_running_processes(config)
-    locked_files = collect_locked_target_files(config)
+    warnings = []
+    try:
+        running_configured = configured_running_processes(config)
+    except OSError:
+        logging.getLogger("winbox.update").warning("Configured process query failed", exc_info=True)
+        running_configured = []
+        warnings.append("运行进程检查未完成，将继续尝试更新；实际安装或复制失败会另行提示。")
+    try:
+        locked_files = collect_locked_target_files(config)
+    except FileHolderLookupError as exc:
+        logging.getLogger("winbox.update").warning("File occupancy query incomplete", exc_info=True)
+        locked_files = list(exc.holders.items())
+        warnings.append(str(exc))
+    except (OSError, subprocess.SubprocessError):
+        logging.getLogger("winbox.update").warning("File occupancy scan failed", exc_info=True)
+        locked_files = []
+        warnings.append("文件占用扫描未完成，将继续尝试更新；实际安装或复制失败会另行提示。")
     locked_pids, system_names = categorize_holders(locked_files)
     configured_pids = process_pids(running_configured)
     return {
@@ -53,6 +73,7 @@ def build_process_close_plan(config):
         "locked_files": locked_files,
         "all_pids": merge_pids(configured_pids, locked_pids),
         "system_names": system_names,
+        "warnings": warnings,
     }
 
 
@@ -178,21 +199,17 @@ def collect_locked_target_files(config):
             directory = resolve_portable_path(text)
         except Exception:
             continue
-        target_dirs.append(Path(directory))
+        path = Path(os.path.abspath(directory))
+        if path not in target_dirs:
+            target_dirs.append(path)
 
     candidate_files = archive_target_files(config, target_dirs)
     if candidate_files is None:
-        locked = []
-        for directory in target_dirs:
-            locked.extend(find_locked_files(directory))
-        return locked
-
-    locked = []
-    for file_path in candidate_files:
-        locked_item = find_locked_file(file_path)
-        if locked_item:
-            locked.append(locked_item)
-    return locked
+        # 只有完整扫描才合并父子目录；精确归档映射仍保留每个目标根目录。
+        roots = [path for path in target_dirs
+                 if not any(path != other and path.is_relative_to(other) for other in target_dirs)]
+        candidate_files = (item for root in roots if root.is_dir() for item in iter_files(root))
+    return _collect_locked_files(candidate_files)
 
 
 def archive_target_files(config, target_dirs):
@@ -285,7 +302,7 @@ def _configured_existing_files(config, target_dirs):
         source = str(rule.get("source", "") or "").strip() if isinstance(rule, dict) else ""
         if not source:
             continue
-        source_path = resolve_portable_path(source)
+        source_path = resolve_portable_path(resolve_rename_source(source, config.get("_preflight_package_path")))
         if source_path.is_file():
             files.add(source_path)
         new_name = str(rule.get("name", "") or "").strip()
@@ -320,14 +337,20 @@ def find_locked_files(directory):
     if not directory.is_dir():
         return []
 
+    return _collect_locked_files(iter_files(directory))
+
+
+def _collect_locked_files(file_paths):
+    """先探测写入状态，再一次查询全部失败文件；每轮重检重新收集。"""
     locked = []
-    for item in directory.rglob("*"):
-        if not item.is_file():
-            continue
-        locked_item = find_locked_file(item)
-        if locked_item:
-            locked.append(locked_item)
-    return locked
+    for path in file_paths:
+        try:
+            with open(path, "r+b"):
+                pass
+        except OSError:
+            locked.append(str(path))
+    holders = find_file_holders(locked)
+    return [(path, holders[path]) for path in locked]
 
 
 def find_locked_file(file_path):

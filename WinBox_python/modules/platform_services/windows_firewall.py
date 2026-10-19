@@ -17,7 +17,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import platform
+import logging
 import subprocess
 import tempfile
 import time
@@ -28,7 +28,10 @@ from modules.platform_services.local_gpo_firewall import (
     check_rules,
     run_elevated_request,
     startup_rule_name,
+    verified_rules_unchanged,
 )
+
+from modules.platform_services.runtime import is_windows as runtime_is_windows
 
 RULE_GROUP = "WinBox Temporary Network Access"
 
@@ -36,7 +39,7 @@ RULE_GROUP = "WinBox Temporary Network Access"
 def is_windows() -> bool:
     """返回当前是否 Windows 平台。"""
 
-    return platform.system().lower() == "windows"
+    return runtime_is_windows()
 
 
 def outbound_is_blocked() -> bool:
@@ -46,9 +49,11 @@ def outbound_is_blocked() -> bool:
         return False
     try:
         script = (
-            "Get-NetFirewallProfile | "
-            "Where-Object { $_.Enabled -and $_.DefaultOutboundAction -eq 'Block' } | "
-            "Select-Object -First 1 -ExpandProperty Name"
+            "$ErrorActionPreference='Stop'; $policy=New-Object -ComObject HNetCfg.FwPolicy2; "
+            "try { foreach($profile in @(1,2,4)) { "
+            "if($policy.FirewallEnabled($profile) -and $policy.DefaultOutboundAction($profile) -eq 0) { "
+            "Write-Output 'Block'; break } } } finally { "
+            "[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($policy) }"
         )
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-Command", script],
@@ -67,18 +72,8 @@ def outbound_is_blocked() -> bool:
         raise RuntimeError(f"无法检测 Windows 防火墙默认出站策略：{exc}") from exc
 
 
-def ensure_persistent_allow_rules(program_paths, *, owner=STARTUP_OWNER, display_names=None) -> list[str]:
-    """为指定 EXE 创建可跨重启保留的有效出站放行规则。
-
-    参数：program_paths 是需要联网的 EXE 路径列表。
-    返回值：普通用户可读的处理结果；创建失败时消息中包含“失败”。
-    owner 用于隔离启动规则和每个软件下载项；display_names 可指定 gpedit 显示名。
-    副作用：请求 UAC，通过 Python IGroupPolicyObject 服务写 Registry.pol、刷新策略并
-    验证 ActiveStore。不会创建 IPsec 全局端口例外。
-    """
-
-    if not is_windows():
-        return []
+def _persistent_rules(program_paths, display_names=None):
+    """统一校验并生成批量规则，不启动外部进程。"""
     valid_rules = []
     messages = []
     names = list(display_names or [])
@@ -92,19 +87,69 @@ def ensure_persistent_allow_rules(program_paths, *, owner=STARTUP_OWNER, display
             continue
         display_name = names[index] if index < len(names) and str(names[index]).strip() else startup_rule_name(resolved)
         valid_rules.append({"program": resolved, "name": str(display_name)})
+    return valid_rules, messages
+
+
+def persistent_allow_rules_ready(program_paths):
+    """批量复用已验证且未变化的启动规则，避免重启检查进程。"""
+    if not is_windows():
+        return False
+    rules, messages = _persistent_rules(program_paths)
+    if not rules or messages:
+        return False
+    request = {'operation': 'ensure', 'owner': STARTUP_OWNER, 'rules': rules}
+    return bool(check_rules(request).get('success') and verified_rules_unchanged(rules, STARTUP_OWNER))
+
+
+def ensure_persistent_allow_rules(program_paths, *, owner=STARTUP_OWNER, display_names=None, diagnostics=None) -> list[str]:
+    """为指定 EXE 创建可跨重启保留的有效出站放行规则。
+
+    参数：program_paths 是需要联网的 EXE 路径列表。
+    返回值：普通用户可读的处理结果；创建失败时消息中包含“失败”。
+    diagnostics 可接收仅写日志的诊断文本列表，不混入返回的界面消息。
+    owner 用于隔离启动规则和每个软件下载项；display_names 可指定 gpedit 显示名。
+    副作用：请求 UAC，通过 Python IGroupPolicyObject 服务写 Registry.pol、刷新策略并
+    验证 ActiveStore。不会创建 IPsec 全局端口例外。
+    """
+
+    if not is_windows():
+        return []
+    valid_rules, messages = _persistent_rules(program_paths, display_names)
     if not valid_rules:
         return messages
 
     rules = [{"program": str(rule["program"]), "name": rule["name"]} for rule in valid_rules]
     request = {"operation": "ensure", "owner": str(owner), "rules": rules}
-    checked = check_rules(request)
+    checked = check_rules(request) if owner == STARTUP_OWNER else {}
     if checked.get("success"):
-        return messages + ["全部持久防火墙规则已存在于 LocalGPO，跳过 UAC"]
-    result = run_elevated_request(request)
-    if not result.get("success"):
+        if verified_rules_unchanged(valid_rules, str(owner)):
+            return messages + ["全部持久防火墙规则已存在于 LocalGPO，跳过 UAC"]
+    started = time.monotonic()
+    result = (run_elevated_request(request, timeout_ms=150000) if owner == STARTUP_OWNER
+              else run_elevated_request(request))
+    timings = {'request_total': round(time.monotonic() - started, 3), **result.get('timings', {})}
+    labels = {
+        'request_total': '管理员请求总耗时', 'mutex_wait': '等待防火墙锁',
+        'source_read_diff': '读取策略与差异计算', 'source_save': '保存策略',
+        'legacy_policy_cleanup': '清理旧策略', 'active_check': '检查当前生效规则',
+        'policy_refresh': '刷新系统策略', 'legacy_local_cleanup': '清理旧临时规则',
+        'active_verify': '验证策略生效', 'verification_receipt': '保存验证记录',
+    }
+    details = [f"防火墙分步耗时：{labels.get(stage, stage)}={seconds:.3f} 秒"
+               for stage, seconds in timings.items()]
+    if result.get('success'):
+        count = int(result.get('count', len(valid_rules)))
+        deleted = int(result.get('deleted', 0))
+        refreshed = '已刷新' if result.get('refreshed', True) else '无需刷新'
+        details.append(f'防火墙规则处理：新增 {count} 条，清理 {deleted} 条；系统策略{refreshed}。')
+    if diagnostics is not None:
+        diagnostics.extend(details)
+    for detail in details:
+        logging.getLogger('winbox.firewall').info('%s', detail)
+    if not result.get('success'):
         return messages + [f"防火墙规则添加失败：{result.get('error', '未知错误')}"]
-    for rule in valid_rules:
-        messages.append(f"已添加 gpedit 可见的 LocalGPO 防火墙规则：{rule['program']}")
+    messages.extend(str(item) for item in result.get('warnings', []))
+    messages.append('防火墙规则已确认生效。')
     return messages
 
 

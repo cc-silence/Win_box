@@ -194,10 +194,8 @@ host_pyz = PYZ(host_a.pure)
 host_exe = EXE(
     host_pyz,
     host_a.scripts,
-    host_a.binaries,
-    host_a.datas,
     [],
-    exclude_binaries=False,
+    exclude_binaries=True,
     name='WinBoxScriptHost',
     debug=False,
     bootloader_ignore_signals=False,
@@ -211,14 +209,28 @@ host_exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon='icon.ico',
-    contents_directory='resources',
+    contents_directory='.',
+)
+
+updater_a = Analysis(
+    ['scripts/app_update_helper.py'], pathex=[str(SPEC_DIR)], binaries=[],
+    datas=[],
+    hiddenimports=[], excludes=excludes + ['PySide6', 'shiboken6'], noarchive=False,
+)
+updater_pyz = PYZ(updater_a.pure)
+updater_exe = EXE(
+    updater_pyz, updater_a.scripts, updater_a.binaries, updater_a.datas,
+    name='WinBoxUpdater', console=False, upx=True, icon='icon.ico', version=VERSION_INFO,
 )
 
 coll = COLLECT(
     gui_exe,
     host_exe,
+    updater_exe,
     gui_a.binaries,
     gui_a.datas,
+    host_a.binaries,
+    host_a.datas,
     strip=False,
     upx=True,
     upx_exclude=[],

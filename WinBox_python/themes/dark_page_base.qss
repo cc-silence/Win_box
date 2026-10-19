@@ -74,6 +74,11 @@ QComboBox#downloadModeCombo::drop-down {
     background-repeat: no-repeat;
 }
 
+QTableWidget {
+    qproperty-showGrid: true;
+    gridline-color: #252b32;
+}
+
 QTableWidget#softwareDownloadTable,
 QTableWidget#softwareUpdateTable {
     background-color: #181b1f;
@@ -112,6 +117,11 @@ QHeaderView::section {
 QFrame#downloadStatusCell,
 QFrame#updateStatusCell {
     background: transparent;
+}
+
+QFrame#systemCleanupPage QLabel {
+    color: #f4f6f8;
+    font: __BODY_PT__pt "__FONT_FAMILY__";
 }
 
 QLabel#downloadStatusLabel,
@@ -515,3 +525,5 @@ QToolTip {
 
 QProgressBar#taskDialogProgressBar { min-height: 6px; max-height: 6px; border: none; border-radius: 3px; }
 QProgressBar#taskDialogProgressBar::chunk { border-radius: 3px; }
+
+QSplitter#mainPageWorkspace::handle { background: transparent; border: none; image: none; }

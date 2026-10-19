@@ -38,6 +38,8 @@ aria2 下载引擎模块
 """
 
 import time
+import logging
+from collections import OrderedDict
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -45,6 +47,7 @@ from modules.config_manager import DownloadConfigManager
 from .aria2_process import Aria2Process
 from .aria2_rpc_client import Aria2RpcClient
 from .download_task import DownloadTask
+from .range_fallback import STREAM_FLAG, single_stream_options
 from .aria2_poll_coordinator import Aria2PollCoordinator
 from .aria2_task_commands import Aria2TaskCommandService
 
@@ -104,6 +107,7 @@ class Aria2Downloader(QObject):
         self.download_manager = download_manager or DownloadConfigManager()
         self._process_manager = Aria2Process(self.download_manager, self)
         self._rpc = None
+        self._stream_resources = OrderedDict()
         self._tasks = {}             # gid -> DownloadTask
         self._tasks_by_software = {} # software_id -> DownloadTask
         # 任务 RPC 命令和动态限速独立于进程/轮询生命周期，统一由服务层处理。
@@ -238,6 +242,10 @@ class Aria2Downloader(QObject):
                 existing = None
             else:
                 return existing
+
+        options = dict(options or {})
+        if (software_id, url) in self._stream_resources:
+            options.update(single_stream_options())
 
         task = DownloadTask(
             url=url,
@@ -389,6 +397,11 @@ class Aria2Downloader(QObject):
             self.engineError.emit("下载引擎已停止，无法恢复任务。请重新启动下载后再试。")
             return False
         try:
+            if task.options.get(STREAM_FLAG):
+                self._retry_task(task, restart_paused=True)
+                self.taskStatusChanged.emit(task)
+                self._queue_activity_changed()
+                return task.status == "active"
             self._task_commands.resume(self._rpc, task)
             task.status = "active"
             self._rebalance_task_download_limits()
@@ -768,7 +781,26 @@ class Aria2Downloader(QObject):
                     self.taskCompleted.emit(task)
                     self._rebalance_task_download_limits()
                 elif task.status == "error":
-                    if task.retry_count < task.max_retries and not self._is_non_retryable_error(task):
+                    task.engine_diagnostic = self._process_manager.failure_details(task.url, task.created_at)
+                    logging.getLogger("winbox.download").error(
+                        "aria2 gid=%s code=%s received=%s/%s: %s\n%s",
+                        task.gid, task.error_code, task.completed_length, task.total_length,
+                        task.error_message, task.engine_diagnostic or "[no matching engine output captured]",
+                    )
+                    if item.get("_winbox_range_incompatible") and not task.options.get(STREAM_FLAG):
+                        task.options.update(single_stream_options())
+                        key = (task.software_id, task.url)
+                        self._stream_resources[key] = True
+                        self._stream_resources.move_to_end(key)
+                        while len(self._stream_resources) > 256:
+                            self._stream_resources.popitem(last=False)
+                        logging.getLogger("winbox.download").warning(
+                            "%s：服务器不支持分段下载，已自动切换为单连接并从头下载。", task.software_name,
+                        )
+                        task.status = "waiting"
+                        self.taskStatusChanged.emit(task)
+                        self._retry_task(task)
+                    elif task.retry_count < task.max_retries and not self._is_non_retryable_error(task):
                         task.retry_count += 1
                         task.status = "waiting"
                         self.taskStatusChanged.emit(task)
@@ -791,31 +823,36 @@ class Aria2Downloader(QObject):
             self.allTasksCompleted.emit()
             self._schedule_idle_shutdown_if_possible()
 
-    def _retry_task(self, task):
+    def _retry_task(self, task, restart_paused=False):
         """重试失败的任务。"""
         if not self._rpc:
             return
         try:
             self._task_commands.remove(self._rpc, task)
-        except Exception:
-            pass
+        except (ConnectionError, RuntimeError):
+            if restart_paused:
+                raise
         self._remove_task(task.gid)
 
         try:
+            attempt_started = time.monotonic()
             new_gid = self._task_commands.submit(self._rpc, task)
             task.gid = new_gid
             task.status = "active"
             task.error_message = ""
             task.error_code = ""
+            task.engine_diagnostic = ""
             task.completed_length = 0
             task.total_length = 0
             task.download_speed = 0
             task.progress = 0
             task.progress_percent = 0.0
-            task.created_at = time.monotonic()
+            task.created_at = attempt_started
             task.last_progress_at = task.created_at
             task.last_completed_length = 0
             self._tasks[new_gid] = task
+            self._tasks_by_software[task.software_id] = task
+            self._sync_poll_worker_gids()
             self._rebalance_task_download_limits()
             self.taskAdded.emit(task)
         except (ConnectionError, RuntimeError) as exc:

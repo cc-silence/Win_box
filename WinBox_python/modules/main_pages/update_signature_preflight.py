@@ -8,7 +8,7 @@
 """
 
 from modules.common_widgets.common_dialogs import ConfirmDialog, create_themed_confirm_dialog
-from modules.update_services.strategy_executor import StrategyExecutor
+from modules.update_services.signature_verification import RESULT_KEY
 
 
 def confirm_update_signature(package_path, update_config, software_name, parent, stylesheet):
@@ -23,8 +23,12 @@ def confirm_update_signature(package_path, update_config, software_name, parent,
     if not update_config.get("verify_signature"):
         return True, False
 
-    ok, message = StrategyExecutor._verify_signature(package_path, update_config, software_name)
+    result = update_config.get(RESULT_KEY)
+    if not isinstance(result, tuple) or len(result) != 2:
+        return False, False
+    ok, message = result
     if ok:
+        # 正式执行时会再核对文件身份，变化或过期则在后台重验。
         return True, False
 
     warning = f"{message}\n\n是否忽略签名问题，继续更新？"

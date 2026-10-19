@@ -1,6 +1,6 @@
 """软件更新主线程预检控制器。
 
-主要作用：按固定顺序编排开始确认、进程确认、签名验证和目标目录确认。
+主要作用：按固定顺序编排进程确认、签名验证和目标目录确认。
 输入参数：构造时传入 SoftwareUpdatePage；begin() 接收当前行、更新包、配置和策略。
 返回值：begin() 不同步返回结果；预检完成后调用传入的 continuation。
 副作用：会显示主线程模态弹窗、启动进程关闭 worker，并把本次临时配置同步到 row_data。
@@ -8,13 +8,14 @@
 """
 
 import time
+import logging
+from functools import wraps
 
 from PySide6.QtCore import QObject, QThread, Slot
 
 from modules.main_pages.update_confirmations import (
     confirm_firewall_rules,
     confirm_process_close_plan,
-    confirm_update_start,
     _remaining_processes_message,
 )
 from modules.main_pages.update_directory_preflight import confirm_update_target_dirs
@@ -23,6 +24,19 @@ from modules.main_pages.update_process_preflight_worker import UpdateProcessPref
 from modules.main_pages.update_signature_preflight import confirm_update_signature
 from modules.main_pages.update_target_dirs import collect_update_target_dirs
 from modules.dialog_theme import build_current_base_stylesheet
+
+
+def _guard_preflight_result(method):
+    """预检回调异常统一转为失败状态，避免名额永久占用。"""
+    @wraps(method)
+    def guarded(self, software_id, *args):
+        try:
+            return method(self, software_id, *args)
+        except Exception as exc:
+            logging.getLogger('winbox.update').exception('Update preflight callback failed')
+            self._pending_process_preflights.pop(software_id, None)
+            self._page._on_update_finished(software_id, False, f'更新预检失败：{exc}')
+    return guarded
 
 
 class UpdatePreflightController(QObject):
@@ -55,10 +69,9 @@ class UpdatePreflightController(QObject):
             page.scale_manager,
         )
 
-        if not confirm_update_start(software_name, package_path, page, stylesheet):
-            page._append_info(f"{software_name}：已取消更新。", level="warning")
-            return
-
+        update_config.pop("_signature_receipt", None)
+        update_config.pop("_signature_preflight_result", None)
+        update_config["_preflight_software_name"] = software_name
         update_config.pop("_process_preflight_failure", None)
         update_config.pop("_process_preflight_completed", None)
         update_config["_timing_preflight_started_at"] = time.monotonic()
@@ -110,6 +123,7 @@ class UpdatePreflightController(QObject):
         thread.start()
 
     @Slot(str, object)
+    @_guard_preflight_result
     def _on_process_plan_scanned(self, software_id, process_plan):
         """在主线程处理后台扫描结果，并按用户选择继续、取消或关闭进程。
 
@@ -136,6 +150,12 @@ class UpdatePreflightController(QObject):
             page._append_info(f"{software_name}：检查更新前进程失败：{error}", level="warning")
             return
 
+        for warning in process_plan.get("warnings", []):
+            page._append_info(f"{software_name}：{warning}", level="warning")
+
+        for key in ("_signature_receipt", "_signature_preflight_result", "_timing_signature_seconds"):
+            if key in process_plan:
+                update_config[key] = process_plan[key]
         decision = confirm_process_close_plan(process_plan, page, stylesheet)
         if decision == "cancel":
             self._pending_process_preflights.pop(software_id, None)
@@ -205,6 +225,7 @@ class UpdatePreflightController(QObject):
         thread.start()
 
     @Slot(str, bool, object)
+    @_guard_preflight_result
     def _on_process_close_finished(self, software_id, success, final_plan):
         """接收后台关闭结果，并在主线程继续或恢复更新按钮。
 
@@ -224,6 +245,8 @@ class UpdatePreflightController(QObject):
         close_started = update_config.pop("_timing_process_close_started_at", None)
         if close_started is not None:
             update_config["_timing_process_close_seconds"] = max(0.0, time.monotonic() - close_started)
+        for warning in final_plan.get("warnings", []):
+            page._append_info(f"{software_name}：{warning}", level="warning")
         if not success:
             error = str(final_plan.get("error", "") or "").strip()
             message = error or _remaining_processes_message(

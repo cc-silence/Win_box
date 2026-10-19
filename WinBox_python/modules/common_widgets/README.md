@@ -42,6 +42,8 @@
 
 ## CommonComboBox
 
+- 普通下拉框在首次展开或显式调用 `view()` 时才创建弹出列表和代理。未展开时主题仅保存状态；首次显示取当前主题和缩放。多选或自定义列表继续使用 `view()` / `setView()`，不改选择语义。
+
 源码：`modules/common_widgets/combo_box.py`。普通下拉直接替换 `QComboBox`；多选控件继承它，只实现选择数据和事件，不再复制弹出列表绘制。
 
 - 弹出列表尺寸和行间距唯一来源为 `themes/combo_popup.qss`，配色来自 `combo_popup_light.qss` / `combo_popup_dark.qss`。`combo_popup_stylesheet(light)` 同时组合公共复选框片段；下拉框勾选外框约 13px，表格勾选框仍为 16px。
@@ -279,6 +281,7 @@
 - 连接 cancelRequested 到所属任务的取消入口；关闭运行中的弹窗也只请求取消。等待后台真正收尾后调用 finish(success, message='')，不强杀线程。
 - 成功或取消收尾后回收弹窗；失败显示原因及关闭按钮。组件不访问服务、文件或路由器，不创建后台线程。
 - 公共样式键 taskDialogProgressBar 在 light_page_base.qss / dark_page_base.qss；文件传输只保留大小阈值及 MB 文字适配。
+- 组件自行通过 `dialog_theme.task_progress_stylesheet()` 加载同源细条样式，无需依赖父页面样式；主窗口和依赖页入口必须一致。
 
 - TaskProgressDialog.update_stage(message) 用于未知总进度的后台阶段，显示忙碌细条而非虚构百分比；收到有总数的 update_progress 后切回确定进度。
 
@@ -289,3 +292,7 @@
 ## Widget Event Filters
 
 `widget_event_filters.install_widget_event_filter(app, filter, accepts)` 通过原生 QWidget polish 注册现有与后建控件的过滤器，保留平台样式和 QSS。不使用应用级 Python 过滤器，避免 WebEngine 内部对象包装崩溃；弱引用不延长页面生命周期，无定时器或控件缓存。
+
+### 文字与按钮动画性能
+
+`OverflowMarqueeLabel` 使用控件字体绘制，换行测量仅在内容、宽度或字体变化时更新。`SweepButton` 在隐藏时暂停扫光与呼吸动画，重新显示后恢复；业务页不需要另加计时器。

@@ -7,7 +7,9 @@
 调用限制：调用前必须已在主线程完成确认、签名和目标目录预检；本模块禁止创建任何 QWidget/QDialog。
 """
 
-from PySide6.QtCore import QThread
+from functools import partial
+
+from PySide6.QtCore import QThread, Qt
 
 from modules.main_pages.update_worker import UpdateWorker
 
@@ -27,9 +29,10 @@ def start_update_worker(page, row_data):
     worker.finished.connect(page._on_update_finished)
     worker.finished.connect(thread.quit)
     worker.finished.connect(worker.deleteLater)
+    software_id = row_data.get("id")
+    thread.finished.connect(partial(page._on_update_thread_finished, software_id), Qt.QueuedConnection)
     thread.finished.connect(thread.deleteLater)
 
-    software_id = row_data.get("id")
     page._workers[software_id] = worker
     page._threads[software_id] = thread
     thread.start()

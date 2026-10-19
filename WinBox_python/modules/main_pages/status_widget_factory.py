@@ -129,13 +129,11 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
             - pause_single(sid)
             - cancel_single(sid)
             - resume_single(sid)
-            - cancel_queue_single(sid)
             - open_software_dir(rd)
             - retry_with_proxy(sid)
             - download_single(sid)
             - arch_mismatch_switch(rd, arch)
             - arch_mismatch_keep(rd)
-            - queue_single(sid)
             - check_single(sid)
             - check_with_proxy(sid)
             - cancel_check(sid)
@@ -192,25 +190,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         return container
 
     if status == STATUS_WAITING:
-        waiting_btn = SweepButton("等待队列中", table)
-        waiting_btn.setObjectName("downloadStatusLabel")
-        waiting_btn.setCursor(Qt.ArrowCursor)
-        waiting_btn.setToolTip("已加入 aria2 等待队列。达到同时下载上限时会先等待，前面的任务完成后会自动开始。")
-        waiting_btn.set_light_theme(light_theme)
-        waiting_btn.set_guided_mode(True)
-        waiting_btn.setFixedHeight(mini_sz)
-        layout.addWidget(waiting_btn, 1)
-
-        cancel_queue_btn = SweepButton("取消队列", table)
-        cancel_queue_btn.setObjectName("downloadStatusActionButton")
-        cancel_queue_btn.setCursor(Qt.PointingHandCursor)
-        cancel_queue_btn.setToolTip("将软件移出等待队列，回到之前的状态。")
-        cancel_queue_btn.set_light_theme(light_theme)
-        cancel_queue_btn.set_hover_sweep(False)
-        cancel_queue_btn.clicked.connect(
-            lambda checked=False, sid=software_id: callbacks.get("cancel_queue_single", lambda x: None)(sid)
-        )
-        layout.addWidget(cancel_queue_btn)
+        layout.addWidget(status_label("准备下载", status, container, mini_sz), 1)
         layout.addWidget(small_status_button(
             ":/icons/images/icons/cil-x.png", "取消下载",
             container, light_theme, scale_manager,
@@ -421,22 +401,10 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
 
     # 未检测和检测失败状态使用可点击按钮
     if status in (STATUS_READY_DOWNLOAD, STATUS_MANUAL_DECISION):
-        queue_btn = SweepButton("加入队列", table)
-        queue_btn.setObjectName("downloadStatusActionButton")
-        queue_btn.setCursor(Qt.PointingHandCursor)
-        queue_btn.setProperty("downloadStatus", status)
-        queue_btn.set_light_theme(light_theme)
-        queue_btn.set_hover_sweep(False)
         enabled = bool(network_channels(row_data, config_manager))
-        queue_btn.setEnabled(enabled)
-        if not enabled:
-            queue_btn.setToolTip("当前代理开关关闭，代理模式软件不能加入下载队列。")
-        queue_btn.clicked.connect(
-            lambda checked=False, sid=software_id: callbacks.get("queue_single", lambda x: None)(sid)
+        auto_suppressed = bool(row_data.get("_auto_action_suppressed")) or not bool(
+            callbacks.get("auto_download_enabled", True)
         )
-        layout.addWidget(queue_btn)
-
-        auto_suppressed = bool(row_data.get("_auto_action_suppressed"))
         download_btn = SweepButton(
             "下载" if auto_suppressed or not enabled else "下载10s",
             table,
@@ -474,7 +442,6 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         return container
 
     if status == STATUS_DONE:
-        layout.addWidget(status_label("完成", status, container, mini_sz))
         open_dir_btn = SweepButton("打开下载目录", table)
         open_dir_btn.setObjectName("downloadStatusActionButton")
         open_dir_btn.setCursor(Qt.PointingHandCursor)

@@ -40,32 +40,7 @@ if not exist "%ARCHIVE%" (
 for %%i in ("%ARCHIVE%") do set "ARCHIVE_SIZE=%%~zi"
 echo 压缩包大小: %ARCHIVE_SIZE% 字节
 
-:: 检查文件头部（gzip 文件应该以 1F 8B 开头）
-echo 文件头部（十六进制）:
-certutil.exe -encodehex "%ARCHIVE%" "!WINBOX_WORK_DIR!\tor_hex.txt" 4 >nul 2>nul
-if exist "!WINBOX_WORK_DIR!\tor_hex.txt" (
-    for /f "usebackq delims=" %%a in ("!WINBOX_WORK_DIR!\tor_hex.txt") do (
-        echo   %%a
-        goto :HEX_DONE
-    )
-)
-:HEX_DONE
-del /f /q "!WINBOX_WORK_DIR!\tor_hex.txt" >nul 2>nul
-
-:: ===== 列出归档内容 =====
-echo.
-echo 归档内容列表:
-echo --- tar.exe 列表 ---
-tar -tzf "%ARCHIVE%" 2>nul
-if errorlevel 1 (
-    echo tar.exe 不可用，尝试 7z 列表...
-    if defined SEVEN_ZIP (
-        "!SEVEN_ZIP!" l "%ARCHIVE%" 2>nul | findstr /i "tor\|Data\|geoip"
-    ) else (
-        echo 无法列出归档内容。
-        echo 尝试直接解压...
-    )
-)
+rem Extractors validate the archive; avoid a redundant full byte dump and listing.
 
 :: ===== 设置临时目录 =====
 set "EXTRACT_DIR=!WINBOX_WORK_DIR!\tor_kernel"

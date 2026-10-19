@@ -36,3 +36,11 @@ STATUS_TEXT = {
     STATUS_PROXY_SKIPPED: "直连模式，不参与检测",
     STATUS_ARCH_MISMATCH: "架构不匹配",
 }
+
+
+def current_version_display(value):
+    """未知版本只显示统一短文本，不改变版本比较的原始结果。"""
+    text = str(value or "").strip()
+    if text in ("", "--", "unknown", "None", "未知") or text.startswith(("无法", "未检测", "检测失败", "未找到")):
+        return "未知"
+    return text

@@ -4,6 +4,7 @@ import re
 
 from .command_runner import require_command_completion
 from .models import DependencyInfo, DependencyState
+from .signal_commands import SIGNAL_PACKAGES
 
 
 @dataclass(frozen=True)
@@ -13,6 +14,12 @@ class CommonTool:
     package: str
     description: str
     command: str = ''
+    packages: tuple = ()
+    removable: bool = True
+
+    @property
+    def package_names(self):
+        return self.packages or (self.package,)
 
 
 TOOLS = (
@@ -21,6 +28,7 @@ TOOLS = (
     CommonTool('luci_commands', '网页自定义命令', 'luci-app-commands', '在路由器网页中保存并执行命令，不是交互式终端。命令权限较高，请仅保存可信命令。'),
     CommonTool('luci_base_zh', '网页简体中文', 'luci-i18n-base-zh-cn', '路由器网页基础功能的简体中文翻译，不改变 WinBox 的语言。'),
     CommonTool('luci_commands_zh', '自定义命令简体中文', 'luci-i18n-commands-zh-cn', '路由器网页“自定义命令”的简体中文翻译；安装时可能连带安装该功能。'),
+    CommonTool('signal', '信号管理', ', '.join(SIGNAL_PACKAGES), '用于读取路由器无线配置与运行状态。Lua 组件可能被网页管理等其他功能共用，此处仅安装和检查，不提供一键卸载。', packages=SIGNAL_PACKAGES, removable=False),
 )
 TOOL_BY_KEY = {tool.key: tool for tool in TOOLS}
 TOOL_KEYS = frozenset(TOOL_BY_KEY)
@@ -31,7 +39,7 @@ def check_tools(runner, keys, cancel_event=None):
     tools = tuple(tool for tool in TOOLS if tool.key in keys)
     packages = None
     package_error = ''
-    if any(not tool.command for tool in tools):
+    if any(not tool.command and tool.key != 'signal' for tool in tools):
         try:
             result = runner.run('dependency_common_packages',
                 "if command -v opkg >/dev/null 2>&1; then printf '__OPKG__\\n'; opkg list-installed && printf '__PACKAGES_END__\\n'; "
@@ -55,6 +63,9 @@ def check_tools(runner, keys, cancel_event=None):
             package_error = '软件包检测失败：' + type(exc).__name__
     rows = []
     for tool in tools:
+        if tool.key == 'signal':
+            rows.append(check_signal_support(runner, cancel_event))
+            continue
         state = DependencyState.UNKNOWN
         detail = package_error
         if tool.command:
@@ -78,6 +89,24 @@ def check_tools(runner, keys, cancel_event=None):
         rows.append(DependencyInfo(tool.key, tool.title, state,
             (tool.package,) if state == DependencyState.MISSING else (), detail))
     return tuple(rows)
+
+
+def check_signal_support(runner, cancel_event=None):
+    """复用信号管理探针，确认 Lua 模块实际可加载；不改无线配置。"""
+    from .signal_manager import RouterSignalManager, SignalError
+    tool = TOOL_BY_KEY['signal']
+    try:
+        probe = RouterSignalManager(runner).probe_dependencies(cancel_event)
+        missing = tuple(package for flag, package in zip(('lua','uci','ubus','jsonc'), SIGNAL_PACKAGES) if not probe[flag])
+        state = DependencyState.MISSING if missing else DependencyState.READY if probe['sha256sum'] else DependencyState.UNKNOWN
+        detail = '缺少：' + '、'.join(missing) if missing else '实际功能检测通过' if probe['sha256sum'] else '缺少系统 sha256sum 工具，请检查固件'
+        return DependencyInfo(tool.key, tool.title, state, missing, detail)
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        if isinstance(exc, SignalError) and exc.code == 'cancelled':raise InterruptedError(str(exc)) from exc
+        _propagate_disconnect_or_cancel(runner, cancel_event)
+        return DependencyInfo(tool.key, tool.title, DependencyState.UNKNOWN, detail='信号管理依赖检测失败：' + type(exc).__name__)
 
 
 def _propagate_disconnect_or_cancel(runner, cancel_event):

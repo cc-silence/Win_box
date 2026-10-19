@@ -9,7 +9,8 @@
 
 from dataclasses import dataclass
 
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
 
 from modules.ui_layout import apply_page_content_margins
 
@@ -26,6 +27,7 @@ class MainPageWorkspace:
     left_layout: QVBoxLayout
     right_layout: QVBoxLayout
     right_panel: QWidget
+    splitter: QSplitter
 
 
 def create_main_page_workspace(page):
@@ -39,8 +41,10 @@ def create_main_page_workspace(page):
     apply_page_content_margins(root_layout)
     root_layout.setSpacing(5)
 
-    content_area = QHBoxLayout()
-    content_area.setSpacing(5)
+    content_area = QSplitter(Qt.Horizontal, page)
+    content_area.setObjectName("mainPageWorkspace")
+    content_area.setChildrenCollapsible(False)
+    content_area.setHandleWidth(5)
 
     left_panel = QWidget(page)
     left_layout = QVBoxLayout(left_panel)
@@ -52,8 +56,14 @@ def create_main_page_workspace(page):
     right_layout.setContentsMargins(0, 0, 0, 0)
     right_layout.setSpacing(5)
 
-    content_area.addWidget(left_panel, 3)
-    content_area.addWidget(right_panel, 1)
-    root_layout.addLayout(content_area, 1)
+    left_panel.setMinimumWidth(240)
+    right_panel.setMinimumWidth(220)
+    content_area.addWidget(left_panel)
+    content_area.addWidget(right_panel)
+    content_area.setStretchFactor(0, 1)
+    content_area.setStretchFactor(1, 0)
+    content_area.setSizes([1050, 350])
+    content_area.handle(1).setCursor(Qt.SplitHCursor)
+    root_layout.addWidget(content_area, 1)
 
-    return MainPageWorkspace(root_layout, left_layout, right_layout, right_panel)
+    return MainPageWorkspace(root_layout, left_layout, right_layout, right_panel, content_area)

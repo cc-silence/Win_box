@@ -22,19 +22,20 @@ import tempfile
 from pathlib import Path
 
 from modules.platform_services.process_service import kill_process_by_pid
-from modules.platform_services.windows_uac import run_elevated
+from modules.platform_services.update_elevation import run_elevated_update as run_elevated
+from modules.platform_services.runtime import windowless_worker_executable
 
 
 KILL_PROCESSES_ARG = "--kill-processes"
 
 
 def run_elevated_pid_kill(pids: list) -> tuple[bool, int]:
-    """普通进程通过 UAC 启动隐藏入口批量结束进程，返回是否启动成功。
+    """通过共享管理员授权启动隐藏入口批量结束进程，返回是否启动成功。
 
     参数：pids 是更新预检阶段已列出并经用户确认的进程 ID 列表。
     返回值：(成功结束进程数信息)。首个值是是否成功启动提权入口并完成操作；
     后续真实关闭结果仍由调用方重新枚举进程确认，不依赖退出码。
-    副作用：会弹一次 UAC；提权进程以管理员权限强制结束这些 PID。
+    副作用：首次需要时申请 UAC，后续复用授权；提权进程以管理员权限强制结束这些 PID。
     """
 
     normalized = []
@@ -82,22 +83,20 @@ def _launch_hidden_worker(pids: list[int]) -> tuple[bool, int]:
 
     参数：pids 是已归一化的进程 ID 列表。
     返回值：(启动并完成返回 True 且退出码 0，否则 False, 退出码)。
-    副作用：会弹一次 UAC 确认框。
+    副作用：首次需要时申请 UAC，后续复用同一授权。
     """
 
+    executable = windowless_worker_executable()
     temp_root = Path(tempfile.mkdtemp(prefix="winbox-kill-"))
     request_path = temp_root / "request.json"
     result_path = temp_root / "result.json"
     _write_json(request_path, {"pids": pids})
     if getattr(sys, "frozen", False):
         # 打包后提权运行 windowed 的 WinBox.exe 本体，无控制台、不弹 cmd 窗口。
-        executable = Path(sys.executable)
         arguments = subprocess.list2cmdline([KILL_PROCESSES_ARG, str(request_path), str(result_path)])
         workdir = executable.parent
     else:
-        # 源码环境：提权跑 python 执行 main.py 的隐藏分支（开发期会闪一下控制台，
-        # 打包后的发布版本不受影响）。
-        executable = Path(sys.executable)
+        # 源码也使用无控制台宿主，进入同一 main.py 后台分支。
         main_path = Path(__file__).resolve().parents[2] / "main.py"
         arguments = subprocess.list2cmdline(
             [str(main_path), KILL_PROCESSES_ARG, str(request_path), str(result_path)]

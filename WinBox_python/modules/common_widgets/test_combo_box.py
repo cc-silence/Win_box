@@ -79,5 +79,53 @@ class CommonComboTests(unittest.TestCase):
         self.assertIsInstance(common.view().itemDelegate(), ComboPopupDelegate)
 
 
+class LazyComboTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+
+    def test_unused_popup_is_not_created_or_styled(self):
+        from PySide6.QtWidgets import QAbstractItemView
+        combo=CommonComboBox();combo.addItems(["Alpha","Beta"])
+        for light in (False,True,False):combo.set_light_theme(light)
+        self.assertEqual(combo.findChildren(QAbstractItemView),[])
+        self.assertIsNone(combo._popup_view)
+        self.assertFalse(hasattr(combo,"_popup_stylesheet"))
+        view=combo.view()
+        self.assertIs(view,combo.view())
+        self.assertIsInstance(view.itemDelegate(),ComboPopupDelegate)
+        self.assertTrue(view.styleSheet())
+        combo.deleteLater();self.app.sendPostedEvents(None,QEvent.DeferredDelete)
+
+    def test_unused_popup_skips_theme_parsing_until_first_use(self):
+        from unittest.mock import patch
+        combo=CommonComboBox()
+        with patch('modules.common_widgets.combo_box.detect_light_theme',side_effect=AssertionError('unused popup')):
+            combo.changeEvent(QEvent(QEvent.StyleChange))
+            combo.changeEvent(QEvent(QEvent.PaletteChange))
+        with patch('modules.common_widgets.combo_box.detect_light_theme',return_value=True):
+            combo.view()
+        self.assertTrue(combo._popup_light)
+        combo.deleteLater();self.app.sendPostedEvents(None,QEvent.DeferredDelete)
+
+    def test_custom_view_preserves_model_and_current_selection(self):
+        from PySide6.QtWidgets import QListView
+        combo=CommonComboBox();combo.addItems(["Alpha","Beta"]);combo.setCurrentIndex(1)
+        custom=QListView();combo.setView(custom)
+        self.assertIs(combo.view(),custom)
+        self.assertEqual(combo.currentText(),"Beta")
+        self.assertIsInstance(custom.itemDelegate(),ComboPopupDelegate)
+        combo.deleteLater();self.app.sendPostedEvents(None,QEvent.DeferredDelete)
+
+    def test_reopen_reuses_one_view_and_delegate(self):
+        combo=CommonComboBox();combo.addItems(["Alpha","Beta"])
+        combo.show();combo.showPopup();self.app.processEvents()
+        view=combo.view();delegate=view.itemDelegate();combo.hidePopup()
+        for _ in range(10):
+            combo.showPopup();self.app.processEvents();combo.hidePopup()
+            self.assertIs(combo.view(),view)
+            self.assertIs(combo.view().itemDelegate(),delegate)
+        self.assertEqual(len(view.findChildren(ComboPopupDelegate)),1)
+        combo.close();combo.deleteLater();self.app.sendPostedEvents(None,QEvent.DeferredDelete)
+
 if __name__ == "__main__":
     unittest.main()

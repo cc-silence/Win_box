@@ -47,6 +47,7 @@ from modules.version_services.script_output import (
     parse_script_output,
 )
 from scripts.python_script_host import build_python_script_command
+from modules.platform_services.runtime import background_script_command, background_script_options
 
 
 class ScriptRunner(QObject):
@@ -341,12 +342,12 @@ class ScriptRunner(QObject):
         try:
             extra_args = ["--arch", arch] if arch else None
             result = subprocess.run(
-                build_python_script_command(path, extra_args=extra_args),
+                background_script_command(build_python_script_command(path, extra_args=extra_args)),
                 capture_output=True, text=True,
                 timeout=timeout_ms / 1000, encoding="utf-8", errors="replace",
                 cwd=str(path.parent),
                 env=env,
-                creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                **background_script_options(),
             )
             stdout = (result.stdout or "").strip()
             if result.returncode != 0:
@@ -377,7 +378,7 @@ class ScriptRunner(QObject):
                 timeout=timeout_ms / 1000, encoding="utf-8", errors="replace",
                 cwd=str(path.parent),
                 env=env,
-                creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                **background_script_options(),
             )
             stdout = (result.stdout or "").strip()
             if result.returncode != 0:

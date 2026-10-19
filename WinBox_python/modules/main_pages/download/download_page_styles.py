@@ -7,6 +7,7 @@
 from pathlib import Path
 
 from PySide6.QtWidgets import QToolButton
+from PySide6.QtGui import QPalette
 
 from modules.config_manager import BASE_DIR
 from modules.icon_utils import generate_dark_icon_file, get_theme_icon
@@ -53,9 +54,11 @@ class DownloadPageStyleManager:
                 BASE_DIR / "images" / "icons" / "dark",
             )
             arrow_url = str(Path(dark_arrow_path).resolve()).replace("\\", "/")
-            page.setStyleSheet(light_base_page_stylesheet(arrow_url, page.scale_manager))
+            stylesheet = light_base_page_stylesheet(arrow_url, page.scale_manager)
         else:
-            page.setStyleSheet(dark_base_page_stylesheet(page.scale_manager))
+            stylesheet = dark_base_page_stylesheet(page.scale_manager)
+        if page.styleSheet() != stylesheet:
+            page.setStyleSheet(stylesheet)
         for target_name in ("downloadMiniButton", "downloadToolButton"):
             for btn in page.findChildren(QToolButton, target_name):
                 icon_path = btn.property("iconPath")
@@ -69,3 +72,7 @@ class DownloadPageStyleManager:
                 page.light_theme,
             ))
         page.info_panel.refresh_font()
+        from modules.common_widgets.overflow_marquee_label import OverflowMarqueeLabel
+        for label in page.table.findChildren(OverflowMarqueeLabel):
+            label.setFont(page.table.font())
+            label.setTextColor(page.table.palette().color(QPalette.Text))

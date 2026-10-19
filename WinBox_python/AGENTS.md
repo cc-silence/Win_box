@@ -54,6 +54,7 @@
 
 - 主线程只负责界面和交互；下载、检测、脚本、外部工具与其他耗时操作放到后台，通过 Qt signal 或线程安全机制更新 UI。
 - 后台任务必须具备超时、取消、异常捕获和最终清理；禁止工作线程创建 QWidget/QDialog，禁止把 `QThread.terminate()` 当正常停止方式。
+- 版本检测和下载链接解析脚本统一经 `ScriptRunner` 启动；其 Python/BAT 入口必须配对使用平台层 `background_script_command()` / `background_script_options()`，从创建时就隐藏控制台，让普通 curl、cmd、PowerShell 子进程继承。不逐个脚本补窗口参数，不用定时器事后隐藏窗口。新检测脚本不得主动创建可见控制台；回归包含故意不写隐藏参数的多级子进程。安装、更新和 GUI 启动策略保持独立，不套用此规则。
 - 页面释放不能误停仍由常驻服务管理的任务；常驻对象应有明确所有权，页面销毁时断开订阅并清理无用缓存。
 - 失败日志记录软件/资源、动作、执行模式、原因和建议；详细异常写日志，界面提示给普通用户阅读。成功流程不写无意义流水账。
 
@@ -113,3 +114,16 @@ POST: 更新后删除 → 额外复制 → 重命名 → 快捷方式 → 添加
 - 调用 `ensure_persistent_allow_rules()` / `remove_persistent_allow_rules()` 时使用稳定且唯一的 owner、解析后的绝对路径，并确认 EXE 存在。
 - 防火墙修改需验证策略源、`gpupdate`、ActiveStore、UAC 取消/超时和旧规则清理。
 - 发布包不依赖旧版外置 PowerShell helper。
+
+## WinBox 自身更新发布（固定流程）
+
+- 用户说“发布 WinBox 更新”或在 WinBox 更新上下文中说“发布”，指递增版本、构建完整 ZIP、校验、签名并发布到下述 Cloudflare 服务，不是 Git 提交或 GitHub 推送。
+- 在 WinBox_python 目录使用唯一日常入口：`python scripts/release_app_update.py --notes-file <UTF-8更新说明文件>`。先整理本次真实改动，不伪造历史说明。
+- 同次失败重试加 `--resume`，沿用 `build/app-update-logs/active-release.json` 分配的版本；`--build-only` 只生成并验证本地包。已校验的包可用 `python scripts/publish_app_update.py publish --descriptor <dist/*.release.json> --notes-file <说明文件>` 继续上传，不为网络重试重新打包或升版。
+- 发布目标：R2 桶 `winbox-updates`；Worker `winbox-updates`；客户端入口 `https://winbox-updates.winbox-update-gateway.workers.dev/manifest`。地址配置以 `config/app_update.json` 和 `infra/update_gateway/wrangler.json` 为准，改网关需同步清单内的签名地址。
+- 签名私钥和 R2 访问密钥存在 Windows 凭据管理器 `WinBox/Publisher/`，通过 `modules/platform_services/publisher_credentials.py` 读取。仅检查是否存在，禁止将密钥写入聊天、命令参数、日志或仓库。换电脑需恢复原凭据，不得自行换签名私钥。
+- 发布器从线上已验签目录承接历史、文件基线和删除集合；完成文件上传与回读指纹校验后才条件切换线上清单。不手工覆盖 R2 同名发布物，不同内容不得沿用已发布版本号。
+- 客户端只替换目录清单中变化的官方文件。`config`、用户数据和用户自行添加的文件不在覆盖范围；新设置按版本只补缺失值，不覆盖用户旧值。自定义修改冲突必须显示并停止安装，替换与配置迁移失败必须回滚。
+- 交付时核对签名清单、历史目录和线上下载，给出 ZIP 绝对路径、大小和实际验证结果；网关只在路由或实现有变化时运行 `python scripts/publish_app_update.py deploy`。
+
+- 仅发布脚本修复时使用同一入口：`python scripts/release_app_update.py --scripts-only --script user_scripts/<相对路径> --notes-file <UTF-8说明>`，多个依赖逐个加 `--script`。仅提高资源批次，不递增 APP_VERSION、不重打主程序，不生成假冒新程序版本的整包。必须显式指定发布路径，不把开发者的整个 user_scripts 当成待发布变化。

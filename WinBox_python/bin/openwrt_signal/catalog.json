@@ -1,0 +1,3151 @@
+{
+  "schema_version": 1,
+  "purpose": "signal-management",
+  "profiles": [
+    {
+      "version": "21.02.1",
+      "architecture": "aarch64_cortex-a53",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.15-2",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libjson-c5_0.15-2_aarch64_cortex-a53.ipk",
+          "sha256": "437842ff212d993f837be39a74b1c7590af2a1e387cfa40946bcae5bb896b4aa",
+          "size": 29929,
+          "installed_size": 29166,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base/libjson-c5_0.15-2_aarch64_cortex-a53.ipk",
+          "blob": "objects/437842ff212d993f837be39a74b1c7590af2a1e387cfa40946bcae5bb896b4aa/libjson-c5_0.15-2_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-9",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "liblua5.1.5_5.1.5-9_aarch64_cortex-a53.ipk",
+          "sha256": "433b1fe5efd32c7da291c99764b7f0d10930063e74a2071a0875aab0fa118b9a",
+          "size": 78854,
+          "installed_size": 77961,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base/liblua5.1.5_5.1.5-9_aarch64_cortex-a53.ipk",
+          "blob": "objects/433b1fe5efd32c7da291c99764b7f0d10930063e74a2071a0875aab0fa118b9a/liblua5.1.5_5.1.5-9_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubox20210516",
+          "version": "2021-05-16-b14c4688-2",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubox20210516_2021-05-16-b14c4688-2_aarch64_cortex-a53.ipk",
+          "sha256": "8b0009174855b57ecb4ec2aefeb80ea289df836dbe29d15ddcc91742fb3c4b45",
+          "size": 25009,
+          "installed_size": 24311,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base/libubox20210516_2021-05-16-b14c4688-2_aarch64_cortex-a53.ipk",
+          "blob": "objects/8b0009174855b57ecb4ec2aefeb80ea289df836dbe29d15ddcc91742fb3c4b45/libubox20210516_2021-05-16-b14c4688-2_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2021-06-30-4fc532c8-2",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubus-lua_2021-06-30-4fc532c8-2_aarch64_cortex-a53.ipk",
+          "sha256": "675b51cbbc05c07ee3dcbb6fadde51d49e07ceb8812016289af574e64550c664",
+          "size": 8064,
+          "installed_size": 7276,
+          "depends": [
+            "libc",
+            "libubus20210630",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base/libubus-lua_2021-06-30-4fc532c8-2_aarch64_cortex-a53.ipk",
+          "blob": "objects/675b51cbbc05c07ee3dcbb6fadde51d49e07ceb8812016289af574e64550c664/libubus-lua_2021-06-30-4fc532c8-2_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubus20210630",
+          "version": "2021-06-30-4fc532c8-2",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubus20210630_2021-06-30-4fc532c8-2_aarch64_cortex-a53.ipk",
+          "sha256": "38cefc890aebc740c2175658d35acfd72f351a1afee1f8516d06ca718495f97e",
+          "size": 12334,
+          "installed_size": 11546,
+          "depends": [
+            "libc",
+            "libubox20210516"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base/libubus20210630_2021-06-30-4fc532c8-2_aarch64_cortex-a53.ipk",
+          "blob": "objects/38cefc890aebc740c2175658d35acfd72f351a1afee1f8516d06ca718495f97e/libubus20210630_2021-06-30-4fc532c8-2_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2021-04-14-4b3db117-5",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libuci-lua_2021-04-14-4b3db117-5_aarch64_cortex-a53.ipk",
+          "sha256": "a65eef8aa65392abe4e2ee80d17bb848843d45030d1109ccf4eb433e70751bb5",
+          "size": 8074,
+          "installed_size": 7295,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base/libuci-lua_2021-04-14-4b3db117-5_aarch64_cortex-a53.ipk",
+          "blob": "objects/a65eef8aa65392abe4e2ee80d17bb848843d45030d1109ccf4eb433e70751bb5/libuci-lua_2021-04-14-4b3db117-5_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2021-04-14-4b3db117-5",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libuci20130104_2021-04-14-4b3db117-5_aarch64_cortex-a53.ipk",
+          "sha256": "eb38af7406efb4a733894830290ff71b8d9d7490ba254e697966f660f5072190",
+          "size": 18951,
+          "installed_size": 18171,
+          "depends": [
+            "libc",
+            "libubox20210516"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base/libuci20130104_2021-04-14-4b3db117-5_aarch64_cortex-a53.ipk",
+          "blob": "objects/eb38af7406efb4a733894830290ff71b8d9d7490ba254e697966f660f5072190/libuci20130104_2021-04-14-4b3db117-5_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-9",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "lua_5.1.5-9_aarch64_cortex-a53.ipk",
+          "sha256": "735d3c719dacc1145bc75c9a4d293dce28caf962bb4fe9d7ab609923caf5d2c7",
+          "size": 5915,
+          "installed_size": 5053,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/base/lua_5.1.5-9_aarch64_cortex-a53.ipk",
+          "blob": "objects/735d3c719dacc1145bc75c9a4d293dce28caf962bb4fe9d7ab609923caf5d2c7/lua_5.1.5-9_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-22.097.61937-bc85ba5",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "luci-lib-jsonc_git-22.097.61937-bc85ba5_aarch64_cortex-a53.ipk",
+          "sha256": "01800e0d56f89f27110a4a7cb3594648015dd8689c4d52dd8bc3875c1e45bbb9",
+          "size": 5239,
+          "installed_size": 4397,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/luci",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/aarch64_cortex-a53/luci/luci-lib-jsonc_git-22.097.61937-bc85ba5_aarch64_cortex-a53.ipk",
+          "blob": "objects/01800e0d56f89f27110a4a7cb3594648015dd8689c4d52dd8bc3875c1e45bbb9/luci-lib-jsonc_git-22.097.61937-bc85ba5_aarch64_cortex-a53.ipk"
+        }
+      ]
+    },
+    {
+      "version": "21.02.1",
+      "architecture": "arm_cortex-a9",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.15-2",
+          "architecture": "arm_cortex-a9",
+          "filename": "libjson-c5_0.15-2_arm_cortex-a9.ipk",
+          "sha256": "8e635b8c4099380eddb945dec33dad46e21533124a18b0e2937a391189c5948e",
+          "size": 24080,
+          "installed_size": 23332,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base/libjson-c5_0.15-2_arm_cortex-a9.ipk",
+          "blob": "objects/8e635b8c4099380eddb945dec33dad46e21533124a18b0e2937a391189c5948e/libjson-c5_0.15-2_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-9",
+          "architecture": "arm_cortex-a9",
+          "filename": "liblua5.1.5_5.1.5-9_arm_cortex-a9.ipk",
+          "sha256": "536f8772e9bbecb023f134511967812ef25caa247dc1b7b754b267d211a3796b",
+          "size": 61537,
+          "installed_size": 60870,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base/liblua5.1.5_5.1.5-9_arm_cortex-a9.ipk",
+          "blob": "objects/536f8772e9bbecb023f134511967812ef25caa247dc1b7b754b267d211a3796b/liblua5.1.5_5.1.5-9_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubox20210516",
+          "version": "2021-05-16-b14c4688-2",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubox20210516_2021-05-16-b14c4688-2_arm_cortex-a9.ipk",
+          "sha256": "56e4af7ff19829b53653c07ee97d4da7f1824ff954d3dd2f5b9d4a0b3a6c7bcd",
+          "size": 19189,
+          "installed_size": 18411,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base/libubox20210516_2021-05-16-b14c4688-2_arm_cortex-a9.ipk",
+          "blob": "objects/56e4af7ff19829b53653c07ee97d4da7f1824ff954d3dd2f5b9d4a0b3a6c7bcd/libubox20210516_2021-05-16-b14c4688-2_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2021-06-30-4fc532c8-2",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus-lua_2021-06-30-4fc532c8-2_arm_cortex-a9.ipk",
+          "sha256": "0ea06b9eff5381f54f85515c07c3ffb6eaf78ea6bc65d8419e81fc5123fc7297",
+          "size": 6977,
+          "installed_size": 6159,
+          "depends": [
+            "libc",
+            "libubus20210630",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base/libubus-lua_2021-06-30-4fc532c8-2_arm_cortex-a9.ipk",
+          "blob": "objects/0ea06b9eff5381f54f85515c07c3ffb6eaf78ea6bc65d8419e81fc5123fc7297/libubus-lua_2021-06-30-4fc532c8-2_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus20210630",
+          "version": "2021-06-30-4fc532c8-2",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus20210630_2021-06-30-4fc532c8-2_arm_cortex-a9.ipk",
+          "sha256": "ae3cdc8b922ca18834d65db4b4bbe0e8c2c23158b15b28328eb33f0215d731a6",
+          "size": 9658,
+          "installed_size": 8864,
+          "depends": [
+            "libc",
+            "libubox20210516"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base/libubus20210630_2021-06-30-4fc532c8-2_arm_cortex-a9.ipk",
+          "blob": "objects/ae3cdc8b922ca18834d65db4b4bbe0e8c2c23158b15b28328eb33f0215d731a6/libubus20210630_2021-06-30-4fc532c8-2_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2021-04-14-4b3db117-5",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci-lua_2021-04-14-4b3db117-5_arm_cortex-a9.ipk",
+          "sha256": "e04d15b0722b56e7f9b213c7c50585141e0241fea4383dcfdabd774b5e6f85cd",
+          "size": 6291,
+          "installed_size": 5586,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base/libuci-lua_2021-04-14-4b3db117-5_arm_cortex-a9.ipk",
+          "blob": "objects/e04d15b0722b56e7f9b213c7c50585141e0241fea4383dcfdabd774b5e6f85cd/libuci-lua_2021-04-14-4b3db117-5_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2021-04-14-4b3db117-5",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci20130104_2021-04-14-4b3db117-5_arm_cortex-a9.ipk",
+          "sha256": "be0dd5c9ad02c0a831fa7bf167e3b4bf904483212a1f7bc55d0d2976b6d8b665",
+          "size": 15722,
+          "installed_size": 14946,
+          "depends": [
+            "libc",
+            "libubox20210516"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base/libuci20130104_2021-04-14-4b3db117-5_arm_cortex-a9.ipk",
+          "blob": "objects/be0dd5c9ad02c0a831fa7bf167e3b4bf904483212a1f7bc55d0d2976b6d8b665/libuci20130104_2021-04-14-4b3db117-5_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-9",
+          "architecture": "arm_cortex-a9",
+          "filename": "lua_5.1.5-9_arm_cortex-a9.ipk",
+          "sha256": "cca82a884471d32657d4dd7aefd9101ce98a38c336bd5df17277f60be086e0b1",
+          "size": 5371,
+          "installed_size": 4554,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/base/lua_5.1.5-9_arm_cortex-a9.ipk",
+          "blob": "objects/cca82a884471d32657d4dd7aefd9101ce98a38c336bd5df17277f60be086e0b1/lua_5.1.5-9_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-22.097.61937-bc85ba5",
+          "architecture": "arm_cortex-a9",
+          "filename": "luci-lib-jsonc_git-22.097.61937-bc85ba5_arm_cortex-a9.ipk",
+          "sha256": "3ba8aa0ad0cb927c0c3ac68fbb3e953ad093e4165d8507ada027403c95b688f7",
+          "size": 4633,
+          "installed_size": 3796,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/luci",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/arm_cortex-a9/luci/luci-lib-jsonc_git-22.097.61937-bc85ba5_arm_cortex-a9.ipk",
+          "blob": "objects/3ba8aa0ad0cb927c0c3ac68fbb3e953ad093e4165d8507ada027403c95b688f7/luci-lib-jsonc_git-22.097.61937-bc85ba5_arm_cortex-a9.ipk"
+        }
+      ]
+    },
+    {
+      "version": "21.02.1",
+      "architecture": "mips_24kc",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.15-2",
+          "architecture": "mips_24kc",
+          "filename": "libjson-c5_0.15-2_mips_24kc.ipk",
+          "sha256": "8b453f7deced49a9a46f8f540618822f4daf93f7c7bbf399b1851f5ae6877b63",
+          "size": 22967,
+          "installed_size": 22173,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base/libjson-c5_0.15-2_mips_24kc.ipk",
+          "blob": "objects/8b453f7deced49a9a46f8f540618822f4daf93f7c7bbf399b1851f5ae6877b63/libjson-c5_0.15-2_mips_24kc.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-9",
+          "architecture": "mips_24kc",
+          "filename": "liblua5.1.5_5.1.5-9_mips_24kc.ipk",
+          "sha256": "8a160c321c29092644130ee4cc6c71811db2e565bc99b31b5564e3fc514528cc",
+          "size": 64086,
+          "installed_size": 63621,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base/liblua5.1.5_5.1.5-9_mips_24kc.ipk",
+          "blob": "objects/8a160c321c29092644130ee4cc6c71811db2e565bc99b31b5564e3fc514528cc/liblua5.1.5_5.1.5-9_mips_24kc.ipk"
+        },
+        {
+          "name": "libubox20210516",
+          "version": "2021-05-16-b14c4688-2",
+          "architecture": "mips_24kc",
+          "filename": "libubox20210516_2021-05-16-b14c4688-2_mips_24kc.ipk",
+          "sha256": "a46b2614af946b4240bc71005a5362aeacea9ea1855db5dfeff79134f6ed0317",
+          "size": 20019,
+          "installed_size": 19245,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base/libubox20210516_2021-05-16-b14c4688-2_mips_24kc.ipk",
+          "blob": "objects/a46b2614af946b4240bc71005a5362aeacea9ea1855db5dfeff79134f6ed0317/libubox20210516_2021-05-16-b14c4688-2_mips_24kc.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2021-06-30-4fc532c8-2",
+          "architecture": "mips_24kc",
+          "filename": "libubus-lua_2021-06-30-4fc532c8-2_mips_24kc.ipk",
+          "sha256": "2e87d9d9b3bfb9dc2ad38dfe95f66e2bd9db292c6194166a30164430eeb8a009",
+          "size": 7320,
+          "installed_size": 6505,
+          "depends": [
+            "libc",
+            "libubus20210630",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base/libubus-lua_2021-06-30-4fc532c8-2_mips_24kc.ipk",
+          "blob": "objects/2e87d9d9b3bfb9dc2ad38dfe95f66e2bd9db292c6194166a30164430eeb8a009/libubus-lua_2021-06-30-4fc532c8-2_mips_24kc.ipk"
+        },
+        {
+          "name": "libubus20210630",
+          "version": "2021-06-30-4fc532c8-2",
+          "architecture": "mips_24kc",
+          "filename": "libubus20210630_2021-06-30-4fc532c8-2_mips_24kc.ipk",
+          "sha256": "221d252cf0dfcb5f99c4e6669e06cf6faacfb2f0817b4c530f9ab412ac0e260f",
+          "size": 9986,
+          "installed_size": 9176,
+          "depends": [
+            "libc",
+            "libubox20210516"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base/libubus20210630_2021-06-30-4fc532c8-2_mips_24kc.ipk",
+          "blob": "objects/221d252cf0dfcb5f99c4e6669e06cf6faacfb2f0817b4c530f9ab412ac0e260f/libubus20210630_2021-06-30-4fc532c8-2_mips_24kc.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2021-04-14-4b3db117-5",
+          "architecture": "mips_24kc",
+          "filename": "libuci-lua_2021-04-14-4b3db117-5_mips_24kc.ipk",
+          "sha256": "d6a997a8b3c8ef9822795f21d5438d0359b41b1c46ca0f643a50cae76a8959b9",
+          "size": 6871,
+          "installed_size": 6117,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base/libuci-lua_2021-04-14-4b3db117-5_mips_24kc.ipk",
+          "blob": "objects/d6a997a8b3c8ef9822795f21d5438d0359b41b1c46ca0f643a50cae76a8959b9/libuci-lua_2021-04-14-4b3db117-5_mips_24kc.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2021-04-14-4b3db117-5",
+          "architecture": "mips_24kc",
+          "filename": "libuci20130104_2021-04-14-4b3db117-5_mips_24kc.ipk",
+          "sha256": "5d2c7306995a710a4cd0543929dd5522f34a3072e801e6fe21409a1dc06b10db",
+          "size": 15657,
+          "installed_size": 14901,
+          "depends": [
+            "libc",
+            "libubox20210516"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base/libuci20130104_2021-04-14-4b3db117-5_mips_24kc.ipk",
+          "blob": "objects/5d2c7306995a710a4cd0543929dd5522f34a3072e801e6fe21409a1dc06b10db/libuci20130104_2021-04-14-4b3db117-5_mips_24kc.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-9",
+          "architecture": "mips_24kc",
+          "filename": "lua_5.1.5-9_mips_24kc.ipk",
+          "sha256": "b9bf311bfb506d3ef9676aa1f363b4885ef10981510a902073c77314b056ed42",
+          "size": 5515,
+          "installed_size": 4659,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/base/lua_5.1.5-9_mips_24kc.ipk",
+          "blob": "objects/b9bf311bfb506d3ef9676aa1f363b4885ef10981510a902073c77314b056ed42/lua_5.1.5-9_mips_24kc.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-22.097.61937-bc85ba5",
+          "architecture": "mips_24kc",
+          "filename": "luci-lib-jsonc_git-22.097.61937-bc85ba5_mips_24kc.ipk",
+          "sha256": "e1e4b4f3c89c08637a26f8eff8dd8108b836470c1cfdd723eb25c1bdc61ce142",
+          "size": 5187,
+          "installed_size": 4363,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/luci",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mips_24kc/luci/luci-lib-jsonc_git-22.097.61937-bc85ba5_mips_24kc.ipk",
+          "blob": "objects/e1e4b4f3c89c08637a26f8eff8dd8108b836470c1cfdd723eb25c1bdc61ce142/luci-lib-jsonc_git-22.097.61937-bc85ba5_mips_24kc.ipk"
+        }
+      ]
+    },
+    {
+      "version": "21.02.1",
+      "architecture": "mipsel_24kc",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.15-2",
+          "architecture": "mipsel_24kc",
+          "filename": "libjson-c5_0.15-2_mipsel_24kc.ipk",
+          "sha256": "484687017d493a41363d2f9edab9d66c8e7a9c767a59d7f7fb576b17bee519d0",
+          "size": 23096,
+          "installed_size": 22303,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base/libjson-c5_0.15-2_mipsel_24kc.ipk",
+          "blob": "objects/484687017d493a41363d2f9edab9d66c8e7a9c767a59d7f7fb576b17bee519d0/libjson-c5_0.15-2_mipsel_24kc.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-9",
+          "architecture": "mipsel_24kc",
+          "filename": "liblua5.1.5_5.1.5-9_mipsel_24kc.ipk",
+          "sha256": "edcc17a86777ec2b7377e82dca570f5b21c80c77bfb7a3b1d72c794a8fd3d6c4",
+          "size": 63881,
+          "installed_size": 63144,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base/liblua5.1.5_5.1.5-9_mipsel_24kc.ipk",
+          "blob": "objects/edcc17a86777ec2b7377e82dca570f5b21c80c77bfb7a3b1d72c794a8fd3d6c4/liblua5.1.5_5.1.5-9_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubox20210516",
+          "version": "2021-05-16-b14c4688-2",
+          "architecture": "mipsel_24kc",
+          "filename": "libubox20210516_2021-05-16-b14c4688-2_mipsel_24kc.ipk",
+          "sha256": "c897b55aa8d493a5e6149951855eb93785b03d8b619c04904c7f30b09881d3b4",
+          "size": 19930,
+          "installed_size": 19150,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base/libubox20210516_2021-05-16-b14c4688-2_mipsel_24kc.ipk",
+          "blob": "objects/c897b55aa8d493a5e6149951855eb93785b03d8b619c04904c7f30b09881d3b4/libubox20210516_2021-05-16-b14c4688-2_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2021-06-30-4fc532c8-2",
+          "architecture": "mipsel_24kc",
+          "filename": "libubus-lua_2021-06-30-4fc532c8-2_mipsel_24kc.ipk",
+          "sha256": "11e0f669e64cd7d5475faae0486f2cab9596b1165d3aa02e9f34cab706a74743",
+          "size": 7584,
+          "installed_size": 6773,
+          "depends": [
+            "libc",
+            "libubus20210630",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base/libubus-lua_2021-06-30-4fc532c8-2_mipsel_24kc.ipk",
+          "blob": "objects/11e0f669e64cd7d5475faae0486f2cab9596b1165d3aa02e9f34cab706a74743/libubus-lua_2021-06-30-4fc532c8-2_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubus20210630",
+          "version": "2021-06-30-4fc532c8-2",
+          "architecture": "mipsel_24kc",
+          "filename": "libubus20210630_2021-06-30-4fc532c8-2_mipsel_24kc.ipk",
+          "sha256": "22ce8159601deecc17b9260fac20b26259360f0bbb5c4b9f7b74cd14a8b181bc",
+          "size": 10157,
+          "installed_size": 9356,
+          "depends": [
+            "libc",
+            "libubox20210516"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base/libubus20210630_2021-06-30-4fc532c8-2_mipsel_24kc.ipk",
+          "blob": "objects/22ce8159601deecc17b9260fac20b26259360f0bbb5c4b9f7b74cd14a8b181bc/libubus20210630_2021-06-30-4fc532c8-2_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2021-04-14-4b3db117-5",
+          "architecture": "mipsel_24kc",
+          "filename": "libuci-lua_2021-04-14-4b3db117-5_mipsel_24kc.ipk",
+          "sha256": "2dd58e84b5f9770af7d250b547f4a8abbd10ec593557254962a3c6d89a50e42c",
+          "size": 6840,
+          "installed_size": 6073,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base/libuci-lua_2021-04-14-4b3db117-5_mipsel_24kc.ipk",
+          "blob": "objects/2dd58e84b5f9770af7d250b547f4a8abbd10ec593557254962a3c6d89a50e42c/libuci-lua_2021-04-14-4b3db117-5_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2021-04-14-4b3db117-5",
+          "architecture": "mipsel_24kc",
+          "filename": "libuci20130104_2021-04-14-4b3db117-5_mipsel_24kc.ipk",
+          "sha256": "7c9805ee155247d4b71d4162bd55c39f92c512391c30dadd826994c64e7f86a9",
+          "size": 15762,
+          "installed_size": 15008,
+          "depends": [
+            "libc",
+            "libubox20210516"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base/libuci20130104_2021-04-14-4b3db117-5_mipsel_24kc.ipk",
+          "blob": "objects/7c9805ee155247d4b71d4162bd55c39f92c512391c30dadd826994c64e7f86a9/libuci20130104_2021-04-14-4b3db117-5_mipsel_24kc.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-9",
+          "architecture": "mipsel_24kc",
+          "filename": "lua_5.1.5-9_mipsel_24kc.ipk",
+          "sha256": "faeeb3919b3ab3d8ca58b11ae31f9b525e410fd81d2e45c6c6ca954b653bee23",
+          "size": 5509,
+          "installed_size": 4648,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/base/lua_5.1.5-9_mipsel_24kc.ipk",
+          "blob": "objects/faeeb3919b3ab3d8ca58b11ae31f9b525e410fd81d2e45c6c6ca954b653bee23/lua_5.1.5-9_mipsel_24kc.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-22.097.61937-bc85ba5",
+          "architecture": "mipsel_24kc",
+          "filename": "luci-lib-jsonc_git-22.097.61937-bc85ba5_mipsel_24kc.ipk",
+          "sha256": "e1ede3cbb5733d5a0ebed3cb3f0780fead266c6c3cc21e88195e7d16ea6c46fe",
+          "size": 5177,
+          "installed_size": 4336,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/luci",
+          "url": "https://downloads.openwrt.org/releases/21.02.1/packages/mipsel_24kc/luci/luci-lib-jsonc_git-22.097.61937-bc85ba5_mipsel_24kc.ipk",
+          "blob": "objects/e1ede3cbb5733d5a0ebed3cb3f0780fead266c6c3cc21e88195e7d16ea6c46fe/luci-lib-jsonc_git-22.097.61937-bc85ba5_mipsel_24kc.ipk"
+        }
+      ]
+    },
+    {
+      "version": "23.05.5",
+      "architecture": "aarch64_cortex-a53",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.16-3",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libjson-c5_0.16-3_aarch64_cortex-a53.ipk",
+          "sha256": "399909892267e86778ab3c6876555e5f3d8feff65594fe4f52b70b9587a979fe",
+          "size": 29704,
+          "installed_size": 28901,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base/libjson-c5_0.16-3_aarch64_cortex-a53.ipk",
+          "blob": "objects/399909892267e86778ab3c6876555e5f3d8feff65594fe4f52b70b9587a979fe/libjson-c5_0.16-3_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-11",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "liblua5.1.5_5.1.5-11_aarch64_cortex-a53.ipk",
+          "sha256": "cd159c295a6c2f7d72d963c67523fa145abcd398583ac5870f5c98a5d098c07e",
+          "size": 78983,
+          "installed_size": 78140,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base/liblua5.1.5_5.1.5-11_aarch64_cortex-a53.ipk",
+          "blob": "objects/cd159c295a6c2f7d72d963c67523fa145abcd398583ac5870f5c98a5d098c07e/liblua5.1.5_5.1.5-11_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubox20230523",
+          "version": "2023-05-23-75a3b870-1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubox20230523_2023-05-23-75a3b870-1_aarch64_cortex-a53.ipk",
+          "sha256": "2b0a9ae137e87c169fdb78086dc37d27ff365800665ecc392fc2bbcf830e3146",
+          "size": 25152,
+          "installed_size": 24498,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base/libubox20230523_2023-05-23-75a3b870-1_aarch64_cortex-a53.ipk",
+          "blob": "objects/2b0a9ae137e87c169fdb78086dc37d27ff365800665ecc392fc2bbcf830e3146/libubox20230523_2023-05-23-75a3b870-1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2023-06-05-f787c97b-1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubus-lua_2023-06-05-f787c97b-1_aarch64_cortex-a53.ipk",
+          "sha256": "ddda85567ea2b4025fdcba1fbe280f8f51c6ef2462de7f93daa1dfe0434f4aa5",
+          "size": 8103,
+          "installed_size": 7370,
+          "depends": [
+            "libc",
+            "libubus20230605",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base/libubus-lua_2023-06-05-f787c97b-1_aarch64_cortex-a53.ipk",
+          "blob": "objects/ddda85567ea2b4025fdcba1fbe280f8f51c6ef2462de7f93daa1dfe0434f4aa5/libubus-lua_2023-06-05-f787c97b-1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubus20230605",
+          "version": "2023-06-05-f787c97b-1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubus20230605_2023-06-05-f787c97b-1_aarch64_cortex-a53.ipk",
+          "sha256": "f5799e16c3ff05d2ce0db9f219ad92418cb64ed918538d5d084a66dcd9be5ad4",
+          "size": 12249,
+          "installed_size": 11596,
+          "depends": [
+            "libc",
+            "libubox20230523"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base/libubus20230605_2023-06-05-f787c97b-1_aarch64_cortex-a53.ipk",
+          "blob": "objects/f5799e16c3ff05d2ce0db9f219ad92418cb64ed918538d5d084a66dcd9be5ad4/libubus20230605_2023-06-05-f787c97b-1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2023-08-10-5781664d-1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libuci-lua_2023-08-10-5781664d-1_aarch64_cortex-a53.ipk",
+          "sha256": "00f53539f7b803aad10b5b2473f185e29bc65b5d25318e28b92f19e5a54ce995",
+          "size": 8197,
+          "installed_size": 7514,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base/libuci-lua_2023-08-10-5781664d-1_aarch64_cortex-a53.ipk",
+          "blob": "objects/00f53539f7b803aad10b5b2473f185e29bc65b5d25318e28b92f19e5a54ce995/libuci-lua_2023-08-10-5781664d-1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2023-08-10-5781664d-1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libuci20130104_2023-08-10-5781664d-1_aarch64_cortex-a53.ipk",
+          "sha256": "30cea5d33917d3f35f99b885773ac943d0f5756808cd5682844543325c19291e",
+          "size": 18986,
+          "installed_size": 18300,
+          "depends": [
+            "libc",
+            "libubox20230523"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base/libuci20130104_2023-08-10-5781664d-1_aarch64_cortex-a53.ipk",
+          "blob": "objects/30cea5d33917d3f35f99b885773ac943d0f5756808cd5682844543325c19291e/libuci20130104_2023-08-10-5781664d-1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-11",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "lua_5.1.5-11_aarch64_cortex-a53.ipk",
+          "sha256": "042a26a3318ce3b2492a9574c99824df55e06dab97cbae740003b9b28ff7e853",
+          "size": 5892,
+          "installed_size": 5171,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/base/lua_5.1.5-11_aarch64_cortex-a53.ipk",
+          "blob": "objects/042a26a3318ce3b2492a9574c99824df55e06dab97cbae740003b9b28ff7e853/lua_5.1.5-11_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-25.222.75657-7ce34fe",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "luci-lib-jsonc_git-25.222.75657-7ce34fe_aarch64_cortex-a53.ipk",
+          "sha256": "ae87e4a5091997cf7b1881d063ced1a37228a9006df3ea49e72443e5cc9e3a78",
+          "size": 5333,
+          "installed_size": 4650,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/luci",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/aarch64_cortex-a53/luci/luci-lib-jsonc_git-25.222.75657-7ce34fe_aarch64_cortex-a53.ipk",
+          "blob": "objects/ae87e4a5091997cf7b1881d063ced1a37228a9006df3ea49e72443e5cc9e3a78/luci-lib-jsonc_git-25.222.75657-7ce34fe_aarch64_cortex-a53.ipk"
+        }
+      ]
+    },
+    {
+      "version": "23.05.5",
+      "architecture": "arm_cortex-a9",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.16-3",
+          "architecture": "arm_cortex-a9",
+          "filename": "libjson-c5_0.16-3_arm_cortex-a9.ipk",
+          "sha256": "4b315d10b084d44a8819159a8dbb252f4f65a51cc42649a16b755a9683accc34",
+          "size": 24338,
+          "installed_size": 23600,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base/libjson-c5_0.16-3_arm_cortex-a9.ipk",
+          "blob": "objects/4b315d10b084d44a8819159a8dbb252f4f65a51cc42649a16b755a9683accc34/libjson-c5_0.16-3_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-11",
+          "architecture": "arm_cortex-a9",
+          "filename": "liblua5.1.5_5.1.5-11_arm_cortex-a9.ipk",
+          "sha256": "2e8fc9576af1b31a7d8517a44c07ff8727d1a24506de2e020f82c534bb687a6d",
+          "size": 62034,
+          "installed_size": 61406,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base/liblua5.1.5_5.1.5-11_arm_cortex-a9.ipk",
+          "blob": "objects/2e8fc9576af1b31a7d8517a44c07ff8727d1a24506de2e020f82c534bb687a6d/liblua5.1.5_5.1.5-11_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubox20230523",
+          "version": "2023-05-23-75a3b870-1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubox20230523_2023-05-23-75a3b870-1_arm_cortex-a9.ipk",
+          "sha256": "1648507fd28db6e52f342f8aa9992415a321e5273806cb6daadaa5a940c93109",
+          "size": 19316,
+          "installed_size": 18523,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base/libubox20230523_2023-05-23-75a3b870-1_arm_cortex-a9.ipk",
+          "blob": "objects/1648507fd28db6e52f342f8aa9992415a321e5273806cb6daadaa5a940c93109/libubox20230523_2023-05-23-75a3b870-1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2023-06-05-f787c97b-1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus-lua_2023-06-05-f787c97b-1_arm_cortex-a9.ipk",
+          "sha256": "c7ca60173f52eb92840eb98eea40a97e0da40bcccb649ab5c7aae9363d5f84e0",
+          "size": 7029,
+          "installed_size": 6222,
+          "depends": [
+            "libc",
+            "libubus20230605",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base/libubus-lua_2023-06-05-f787c97b-1_arm_cortex-a9.ipk",
+          "blob": "objects/c7ca60173f52eb92840eb98eea40a97e0da40bcccb649ab5c7aae9363d5f84e0/libubus-lua_2023-06-05-f787c97b-1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus20230605",
+          "version": "2023-06-05-f787c97b-1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus20230605_2023-06-05-f787c97b-1_arm_cortex-a9.ipk",
+          "sha256": "cc80b982f313489619de7bc01a9f87a824f772ac33d750643683b97f433885cb",
+          "size": 9839,
+          "installed_size": 9083,
+          "depends": [
+            "libc",
+            "libubox20230523"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base/libubus20230605_2023-06-05-f787c97b-1_arm_cortex-a9.ipk",
+          "blob": "objects/cc80b982f313489619de7bc01a9f87a824f772ac33d750643683b97f433885cb/libubus20230605_2023-06-05-f787c97b-1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2023-08-10-5781664d-1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci-lua_2023-08-10-5781664d-1_arm_cortex-a9.ipk",
+          "sha256": "263ec973158f29d6074643cfe0fe97ea95db4132137d823df6e2fbc868f3de27",
+          "size": 6422,
+          "installed_size": 5667,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base/libuci-lua_2023-08-10-5781664d-1_arm_cortex-a9.ipk",
+          "blob": "objects/263ec973158f29d6074643cfe0fe97ea95db4132137d823df6e2fbc868f3de27/libuci-lua_2023-08-10-5781664d-1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2023-08-10-5781664d-1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci20130104_2023-08-10-5781664d-1_arm_cortex-a9.ipk",
+          "sha256": "170bf8ebdf3283cc5c8cbf014226cedb512912a8b4aa1d73735df5f1a86dd327",
+          "size": 16074,
+          "installed_size": 15306,
+          "depends": [
+            "libc",
+            "libubox20230523"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base/libuci20130104_2023-08-10-5781664d-1_arm_cortex-a9.ipk",
+          "blob": "objects/170bf8ebdf3283cc5c8cbf014226cedb512912a8b4aa1d73735df5f1a86dd327/libuci20130104_2023-08-10-5781664d-1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-11",
+          "architecture": "arm_cortex-a9",
+          "filename": "lua_5.1.5-11_arm_cortex-a9.ipk",
+          "sha256": "c86dbf2cec2bdfb37589ec7d86a87c85e73c4b23a4f556ac10db431eca9b45b5",
+          "size": 5504,
+          "installed_size": 4625,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/base/lua_5.1.5-11_arm_cortex-a9.ipk",
+          "blob": "objects/c86dbf2cec2bdfb37589ec7d86a87c85e73c4b23a4f556ac10db431eca9b45b5/lua_5.1.5-11_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-25.222.75657-7ce34fe",
+          "architecture": "arm_cortex-a9",
+          "filename": "luci-lib-jsonc_git-25.222.75657-7ce34fe_arm_cortex-a9.ipk",
+          "sha256": "0f2a16adfdd676bf7e84c8267ee3fd7f4f724de0882cbda4d78a2f6417926b07",
+          "size": 4740,
+          "installed_size": 3902,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/luci",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/arm_cortex-a9/luci/luci-lib-jsonc_git-25.222.75657-7ce34fe_arm_cortex-a9.ipk",
+          "blob": "objects/0f2a16adfdd676bf7e84c8267ee3fd7f4f724de0882cbda4d78a2f6417926b07/luci-lib-jsonc_git-25.222.75657-7ce34fe_arm_cortex-a9.ipk"
+        }
+      ]
+    },
+    {
+      "version": "23.05.5",
+      "architecture": "mips_24kc",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.16-3",
+          "architecture": "mips_24kc",
+          "filename": "libjson-c5_0.16-3_mips_24kc.ipk",
+          "sha256": "c144a6a606eccf91083285859a5a6bff609623c33982125f86fb3b73a75f8e76",
+          "size": 23024,
+          "installed_size": 22347,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base/libjson-c5_0.16-3_mips_24kc.ipk",
+          "blob": "objects/c144a6a606eccf91083285859a5a6bff609623c33982125f86fb3b73a75f8e76/libjson-c5_0.16-3_mips_24kc.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-11",
+          "architecture": "mips_24kc",
+          "filename": "liblua5.1.5_5.1.5-11_mips_24kc.ipk",
+          "sha256": "fe2f58edb54a5db0f21222df4decec0d692175cd255e3704224d52ed6050fb8b",
+          "size": 64219,
+          "installed_size": 63803,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base/liblua5.1.5_5.1.5-11_mips_24kc.ipk",
+          "blob": "objects/fe2f58edb54a5db0f21222df4decec0d692175cd255e3704224d52ed6050fb8b/liblua5.1.5_5.1.5-11_mips_24kc.ipk"
+        },
+        {
+          "name": "libubox20230523",
+          "version": "2023-05-23-75a3b870-1",
+          "architecture": "mips_24kc",
+          "filename": "libubox20230523_2023-05-23-75a3b870-1_mips_24kc.ipk",
+          "sha256": "95d68b8a69055b2221acc8c04b498d582a10830bae6e3fa02338364448c5e144",
+          "size": 20173,
+          "installed_size": 19579,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base/libubox20230523_2023-05-23-75a3b870-1_mips_24kc.ipk",
+          "blob": "objects/95d68b8a69055b2221acc8c04b498d582a10830bae6e3fa02338364448c5e144/libubox20230523_2023-05-23-75a3b870-1_mips_24kc.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2023-06-05-f787c97b-1",
+          "architecture": "mips_24kc",
+          "filename": "libubus-lua_2023-06-05-f787c97b-1_mips_24kc.ipk",
+          "sha256": "ba4b67763e4d7da67421fd8aafe89b7de89112a957160063509bddc864861c31",
+          "size": 7048,
+          "installed_size": 6333,
+          "depends": [
+            "libc",
+            "libubus20230605",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base/libubus-lua_2023-06-05-f787c97b-1_mips_24kc.ipk",
+          "blob": "objects/ba4b67763e4d7da67421fd8aafe89b7de89112a957160063509bddc864861c31/libubus-lua_2023-06-05-f787c97b-1_mips_24kc.ipk"
+        },
+        {
+          "name": "libubus20230605",
+          "version": "2023-06-05-f787c97b-1",
+          "architecture": "mips_24kc",
+          "filename": "libubus20230605_2023-06-05-f787c97b-1_mips_24kc.ipk",
+          "sha256": "a9c7d6c49dfb0e11b2e269b82755ee5a4674703c273a8b3e336d4c4e039194ba",
+          "size": 9884,
+          "installed_size": 9286,
+          "depends": [
+            "libc",
+            "libubox20230523"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base/libubus20230605_2023-06-05-f787c97b-1_mips_24kc.ipk",
+          "blob": "objects/a9c7d6c49dfb0e11b2e269b82755ee5a4674703c273a8b3e336d4c4e039194ba/libubus20230605_2023-06-05-f787c97b-1_mips_24kc.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2023-08-10-5781664d-1",
+          "architecture": "mips_24kc",
+          "filename": "libuci-lua_2023-08-10-5781664d-1_mips_24kc.ipk",
+          "sha256": "b7b662ae6453a220435f6289993ee2609deb137894b646d2b62a0364a4e88263",
+          "size": 6674,
+          "installed_size": 5991,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base/libuci-lua_2023-08-10-5781664d-1_mips_24kc.ipk",
+          "blob": "objects/b7b662ae6453a220435f6289993ee2609deb137894b646d2b62a0364a4e88263/libuci-lua_2023-08-10-5781664d-1_mips_24kc.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2023-08-10-5781664d-1",
+          "architecture": "mips_24kc",
+          "filename": "libuci20130104_2023-08-10-5781664d-1_mips_24kc.ipk",
+          "sha256": "2b684800675622d813fc5dc69f4b886fc7855522310ffd339a6f80eb67112227",
+          "size": 15595,
+          "installed_size": 15015,
+          "depends": [
+            "libc",
+            "libubox20230523"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base/libuci20130104_2023-08-10-5781664d-1_mips_24kc.ipk",
+          "blob": "objects/2b684800675622d813fc5dc69f4b886fc7855522310ffd339a6f80eb67112227/libuci20130104_2023-08-10-5781664d-1_mips_24kc.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-11",
+          "architecture": "mips_24kc",
+          "filename": "lua_5.1.5-11_mips_24kc.ipk",
+          "sha256": "94167bc4cedc239886a80700cb89b9d9c651c83189e454bbc0e2d06e3b526acd",
+          "size": 5368,
+          "installed_size": 4651,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/base/lua_5.1.5-11_mips_24kc.ipk",
+          "blob": "objects/94167bc4cedc239886a80700cb89b9d9c651c83189e454bbc0e2d06e3b526acd/lua_5.1.5-11_mips_24kc.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-25.222.75657-7ce34fe",
+          "architecture": "mips_24kc",
+          "filename": "luci-lib-jsonc_git-25.222.75657-7ce34fe_mips_24kc.ipk",
+          "sha256": "7737ff958835233fa0dac93b12eb7ebe718285d30201194e938b5a53d9522687",
+          "size": 5032,
+          "installed_size": 4380,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/luci",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mips_24kc/luci/luci-lib-jsonc_git-25.222.75657-7ce34fe_mips_24kc.ipk",
+          "blob": "objects/7737ff958835233fa0dac93b12eb7ebe718285d30201194e938b5a53d9522687/luci-lib-jsonc_git-25.222.75657-7ce34fe_mips_24kc.ipk"
+        }
+      ]
+    },
+    {
+      "version": "23.05.5",
+      "architecture": "mipsel_24kc",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.16-3",
+          "architecture": "mipsel_24kc",
+          "filename": "libjson-c5_0.16-3_mipsel_24kc.ipk",
+          "sha256": "521fd7bf49ab395b90387cc46b9b439ed5221bff2f3661e92f65766cbbbe8256",
+          "size": 23309,
+          "installed_size": 22631,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base/libjson-c5_0.16-3_mipsel_24kc.ipk",
+          "blob": "objects/521fd7bf49ab395b90387cc46b9b439ed5221bff2f3661e92f65766cbbbe8256/libjson-c5_0.16-3_mipsel_24kc.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-11",
+          "architecture": "mipsel_24kc",
+          "filename": "liblua5.1.5_5.1.5-11_mipsel_24kc.ipk",
+          "sha256": "4bb8ab6bdc9750f5cdd2da8e4de4b9fc64cbc57f3d4b0b913730d235cd20deb7",
+          "size": 64119,
+          "installed_size": 63394,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base/liblua5.1.5_5.1.5-11_mipsel_24kc.ipk",
+          "blob": "objects/4bb8ab6bdc9750f5cdd2da8e4de4b9fc64cbc57f3d4b0b913730d235cd20deb7/liblua5.1.5_5.1.5-11_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubox20230523",
+          "version": "2023-05-23-75a3b870-1",
+          "architecture": "mipsel_24kc",
+          "filename": "libubox20230523_2023-05-23-75a3b870-1_mipsel_24kc.ipk",
+          "sha256": "dbde24e9f4387e1c1758dd4e2baae56b0b78245b57800a4bb45be74e95bd78a4",
+          "size": 20012,
+          "installed_size": 19372,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base/libubox20230523_2023-05-23-75a3b870-1_mipsel_24kc.ipk",
+          "blob": "objects/dbde24e9f4387e1c1758dd4e2baae56b0b78245b57800a4bb45be74e95bd78a4/libubox20230523_2023-05-23-75a3b870-1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2023-06-05-f787c97b-1",
+          "architecture": "mipsel_24kc",
+          "filename": "libubus-lua_2023-06-05-f787c97b-1_mipsel_24kc.ipk",
+          "sha256": "edaaba2a7dfb26884455ce6cfc578afcb0015e7333dd07d8d4a57867178d6ba4",
+          "size": 7414,
+          "installed_size": 6675,
+          "depends": [
+            "libc",
+            "libubus20230605",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base/libubus-lua_2023-06-05-f787c97b-1_mipsel_24kc.ipk",
+          "blob": "objects/edaaba2a7dfb26884455ce6cfc578afcb0015e7333dd07d8d4a57867178d6ba4/libubus-lua_2023-06-05-f787c97b-1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubus20230605",
+          "version": "2023-06-05-f787c97b-1",
+          "architecture": "mipsel_24kc",
+          "filename": "libubus20230605_2023-06-05-f787c97b-1_mipsel_24kc.ipk",
+          "sha256": "e84e556f1eea64492e649b2b375cf570a791c5dc6c1119763edc07c93de626bb",
+          "size": 10006,
+          "installed_size": 9388,
+          "depends": [
+            "libc",
+            "libubox20230523"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base/libubus20230605_2023-06-05-f787c97b-1_mipsel_24kc.ipk",
+          "blob": "objects/e84e556f1eea64492e649b2b375cf570a791c5dc6c1119763edc07c93de626bb/libubus20230605_2023-06-05-f787c97b-1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2023-08-10-5781664d-1",
+          "architecture": "mipsel_24kc",
+          "filename": "libuci-lua_2023-08-10-5781664d-1_mipsel_24kc.ipk",
+          "sha256": "dee59df50cc2369e43a101117cf3f7d6452ef12a7969425635e67f22e0ca4fbf",
+          "size": 6613,
+          "installed_size": 5902,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base/libuci-lua_2023-08-10-5781664d-1_mipsel_24kc.ipk",
+          "blob": "objects/dee59df50cc2369e43a101117cf3f7d6452ef12a7969425635e67f22e0ca4fbf/libuci-lua_2023-08-10-5781664d-1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2023-08-10-5781664d-1",
+          "architecture": "mipsel_24kc",
+          "filename": "libuci20130104_2023-08-10-5781664d-1_mipsel_24kc.ipk",
+          "sha256": "e43e213aab20907b8268dc8258cf6d40a6328486ccb968c08265278f98fe53d7",
+          "size": 15822,
+          "installed_size": 15202,
+          "depends": [
+            "libc",
+            "libubox20230523"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base/libuci20130104_2023-08-10-5781664d-1_mipsel_24kc.ipk",
+          "blob": "objects/e43e213aab20907b8268dc8258cf6d40a6328486ccb968c08265278f98fe53d7/libuci20130104_2023-08-10-5781664d-1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-11",
+          "architecture": "mipsel_24kc",
+          "filename": "lua_5.1.5-11_mipsel_24kc.ipk",
+          "sha256": "c54b637230f6e978fd99fced71aa12a69342def45f7566cb019607420cb3395d",
+          "size": 5366,
+          "installed_size": 4624,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/base/lua_5.1.5-11_mipsel_24kc.ipk",
+          "blob": "objects/c54b637230f6e978fd99fced71aa12a69342def45f7566cb019607420cb3395d/lua_5.1.5-11_mipsel_24kc.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-25.222.75657-7ce34fe",
+          "architecture": "mipsel_24kc",
+          "filename": "luci-lib-jsonc_git-25.222.75657-7ce34fe_mipsel_24kc.ipk",
+          "sha256": "108e78f9a80d585800b2aced6ea82eda0e57100aae7f22b3a04df1ea7490ea23",
+          "size": 5015,
+          "installed_size": 4324,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/luci",
+          "url": "https://downloads.openwrt.org/releases/23.05.5/packages/mipsel_24kc/luci/luci-lib-jsonc_git-25.222.75657-7ce34fe_mipsel_24kc.ipk",
+          "blob": "objects/108e78f9a80d585800b2aced6ea82eda0e57100aae7f22b3a04df1ea7490ea23/luci-lib-jsonc_git-25.222.75657-7ce34fe_mipsel_24kc.ipk"
+        }
+      ]
+    },
+    {
+      "version": "24.10.4",
+      "architecture": "arm_cortex-a9",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.18-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libjson-c5_0.18-r1_arm_cortex-a9.ipk",
+          "sha256": "ebaa3a3bc8580fff3e4199655ae5df5a658ad0d76cfa7fd543dae5c25b440090",
+          "size": 25791,
+          "installed_size": 61440,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base/libjson-c5_0.18-r1_arm_cortex-a9.ipk",
+          "blob": "objects/ebaa3a3bc8580fff3e4199655ae5df5a658ad0d76cfa7fd543dae5c25b440090/libjson-c5_0.18-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-r11",
+          "architecture": "arm_cortex-a9",
+          "filename": "liblua5.1.5_5.1.5-r11_arm_cortex-a9.ipk",
+          "sha256": "48bd610d7b97de8e517fd1c2620c2e5375a3bf33b82a46801ed9489a05aa30eb",
+          "size": 62047,
+          "installed_size": 133120,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base/liblua5.1.5_5.1.5-r11_arm_cortex-a9.ipk",
+          "blob": "objects/48bd610d7b97de8e517fd1c2620c2e5375a3bf33b82a46801ed9489a05aa30eb/liblua5.1.5_5.1.5-r11_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubox20240329",
+          "version": "2025.07.23~49056d17-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubox20240329_2025.07.23~49056d17-r1_arm_cortex-a9.ipk",
+          "sha256": "bd6fc8762589d19425571135c009f97bb29eeb43495b2ba90f46232351ff8450",
+          "size": 24878,
+          "installed_size": 61440,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base/libubox20240329_2025.07.23~49056d17-r1_arm_cortex-a9.ipk",
+          "blob": "objects/bd6fc8762589d19425571135c009f97bb29eeb43495b2ba90f46232351ff8450/libubox20240329_2025.07.23~49056d17-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus-lua_2025.10.17~60e04048-r1_arm_cortex-a9.ipk",
+          "sha256": "55b24ec17510a6e1c42c6218087941c20d8a54e20473876077e57907aedb8bde",
+          "size": 7021,
+          "installed_size": 20480,
+          "depends": [
+            "libc",
+            "libubus20250102",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base/libubus-lua_2025.10.17~60e04048-r1_arm_cortex-a9.ipk",
+          "blob": "objects/55b24ec17510a6e1c42c6218087941c20d8a54e20473876077e57907aedb8bde/libubus-lua_2025.10.17~60e04048-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus20250102",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus20250102_2025.10.17~60e04048-r1_arm_cortex-a9.ipk",
+          "sha256": "ddc42c9ccfea8beeb55d26a68bc96304dbf4fa60cf3e7947a35fb16b09daa76f",
+          "size": 10529,
+          "installed_size": 30720,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base/libubus20250102_2025.10.17~60e04048-r1_arm_cortex-a9.ipk",
+          "blob": "objects/ddc42c9ccfea8beeb55d26a68bc96304dbf4fa60cf3e7947a35fb16b09daa76f/libubus20250102_2025.10.17~60e04048-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci-lua_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk",
+          "sha256": "b534c4fffc70cde878ff5fe40ad9bb73c12a24649b8c5b2a47db9c87457cffa7",
+          "size": 6495,
+          "installed_size": 20480,
+          "depends": [
+            "libc",
+            "libuci20250120",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base/libuci-lua_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk",
+          "blob": "objects/b534c4fffc70cde878ff5fe40ad9bb73c12a24649b8c5b2a47db9c87457cffa7/libuci-lua_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci20250120",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci20250120_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk",
+          "sha256": "f42ce5ef5837e7043729f12bf2f9d089d126712e2e90778820dcdbcb5777df54",
+          "size": 16114,
+          "installed_size": 40960,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base/libuci20250120_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk",
+          "blob": "objects/f42ce5ef5837e7043729f12bf2f9d089d126712e2e90778820dcdbcb5777df54/libuci20250120_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-r11",
+          "architecture": "arm_cortex-a9",
+          "filename": "lua_5.1.5-r11_arm_cortex-a9.ipk",
+          "sha256": "24bbdec98f7c70ac3f3a2b16e0449fe70beab8d3db137d2265715695babcb161",
+          "size": 5466,
+          "installed_size": 20480,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/base/lua_5.1.5-r11_arm_cortex-a9.ipk",
+          "blob": "objects/24bbdec98f7c70ac3f3a2b16e0449fe70beab8d3db137d2265715695babcb161/lua_5.1.5-r11_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "26.286.75782~0e65379",
+          "architecture": "arm_cortex-a9",
+          "filename": "luci-lib-jsonc_26.286.75782~0e65379_arm_cortex-a9.ipk",
+          "sha256": "d6bbd00c74920ba5ff5e7f3423bf48af34b06dbea567fcc2171f53791c97819a",
+          "size": 4755,
+          "installed_size": 20480,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/luci",
+          "url": "https://downloads.openwrt.org/releases/24.10.4/packages/arm_cortex-a9/luci/luci-lib-jsonc_26.286.75782~0e65379_arm_cortex-a9.ipk",
+          "blob": "objects/d6bbd00c74920ba5ff5e7f3423bf48af34b06dbea567fcc2171f53791c97819a/luci-lib-jsonc_26.286.75782~0e65379_arm_cortex-a9.ipk"
+        }
+      ]
+    },
+    {
+      "version": "24.10.5",
+      "architecture": "aarch64_cortex-a53",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.18-r1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libjson-c5_0.18-r1_aarch64_cortex-a53.ipk",
+          "sha256": "e790b3c2227707201c70e6710b9d152697db0d2a7120f7fd8ce230e81d79186f",
+          "size": 32211,
+          "installed_size": 143360,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base/libjson-c5_0.18-r1_aarch64_cortex-a53.ipk",
+          "blob": "objects/e790b3c2227707201c70e6710b9d152697db0d2a7120f7fd8ce230e81d79186f/libjson-c5_0.18-r1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-r11",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "liblua5.1.5_5.1.5-r11_aarch64_cortex-a53.ipk",
+          "sha256": "ea851ff6de79d7ff041b4ef65f2d0d770a9d5d0c06dfe72a18bcdc55f7e273ff",
+          "size": 78898,
+          "installed_size": 204800,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base/liblua5.1.5_5.1.5-r11_aarch64_cortex-a53.ipk",
+          "blob": "objects/ea851ff6de79d7ff041b4ef65f2d0d770a9d5d0c06dfe72a18bcdc55f7e273ff/liblua5.1.5_5.1.5-r11_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubox20240329",
+          "version": "2025.07.23~49056d17-r1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubox20240329_2025.07.23~49056d17-r1_aarch64_cortex-a53.ipk",
+          "sha256": "52c4370d186d631eb4257740c630205264715765b36312b53e2b4b2c64444bd3",
+          "size": 32398,
+          "installed_size": 71680,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base/libubox20240329_2025.07.23~49056d17-r1_aarch64_cortex-a53.ipk",
+          "blob": "objects/52c4370d186d631eb4257740c630205264715765b36312b53e2b4b2c64444bd3/libubox20240329_2025.07.23~49056d17-r1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubus-lua_2025.10.17~60e04048-r1_aarch64_cortex-a53.ipk",
+          "sha256": "05210423b2813f2f24ce83e33afc7eb062fa8d9a7a4c27fcae865c343701c116",
+          "size": 8092,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libubus20250102",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base/libubus-lua_2025.10.17~60e04048-r1_aarch64_cortex-a53.ipk",
+          "blob": "objects/05210423b2813f2f24ce83e33afc7eb062fa8d9a7a4c27fcae865c343701c116/libubus-lua_2025.10.17~60e04048-r1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubus20250102",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubus20250102_2025.10.17~60e04048-r1_aarch64_cortex-a53.ipk",
+          "sha256": "405d07f3068ea32cd64ce6996e4f3fc2cfbaa408c4863ec3590484630b4722f2",
+          "size": 13243,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base/libubus20250102_2025.10.17~60e04048-r1_aarch64_cortex-a53.ipk",
+          "blob": "objects/405d07f3068ea32cd64ce6996e4f3fc2cfbaa408c4863ec3590484630b4722f2/libubus20250102_2025.10.17~60e04048-r1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libuci-lua_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk",
+          "sha256": "50180497aa509d909a023251aa939aa945d439b94f784a35ff4babb9f1d3486c",
+          "size": 8305,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libuci20250120",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base/libuci-lua_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk",
+          "blob": "objects/50180497aa509d909a023251aa939aa945d439b94f784a35ff4babb9f1d3486c/libuci-lua_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libuci20250120",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libuci20250120_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk",
+          "sha256": "26fe9683f4277682759825f7ae03d4af0df4967d6fe948b98a1a9d57080272d0",
+          "size": 19193,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base/libuci20250120_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk",
+          "blob": "objects/26fe9683f4277682759825f7ae03d4af0df4967d6fe948b98a1a9d57080272d0/libuci20250120_2025.01.20~16ff0bad-r1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-r11",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "lua_5.1.5-r11_aarch64_cortex-a53.ipk",
+          "sha256": "a9f0fb7a3591cb06d099e38e3d78ef2809d90751a49f3d97a3a65b6df9d07895",
+          "size": 5907,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/base/lua_5.1.5-r11_aarch64_cortex-a53.ipk",
+          "blob": "objects/a9f0fb7a3591cb06d099e38e3d78ef2809d90751a49f3d97a3a65b6df9d07895/lua_5.1.5-r11_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "26.286.75782~0e65379",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "luci-lib-jsonc_26.286.75782~0e65379_aarch64_cortex-a53.ipk",
+          "sha256": "f87dd8d727c7a57e140fd8068a27fc2b4786cd748fa933fbaf6f0fe86f3e0d26",
+          "size": 5373,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/luci",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/aarch64_cortex-a53/luci/luci-lib-jsonc_26.286.75782~0e65379_aarch64_cortex-a53.ipk",
+          "blob": "objects/f87dd8d727c7a57e140fd8068a27fc2b4786cd748fa933fbaf6f0fe86f3e0d26/luci-lib-jsonc_26.286.75782~0e65379_aarch64_cortex-a53.ipk"
+        }
+      ]
+    },
+    {
+      "version": "24.10.5",
+      "architecture": "arm_cortex-a9",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.18-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libjson-c5_0.18-r1_arm_cortex-a9.ipk",
+          "sha256": "ebaa3a3bc8580fff3e4199655ae5df5a658ad0d76cfa7fd543dae5c25b440090",
+          "size": 25791,
+          "installed_size": 61440,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base/libjson-c5_0.18-r1_arm_cortex-a9.ipk",
+          "blob": "objects/ebaa3a3bc8580fff3e4199655ae5df5a658ad0d76cfa7fd543dae5c25b440090/libjson-c5_0.18-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-r11",
+          "architecture": "arm_cortex-a9",
+          "filename": "liblua5.1.5_5.1.5-r11_arm_cortex-a9.ipk",
+          "sha256": "48bd610d7b97de8e517fd1c2620c2e5375a3bf33b82a46801ed9489a05aa30eb",
+          "size": 62047,
+          "installed_size": 133120,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base/liblua5.1.5_5.1.5-r11_arm_cortex-a9.ipk",
+          "blob": "objects/48bd610d7b97de8e517fd1c2620c2e5375a3bf33b82a46801ed9489a05aa30eb/liblua5.1.5_5.1.5-r11_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubox20240329",
+          "version": "2025.07.23~49056d17-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubox20240329_2025.07.23~49056d17-r1_arm_cortex-a9.ipk",
+          "sha256": "bd6fc8762589d19425571135c009f97bb29eeb43495b2ba90f46232351ff8450",
+          "size": 24878,
+          "installed_size": 61440,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base/libubox20240329_2025.07.23~49056d17-r1_arm_cortex-a9.ipk",
+          "blob": "objects/bd6fc8762589d19425571135c009f97bb29eeb43495b2ba90f46232351ff8450/libubox20240329_2025.07.23~49056d17-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus-lua_2025.10.17~60e04048-r1_arm_cortex-a9.ipk",
+          "sha256": "55b24ec17510a6e1c42c6218087941c20d8a54e20473876077e57907aedb8bde",
+          "size": 7021,
+          "installed_size": 20480,
+          "depends": [
+            "libc",
+            "libubus20250102",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base/libubus-lua_2025.10.17~60e04048-r1_arm_cortex-a9.ipk",
+          "blob": "objects/55b24ec17510a6e1c42c6218087941c20d8a54e20473876077e57907aedb8bde/libubus-lua_2025.10.17~60e04048-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus20250102",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus20250102_2025.10.17~60e04048-r1_arm_cortex-a9.ipk",
+          "sha256": "ddc42c9ccfea8beeb55d26a68bc96304dbf4fa60cf3e7947a35fb16b09daa76f",
+          "size": 10529,
+          "installed_size": 30720,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base/libubus20250102_2025.10.17~60e04048-r1_arm_cortex-a9.ipk",
+          "blob": "objects/ddc42c9ccfea8beeb55d26a68bc96304dbf4fa60cf3e7947a35fb16b09daa76f/libubus20250102_2025.10.17~60e04048-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci-lua_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk",
+          "sha256": "b534c4fffc70cde878ff5fe40ad9bb73c12a24649b8c5b2a47db9c87457cffa7",
+          "size": 6495,
+          "installed_size": 20480,
+          "depends": [
+            "libc",
+            "libuci20250120",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base/libuci-lua_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk",
+          "blob": "objects/b534c4fffc70cde878ff5fe40ad9bb73c12a24649b8c5b2a47db9c87457cffa7/libuci-lua_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci20250120",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci20250120_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk",
+          "sha256": "f42ce5ef5837e7043729f12bf2f9d089d126712e2e90778820dcdbcb5777df54",
+          "size": 16114,
+          "installed_size": 40960,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base/libuci20250120_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk",
+          "blob": "objects/f42ce5ef5837e7043729f12bf2f9d089d126712e2e90778820dcdbcb5777df54/libuci20250120_2025.01.20~16ff0bad-r1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-r11",
+          "architecture": "arm_cortex-a9",
+          "filename": "lua_5.1.5-r11_arm_cortex-a9.ipk",
+          "sha256": "24bbdec98f7c70ac3f3a2b16e0449fe70beab8d3db137d2265715695babcb161",
+          "size": 5466,
+          "installed_size": 20480,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/base/lua_5.1.5-r11_arm_cortex-a9.ipk",
+          "blob": "objects/24bbdec98f7c70ac3f3a2b16e0449fe70beab8d3db137d2265715695babcb161/lua_5.1.5-r11_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "26.286.75782~0e65379",
+          "architecture": "arm_cortex-a9",
+          "filename": "luci-lib-jsonc_26.286.75782~0e65379_arm_cortex-a9.ipk",
+          "sha256": "d6bbd00c74920ba5ff5e7f3423bf48af34b06dbea567fcc2171f53791c97819a",
+          "size": 4755,
+          "installed_size": 20480,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/luci",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/arm_cortex-a9/luci/luci-lib-jsonc_26.286.75782~0e65379_arm_cortex-a9.ipk",
+          "blob": "objects/d6bbd00c74920ba5ff5e7f3423bf48af34b06dbea567fcc2171f53791c97819a/luci-lib-jsonc_26.286.75782~0e65379_arm_cortex-a9.ipk"
+        }
+      ]
+    },
+    {
+      "version": "24.10.5",
+      "architecture": "mips_24kc",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.18-r1",
+          "architecture": "mips_24kc",
+          "filename": "libjson-c5_0.18-r1_mips_24kc.ipk",
+          "sha256": "01b7c4a03cd47eef7d064a2f4cd55f1da836241ab5d840c0b9c65abeab20d87c",
+          "size": 24400,
+          "installed_size": 71680,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base/libjson-c5_0.18-r1_mips_24kc.ipk",
+          "blob": "objects/01b7c4a03cd47eef7d064a2f4cd55f1da836241ab5d840c0b9c65abeab20d87c/libjson-c5_0.18-r1_mips_24kc.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-r11",
+          "architecture": "mips_24kc",
+          "filename": "liblua5.1.5_5.1.5-r11_mips_24kc.ipk",
+          "sha256": "a8326aaa15fbad9920269773af245841e44491dfb5b37266bbd08ccbdfcc1a17",
+          "size": 64010,
+          "installed_size": 143360,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base/liblua5.1.5_5.1.5-r11_mips_24kc.ipk",
+          "blob": "objects/a8326aaa15fbad9920269773af245841e44491dfb5b37266bbd08ccbdfcc1a17/liblua5.1.5_5.1.5-r11_mips_24kc.ipk"
+        },
+        {
+          "name": "libubox20240329",
+          "version": "2025.07.23~49056d17-r1",
+          "architecture": "mips_24kc",
+          "filename": "libubox20240329_2025.07.23~49056d17-r1_mips_24kc.ipk",
+          "sha256": "de67ed050d0f8e3970a90edaf05384ef74b48ff974980d4bc5423576b5f2a723",
+          "size": 25909,
+          "installed_size": 71680,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base/libubox20240329_2025.07.23~49056d17-r1_mips_24kc.ipk",
+          "blob": "objects/de67ed050d0f8e3970a90edaf05384ef74b48ff974980d4bc5423576b5f2a723/libubox20240329_2025.07.23~49056d17-r1_mips_24kc.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "mips_24kc",
+          "filename": "libubus-lua_2025.10.17~60e04048-r1_mips_24kc.ipk",
+          "sha256": "6e9c8b81a7b950229452d91d0555b65a747af5eec5fec25fd5878cb1986b3f25",
+          "size": 7052,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libubus20250102",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base/libubus-lua_2025.10.17~60e04048-r1_mips_24kc.ipk",
+          "blob": "objects/6e9c8b81a7b950229452d91d0555b65a747af5eec5fec25fd5878cb1986b3f25/libubus-lua_2025.10.17~60e04048-r1_mips_24kc.ipk"
+        },
+        {
+          "name": "libubus20250102",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "mips_24kc",
+          "filename": "libubus20250102_2025.10.17~60e04048-r1_mips_24kc.ipk",
+          "sha256": "27b32d1431b707c5b40f2a4716053cf2ca8bc2d8ee17ea0c7fc697595ae6b0fb",
+          "size": 10728,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base/libubus20250102_2025.10.17~60e04048-r1_mips_24kc.ipk",
+          "blob": "objects/27b32d1431b707c5b40f2a4716053cf2ca8bc2d8ee17ea0c7fc697595ae6b0fb/libubus20250102_2025.10.17~60e04048-r1_mips_24kc.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "mips_24kc",
+          "filename": "libuci-lua_2025.01.20~16ff0bad-r1_mips_24kc.ipk",
+          "sha256": "2cc1e40325424bd0c1c3419e69c4fb9e226504bca46cef2057e28942e403906e",
+          "size": 6737,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libuci20250120",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base/libuci-lua_2025.01.20~16ff0bad-r1_mips_24kc.ipk",
+          "blob": "objects/2cc1e40325424bd0c1c3419e69c4fb9e226504bca46cef2057e28942e403906e/libuci-lua_2025.01.20~16ff0bad-r1_mips_24kc.ipk"
+        },
+        {
+          "name": "libuci20250120",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "mips_24kc",
+          "filename": "libuci20250120_2025.01.20~16ff0bad-r1_mips_24kc.ipk",
+          "sha256": "3ff966a91c65ecc932c1ab8fc9ce99ddb51cdf559efcaf4912147a8f45558506",
+          "size": 15652,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base/libuci20250120_2025.01.20~16ff0bad-r1_mips_24kc.ipk",
+          "blob": "objects/3ff966a91c65ecc932c1ab8fc9ce99ddb51cdf559efcaf4912147a8f45558506/libuci20250120_2025.01.20~16ff0bad-r1_mips_24kc.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-r11",
+          "architecture": "mips_24kc",
+          "filename": "lua_5.1.5-r11_mips_24kc.ipk",
+          "sha256": "cd7f86d04b9a477b8c40400a11563ce5da0f760700239e84091f97f86e042f03",
+          "size": 5373,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/base/lua_5.1.5-r11_mips_24kc.ipk",
+          "blob": "objects/cd7f86d04b9a477b8c40400a11563ce5da0f760700239e84091f97f86e042f03/lua_5.1.5-r11_mips_24kc.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "26.286.75782~0e65379",
+          "architecture": "mips_24kc",
+          "filename": "luci-lib-jsonc_26.286.75782~0e65379_mips_24kc.ipk",
+          "sha256": "f33f9d80bc627ed7113699877f530189a31485697c30c8ee7b65e29ac7e0bc77",
+          "size": 5085,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/luci",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mips_24kc/luci/luci-lib-jsonc_26.286.75782~0e65379_mips_24kc.ipk",
+          "blob": "objects/f33f9d80bc627ed7113699877f530189a31485697c30c8ee7b65e29ac7e0bc77/luci-lib-jsonc_26.286.75782~0e65379_mips_24kc.ipk"
+        }
+      ]
+    },
+    {
+      "version": "24.10.5",
+      "architecture": "mipsel_24kc",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.18-r1",
+          "architecture": "mipsel_24kc",
+          "filename": "libjson-c5_0.18-r1_mipsel_24kc.ipk",
+          "sha256": "a73411f0e724b6c99d85b961125022807396c43c824a223ed5120972996ef74c",
+          "size": 24640,
+          "installed_size": 71680,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base/libjson-c5_0.18-r1_mipsel_24kc.ipk",
+          "blob": "objects/a73411f0e724b6c99d85b961125022807396c43c824a223ed5120972996ef74c/libjson-c5_0.18-r1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-r11",
+          "architecture": "mipsel_24kc",
+          "filename": "liblua5.1.5_5.1.5-r11_mipsel_24kc.ipk",
+          "sha256": "f45aa78c6ec8939a9ca90042776ad58aeea99c8e738f5043eb1d53a07a43bb29",
+          "size": 63936,
+          "installed_size": 143360,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base/liblua5.1.5_5.1.5-r11_mipsel_24kc.ipk",
+          "blob": "objects/f45aa78c6ec8939a9ca90042776ad58aeea99c8e738f5043eb1d53a07a43bb29/liblua5.1.5_5.1.5-r11_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubox20240329",
+          "version": "2025.07.23~49056d17-r1",
+          "architecture": "mipsel_24kc",
+          "filename": "libubox20240329_2025.07.23~49056d17-r1_mipsel_24kc.ipk",
+          "sha256": "623ad57ce38bd9eb6b46b6fa8d254ad69c8b6543cde88cbb49c1b7b13f1639af",
+          "size": 25847,
+          "installed_size": 71680,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base/libubox20240329_2025.07.23~49056d17-r1_mipsel_24kc.ipk",
+          "blob": "objects/623ad57ce38bd9eb6b46b6fa8d254ad69c8b6543cde88cbb49c1b7b13f1639af/libubox20240329_2025.07.23~49056d17-r1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "mipsel_24kc",
+          "filename": "libubus-lua_2025.10.17~60e04048-r1_mipsel_24kc.ipk",
+          "sha256": "c2b80d0a4dea62b14d2ebb80fe8fa343c029824b68c4770a525e875f814edc50",
+          "size": 7425,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libubus20250102",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base/libubus-lua_2025.10.17~60e04048-r1_mipsel_24kc.ipk",
+          "blob": "objects/c2b80d0a4dea62b14d2ebb80fe8fa343c029824b68c4770a525e875f814edc50/libubus-lua_2025.10.17~60e04048-r1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubus20250102",
+          "version": "2025.10.17~60e04048-r1",
+          "architecture": "mipsel_24kc",
+          "filename": "libubus20250102_2025.10.17~60e04048-r1_mipsel_24kc.ipk",
+          "sha256": "93c2d6590d0fba14d09fb30afda7b627584f78d435c34994b3ca852b4f90cc3e",
+          "size": 10781,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base/libubus20250102_2025.10.17~60e04048-r1_mipsel_24kc.ipk",
+          "blob": "objects/93c2d6590d0fba14d09fb30afda7b627584f78d435c34994b3ca852b4f90cc3e/libubus20250102_2025.10.17~60e04048-r1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "mipsel_24kc",
+          "filename": "libuci-lua_2025.01.20~16ff0bad-r1_mipsel_24kc.ipk",
+          "sha256": "341787abb9071de7c1fc8f1ba253ecf8ce626245f61637e9dc886196c96b7525",
+          "size": 6684,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libuci20250120",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base/libuci-lua_2025.01.20~16ff0bad-r1_mipsel_24kc.ipk",
+          "blob": "objects/341787abb9071de7c1fc8f1ba253ecf8ce626245f61637e9dc886196c96b7525/libuci-lua_2025.01.20~16ff0bad-r1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libuci20250120",
+          "version": "2025.01.20~16ff0bad-r1",
+          "architecture": "mipsel_24kc",
+          "filename": "libuci20250120_2025.01.20~16ff0bad-r1_mipsel_24kc.ipk",
+          "sha256": "877e663d1a6acfdd0635adc71b0c15e3ef95be0cfc044b78a66fef4870560699",
+          "size": 15826,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "libubox20240329"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base/libuci20250120_2025.01.20~16ff0bad-r1_mipsel_24kc.ipk",
+          "blob": "objects/877e663d1a6acfdd0635adc71b0c15e3ef95be0cfc044b78a66fef4870560699/libuci20250120_2025.01.20~16ff0bad-r1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-r11",
+          "architecture": "mipsel_24kc",
+          "filename": "lua_5.1.5-r11_mipsel_24kc.ipk",
+          "sha256": "61470b8bee6127248aa81c8bd01a5fd9873c46b1c76e29210a5a17586f192546",
+          "size": 5389,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/base/lua_5.1.5-r11_mipsel_24kc.ipk",
+          "blob": "objects/61470b8bee6127248aa81c8bd01a5fd9873c46b1c76e29210a5a17586f192546/lua_5.1.5-r11_mipsel_24kc.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "26.286.75782~0e65379",
+          "architecture": "mipsel_24kc",
+          "filename": "luci-lib-jsonc_26.286.75782~0e65379_mipsel_24kc.ipk",
+          "sha256": "d76cdd178906728e9d175d64386bc036c8393aaa3b80a2bcc4f9e07442393983",
+          "size": 5073,
+          "installed_size": 71680,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/luci",
+          "url": "https://downloads.openwrt.org/releases/24.10.5/packages/mipsel_24kc/luci/luci-lib-jsonc_26.286.75782~0e65379_mipsel_24kc.ipk",
+          "blob": "objects/d76cdd178906728e9d175d64386bc036c8393aaa3b80a2bcc4f9e07442393983/luci-lib-jsonc_26.286.75782~0e65379_mipsel_24kc.ipk"
+        }
+      ]
+    },
+    {
+      "version": "22.03.7",
+      "architecture": "mipsel_24kc",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.15-2",
+          "architecture": "mipsel_24kc",
+          "filename": "libjson-c5_0.15-2_mipsel_24kc.ipk",
+          "sha256": "2cbad476c8a49cc3fbcae06b234fd7976dd70b681745f762988eabae61369679",
+          "size": 22955,
+          "installed_size": 22156,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base/libjson-c5_0.15-2_mipsel_24kc.ipk",
+          "blob": "objects/2cbad476c8a49cc3fbcae06b234fd7976dd70b681745f762988eabae61369679/libjson-c5_0.15-2_mipsel_24kc.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-11",
+          "architecture": "mipsel_24kc",
+          "filename": "liblua5.1.5_5.1.5-11_mipsel_24kc.ipk",
+          "sha256": "616cb106bdca5a6499fff9ab5bcf56692ddeeab1c177fb1a521078ec686dd89d",
+          "size": 64393,
+          "installed_size": 63574,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base/liblua5.1.5_5.1.5-11_mipsel_24kc.ipk",
+          "blob": "objects/616cb106bdca5a6499fff9ab5bcf56692ddeeab1c177fb1a521078ec686dd89d/liblua5.1.5_5.1.5-11_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubox20220515",
+          "version": "2022-05-15-d2223ef9-1",
+          "architecture": "mipsel_24kc",
+          "filename": "libubox20220515_2022-05-15-d2223ef9-1_mipsel_24kc.ipk",
+          "sha256": "fcbe350acc70feb612fd22e68a21adafdb50aefe1779e7834d6f77ce908abf0b",
+          "size": 20211,
+          "installed_size": 19436,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base/libubox20220515_2022-05-15-d2223ef9-1_mipsel_24kc.ipk",
+          "blob": "objects/fcbe350acc70feb612fd22e68a21adafdb50aefe1779e7834d6f77ce908abf0b/libubox20220515_2022-05-15-d2223ef9-1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2022-06-01-2bebf93c-1",
+          "architecture": "mipsel_24kc",
+          "filename": "libubus-lua_2022-06-01-2bebf93c-1_mipsel_24kc.ipk",
+          "sha256": "6fcb4e5a79b4ecb8e066768cec930afbbaf5598b689631e18b5ca2fecf7f1f82",
+          "size": 7713,
+          "installed_size": 6896,
+          "depends": [
+            "libc",
+            "libubus20220601",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base/libubus-lua_2022-06-01-2bebf93c-1_mipsel_24kc.ipk",
+          "blob": "objects/6fcb4e5a79b4ecb8e066768cec930afbbaf5598b689631e18b5ca2fecf7f1f82/libubus-lua_2022-06-01-2bebf93c-1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libubus20220601",
+          "version": "2022-06-01-2bebf93c-1",
+          "architecture": "mipsel_24kc",
+          "filename": "libubus20220601_2022-06-01-2bebf93c-1_mipsel_24kc.ipk",
+          "sha256": "74df4438488fd3021b7d2d3835765d005baab87a98e352f8b09f9f00f83396ae",
+          "size": 10126,
+          "installed_size": 9319,
+          "depends": [
+            "libc",
+            "libubox20220515"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base/libubus20220601_2022-06-01-2bebf93c-1_mipsel_24kc.ipk",
+          "blob": "objects/74df4438488fd3021b7d2d3835765d005baab87a98e352f8b09f9f00f83396ae/libubus20220601_2022-06-01-2bebf93c-1_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2021-10-22-f84f49f0-6",
+          "architecture": "mipsel_24kc",
+          "filename": "libuci-lua_2021-10-22-f84f49f0-6_mipsel_24kc.ipk",
+          "sha256": "ed6da4f81b8ee99e1e9703f04985cc25aa2c7a5924014c0fc59f66f3dba578a2",
+          "size": 6823,
+          "installed_size": 6062,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base/libuci-lua_2021-10-22-f84f49f0-6_mipsel_24kc.ipk",
+          "blob": "objects/ed6da4f81b8ee99e1e9703f04985cc25aa2c7a5924014c0fc59f66f3dba578a2/libuci-lua_2021-10-22-f84f49f0-6_mipsel_24kc.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2021-10-22-f84f49f0-6",
+          "architecture": "mipsel_24kc",
+          "filename": "libuci20130104_2021-10-22-f84f49f0-6_mipsel_24kc.ipk",
+          "sha256": "a4e2fa0e7190aaa92b774ea0b48740a30a80789e9668b50a8f5da174ed5a3fb3",
+          "size": 15741,
+          "installed_size": 14983,
+          "depends": [
+            "libc",
+            "libubox20220515"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base/libuci20130104_2021-10-22-f84f49f0-6_mipsel_24kc.ipk",
+          "blob": "objects/a4e2fa0e7190aaa92b774ea0b48740a30a80789e9668b50a8f5da174ed5a3fb3/libuci20130104_2021-10-22-f84f49f0-6_mipsel_24kc.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-11",
+          "architecture": "mipsel_24kc",
+          "filename": "lua_5.1.5-11_mipsel_24kc.ipk",
+          "sha256": "19d3d76d138b12fd1871c80795bb0e13f9a4b28d789a13b6efb8c2a5e1637bc4",
+          "size": 5537,
+          "installed_size": 4666,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/base/lua_5.1.5-11_mipsel_24kc.ipk",
+          "blob": "objects/19d3d76d138b12fd1871c80795bb0e13f9a4b28d789a13b6efb8c2a5e1637bc4/lua_5.1.5-11_mipsel_24kc.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-23.298.74581-7dfbbca",
+          "architecture": "mipsel_24kc",
+          "filename": "luci-lib-jsonc_git-23.298.74581-7dfbbca_mipsel_24kc.ipk",
+          "sha256": "d032354b1d80b8281377a45e8ee1ed3be9e657c82e735a3c25791462a5898446",
+          "size": 5256,
+          "installed_size": 4411,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/luci",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mipsel_24kc/luci/luci-lib-jsonc_git-23.298.74581-7dfbbca_mipsel_24kc.ipk",
+          "blob": "objects/d032354b1d80b8281377a45e8ee1ed3be9e657c82e735a3c25791462a5898446/luci-lib-jsonc_git-23.298.74581-7dfbbca_mipsel_24kc.ipk"
+        }
+      ]
+    },
+    {
+      "version": "22.03.7",
+      "architecture": "aarch64_cortex-a53",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.15-2",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libjson-c5_0.15-2_aarch64_cortex-a53.ipk",
+          "sha256": "857cf90fb862dfd57bf5ed5066cc4a6381d74e8ea06be55702ef7608b169dfe4",
+          "size": 29343,
+          "installed_size": 28556,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base/libjson-c5_0.15-2_aarch64_cortex-a53.ipk",
+          "blob": "objects/857cf90fb862dfd57bf5ed5066cc4a6381d74e8ea06be55702ef7608b169dfe4/libjson-c5_0.15-2_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-11",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "liblua5.1.5_5.1.5-11_aarch64_cortex-a53.ipk",
+          "sha256": "f775c5b53079a9b2b23351b9499e34be33c9a2e0e72f51f1daa103b0aa898f6d",
+          "size": 78637,
+          "installed_size": 77780,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base/liblua5.1.5_5.1.5-11_aarch64_cortex-a53.ipk",
+          "blob": "objects/f775c5b53079a9b2b23351b9499e34be33c9a2e0e72f51f1daa103b0aa898f6d/liblua5.1.5_5.1.5-11_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubox20220515",
+          "version": "2022-05-15-d2223ef9-1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubox20220515_2022-05-15-d2223ef9-1_aarch64_cortex-a53.ipk",
+          "sha256": "493b773ec6c53f009e743d6824586e585dc4448e25817ed1612810274f6f36cc",
+          "size": 24972,
+          "installed_size": 24274,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base/libubox20220515_2022-05-15-d2223ef9-1_aarch64_cortex-a53.ipk",
+          "blob": "objects/493b773ec6c53f009e743d6824586e585dc4448e25817ed1612810274f6f36cc/libubox20220515_2022-05-15-d2223ef9-1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2022-06-01-2bebf93c-1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubus-lua_2022-06-01-2bebf93c-1_aarch64_cortex-a53.ipk",
+          "sha256": "4b3af480d098dfb41137035088146d09ed18ca42ac3b1506c4d8468a4ca18657",
+          "size": 7998,
+          "installed_size": 7199,
+          "depends": [
+            "libc",
+            "libubus20220601",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base/libubus-lua_2022-06-01-2bebf93c-1_aarch64_cortex-a53.ipk",
+          "blob": "objects/4b3af480d098dfb41137035088146d09ed18ca42ac3b1506c4d8468a4ca18657/libubus-lua_2022-06-01-2bebf93c-1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libubus20220601",
+          "version": "2022-06-01-2bebf93c-1",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libubus20220601_2022-06-01-2bebf93c-1_aarch64_cortex-a53.ipk",
+          "sha256": "37e292eb94ca0260092eccdd37bec7afe8deb8e20557fa0634f3bfe7262ebd09",
+          "size": 12131,
+          "installed_size": 11347,
+          "depends": [
+            "libc",
+            "libubox20220515"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base/libubus20220601_2022-06-01-2bebf93c-1_aarch64_cortex-a53.ipk",
+          "blob": "objects/37e292eb94ca0260092eccdd37bec7afe8deb8e20557fa0634f3bfe7262ebd09/libubus20220601_2022-06-01-2bebf93c-1_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2021-10-22-f84f49f0-6",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libuci-lua_2021-10-22-f84f49f0-6_aarch64_cortex-a53.ipk",
+          "sha256": "49ed0407e696e1a2ab0a4138e99200f00ef739cccfac35dfc803e38d9d122abc",
+          "size": 8091,
+          "installed_size": 7311,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base/libuci-lua_2021-10-22-f84f49f0-6_aarch64_cortex-a53.ipk",
+          "blob": "objects/49ed0407e696e1a2ab0a4138e99200f00ef739cccfac35dfc803e38d9d122abc/libuci-lua_2021-10-22-f84f49f0-6_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2021-10-22-f84f49f0-6",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "libuci20130104_2021-10-22-f84f49f0-6_aarch64_cortex-a53.ipk",
+          "sha256": "9025db6fb0fb4ed3e1512ccea323e0cca07a800a993e2c4a9de34be35a18599b",
+          "size": 18732,
+          "installed_size": 17952,
+          "depends": [
+            "libc",
+            "libubox20220515"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base/libuci20130104_2021-10-22-f84f49f0-6_aarch64_cortex-a53.ipk",
+          "blob": "objects/9025db6fb0fb4ed3e1512ccea323e0cca07a800a993e2c4a9de34be35a18599b/libuci20130104_2021-10-22-f84f49f0-6_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-11",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "lua_5.1.5-11_aarch64_cortex-a53.ipk",
+          "sha256": "55ea4f2e2644e0910d0ebd5c55035befc3faa0de68bacb024f1929347626b337",
+          "size": 5856,
+          "installed_size": 4972,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/base/lua_5.1.5-11_aarch64_cortex-a53.ipk",
+          "blob": "objects/55ea4f2e2644e0910d0ebd5c55035befc3faa0de68bacb024f1929347626b337/lua_5.1.5-11_aarch64_cortex-a53.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-23.298.74581-7dfbbca",
+          "architecture": "aarch64_cortex-a53",
+          "filename": "luci-lib-jsonc_git-23.298.74581-7dfbbca_aarch64_cortex-a53.ipk",
+          "sha256": "6e6664a0cfde6192825eaa4ff1347fcd0027ad89ba0760241ff2c91cb237a900",
+          "size": 5260,
+          "installed_size": 4420,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/luci",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/aarch64_cortex-a53/luci/luci-lib-jsonc_git-23.298.74581-7dfbbca_aarch64_cortex-a53.ipk",
+          "blob": "objects/6e6664a0cfde6192825eaa4ff1347fcd0027ad89ba0760241ff2c91cb237a900/luci-lib-jsonc_git-23.298.74581-7dfbbca_aarch64_cortex-a53.ipk"
+        }
+      ]
+    },
+    {
+      "version": "22.03.7",
+      "architecture": "mips_24kc",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.15-2",
+          "architecture": "mips_24kc",
+          "filename": "libjson-c5_0.15-2_mips_24kc.ipk",
+          "sha256": "4fbcd0ea12ec6ca1cf5827607835a5177061b2ff73e494e7c8df79a8249ef670",
+          "size": 22726,
+          "installed_size": 21938,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base/libjson-c5_0.15-2_mips_24kc.ipk",
+          "blob": "objects/4fbcd0ea12ec6ca1cf5827607835a5177061b2ff73e494e7c8df79a8249ef670/libjson-c5_0.15-2_mips_24kc.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-11",
+          "architecture": "mips_24kc",
+          "filename": "liblua5.1.5_5.1.5-11_mips_24kc.ipk",
+          "sha256": "2d61eb3d9cc85ce1f0de89a874cd7365219d70cd0a0e518010550ef54835724a",
+          "size": 64561,
+          "installed_size": 64083,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base/liblua5.1.5_5.1.5-11_mips_24kc.ipk",
+          "blob": "objects/2d61eb3d9cc85ce1f0de89a874cd7365219d70cd0a0e518010550ef54835724a/liblua5.1.5_5.1.5-11_mips_24kc.ipk"
+        },
+        {
+          "name": "libubox20220515",
+          "version": "2022-05-15-d2223ef9-1",
+          "architecture": "mips_24kc",
+          "filename": "libubox20220515_2022-05-15-d2223ef9-1_mips_24kc.ipk",
+          "sha256": "6351877a696dbab14c05c83cf9beaa96c6f6bfab9e90e758dbfc2e3d3e3c7371",
+          "size": 20204,
+          "installed_size": 19445,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base/libubox20220515_2022-05-15-d2223ef9-1_mips_24kc.ipk",
+          "blob": "objects/6351877a696dbab14c05c83cf9beaa96c6f6bfab9e90e758dbfc2e3d3e3c7371/libubox20220515_2022-05-15-d2223ef9-1_mips_24kc.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2022-06-01-2bebf93c-1",
+          "architecture": "mips_24kc",
+          "filename": "libubus-lua_2022-06-01-2bebf93c-1_mips_24kc.ipk",
+          "sha256": "566ede3807689dbf0249fb4ea238712c605ff2c2c486b8f2bc969769d4190181",
+          "size": 7400,
+          "installed_size": 6581,
+          "depends": [
+            "libc",
+            "libubus20220601",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base/libubus-lua_2022-06-01-2bebf93c-1_mips_24kc.ipk",
+          "blob": "objects/566ede3807689dbf0249fb4ea238712c605ff2c2c486b8f2bc969769d4190181/libubus-lua_2022-06-01-2bebf93c-1_mips_24kc.ipk"
+        },
+        {
+          "name": "libubus20220601",
+          "version": "2022-06-01-2bebf93c-1",
+          "architecture": "mips_24kc",
+          "filename": "libubus20220601_2022-06-01-2bebf93c-1_mips_24kc.ipk",
+          "sha256": "f5f80e176565c384d27f4efb635285f7c9ec303e596c5cb26656a238db075dd5",
+          "size": 10074,
+          "installed_size": 9269,
+          "depends": [
+            "libc",
+            "libubox20220515"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base/libubus20220601_2022-06-01-2bebf93c-1_mips_24kc.ipk",
+          "blob": "objects/f5f80e176565c384d27f4efb635285f7c9ec303e596c5cb26656a238db075dd5/libubus20220601_2022-06-01-2bebf93c-1_mips_24kc.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2021-10-22-f84f49f0-6",
+          "architecture": "mips_24kc",
+          "filename": "libuci-lua_2021-10-22-f84f49f0-6_mips_24kc.ipk",
+          "sha256": "ade1b41b7d2f3946e97f7438e49211779513704056cfcbcaa029141b799c21be",
+          "size": 6867,
+          "installed_size": 6114,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base/libuci-lua_2021-10-22-f84f49f0-6_mips_24kc.ipk",
+          "blob": "objects/ade1b41b7d2f3946e97f7438e49211779513704056cfcbcaa029141b799c21be/libuci-lua_2021-10-22-f84f49f0-6_mips_24kc.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2021-10-22-f84f49f0-6",
+          "architecture": "mips_24kc",
+          "filename": "libuci20130104_2021-10-22-f84f49f0-6_mips_24kc.ipk",
+          "sha256": "8c3a2240e916169db8988ede2c57e7389e7e5aefb4d48a6f35e3d7e18528f2f2",
+          "size": 15612,
+          "installed_size": 14861,
+          "depends": [
+            "libc",
+            "libubox20220515"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base/libuci20130104_2021-10-22-f84f49f0-6_mips_24kc.ipk",
+          "blob": "objects/8c3a2240e916169db8988ede2c57e7389e7e5aefb4d48a6f35e3d7e18528f2f2/libuci20130104_2021-10-22-f84f49f0-6_mips_24kc.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-11",
+          "architecture": "mips_24kc",
+          "filename": "lua_5.1.5-11_mips_24kc.ipk",
+          "sha256": "f8ab3b9accba23c183860abb9597066ed98fee7dde3abc733b477d664b11eebc",
+          "size": 5535,
+          "installed_size": 4662,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/base/lua_5.1.5-11_mips_24kc.ipk",
+          "blob": "objects/f8ab3b9accba23c183860abb9597066ed98fee7dde3abc733b477d664b11eebc/lua_5.1.5-11_mips_24kc.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-23.298.74581-7dfbbca",
+          "architecture": "mips_24kc",
+          "filename": "luci-lib-jsonc_git-23.298.74581-7dfbbca_mips_24kc.ipk",
+          "sha256": "8ddbb86eac2df6a43857dcb541299f752b39d9797aa8f50f2bd2271571a85a88",
+          "size": 5279,
+          "installed_size": 4460,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/luci",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/mips_24kc/luci/luci-lib-jsonc_git-23.298.74581-7dfbbca_mips_24kc.ipk",
+          "blob": "objects/8ddbb86eac2df6a43857dcb541299f752b39d9797aa8f50f2bd2271571a85a88/luci-lib-jsonc_git-23.298.74581-7dfbbca_mips_24kc.ipk"
+        }
+      ]
+    },
+    {
+      "version": "22.03.7",
+      "architecture": "arm_cortex-a9",
+      "package_manager": "opkg",
+      "roots": [
+        "lua",
+        "libuci-lua",
+        "libubus-lua",
+        "luci-lib-jsonc"
+      ],
+      "packages": [
+        {
+          "name": "libjson-c5",
+          "version": "0.15-2",
+          "architecture": "arm_cortex-a9",
+          "filename": "libjson-c5_0.15-2_arm_cortex-a9.ipk",
+          "sha256": "b95fb92dee2d9f9307cb379f47bf186d3497a4d68fc1fb652de49e87be854e75",
+          "size": 24035,
+          "installed_size": 23265,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libjson-c"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base/libjson-c5_0.15-2_arm_cortex-a9.ipk",
+          "blob": "objects/b95fb92dee2d9f9307cb379f47bf186d3497a4d68fc1fb652de49e87be854e75/libjson-c5_0.15-2_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "liblua5.1.5",
+          "version": "5.1.5-11",
+          "architecture": "arm_cortex-a9",
+          "filename": "liblua5.1.5_5.1.5-11_arm_cortex-a9.ipk",
+          "sha256": "0079047c41eff00aa7f75a0a4af3e2a0206b06bc5ea3bf922dccf21735ed6538",
+          "size": 62267,
+          "installed_size": 61544,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "liblua"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base/liblua5.1.5_5.1.5-11_arm_cortex-a9.ipk",
+          "blob": "objects/0079047c41eff00aa7f75a0a4af3e2a0206b06bc5ea3bf922dccf21735ed6538/liblua5.1.5_5.1.5-11_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubox20220515",
+          "version": "2022-05-15-d2223ef9-1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubox20220515_2022-05-15-d2223ef9-1_arm_cortex-a9.ipk",
+          "sha256": "f0fde086b306df268b6f417c327d91f6132d1bd6b2712ea055ee7dea86de6d60",
+          "size": 19154,
+          "installed_size": 18377,
+          "depends": [
+            "libc"
+          ],
+          "provides": [
+            "libubox"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base/libubox20220515_2022-05-15-d2223ef9-1_arm_cortex-a9.ipk",
+          "blob": "objects/f0fde086b306df268b6f417c327d91f6132d1bd6b2712ea055ee7dea86de6d60/libubox20220515_2022-05-15-d2223ef9-1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus-lua",
+          "version": "2022-06-01-2bebf93c-1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus-lua_2022-06-01-2bebf93c-1_arm_cortex-a9.ipk",
+          "sha256": "5cd916e1877f7c83a0465b0bf41cbe8f3320f33d6577728b76ff65cb2fdba98d",
+          "size": 7061,
+          "installed_size": 6245,
+          "depends": [
+            "libc",
+            "libubus20220601",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base/libubus-lua_2022-06-01-2bebf93c-1_arm_cortex-a9.ipk",
+          "blob": "objects/5cd916e1877f7c83a0465b0bf41cbe8f3320f33d6577728b76ff65cb2fdba98d/libubus-lua_2022-06-01-2bebf93c-1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libubus20220601",
+          "version": "2022-06-01-2bebf93c-1",
+          "architecture": "arm_cortex-a9",
+          "filename": "libubus20220601_2022-06-01-2bebf93c-1_arm_cortex-a9.ipk",
+          "sha256": "0b6c9d2ff7e4d4b5de376a5aad99d92af4fc1d12e2355df0eeaa8c247a0ab4a8",
+          "size": 9855,
+          "installed_size": 9105,
+          "depends": [
+            "libc",
+            "libubox20220515"
+          ],
+          "provides": [
+            "libubus"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base/libubus20220601_2022-06-01-2bebf93c-1_arm_cortex-a9.ipk",
+          "blob": "objects/0b6c9d2ff7e4d4b5de376a5aad99d92af4fc1d12e2355df0eeaa8c247a0ab4a8/libubus20220601_2022-06-01-2bebf93c-1_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci-lua",
+          "version": "2021-10-22-f84f49f0-6",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci-lua_2021-10-22-f84f49f0-6_arm_cortex-a9.ipk",
+          "sha256": "ced1df6eb5d4198ee9ec6662bac4e358aa7f3abab46cd7979c25f0d2e99cee3e",
+          "size": 6417,
+          "installed_size": 5663,
+          "depends": [
+            "libc",
+            "libuci20130104",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base/libuci-lua_2021-10-22-f84f49f0-6_arm_cortex-a9.ipk",
+          "blob": "objects/ced1df6eb5d4198ee9ec6662bac4e358aa7f3abab46cd7979c25f0d2e99cee3e/libuci-lua_2021-10-22-f84f49f0-6_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "libuci20130104",
+          "version": "2021-10-22-f84f49f0-6",
+          "architecture": "arm_cortex-a9",
+          "filename": "libuci20130104_2021-10-22-f84f49f0-6_arm_cortex-a9.ipk",
+          "sha256": "d9a614a318c607a8193dfbe95c0b9fcdeb6040bc7aa3b640d94465fa1754fbe6",
+          "size": 15682,
+          "installed_size": 14951,
+          "depends": [
+            "libc",
+            "libubox20220515"
+          ],
+          "provides": [
+            "libuci"
+          ],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base/libuci20130104_2021-10-22-f84f49f0-6_arm_cortex-a9.ipk",
+          "blob": "objects/d9a614a318c607a8193dfbe95c0b9fcdeb6040bc7aa3b640d94465fa1754fbe6/libuci20130104_2021-10-22-f84f49f0-6_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "lua",
+          "version": "5.1.5-11",
+          "architecture": "arm_cortex-a9",
+          "filename": "lua_5.1.5-11_arm_cortex-a9.ipk",
+          "sha256": "c557194b555f8c880bba5f05bc23d471a9ae187ccf7c991e2623b22d59208f36",
+          "size": 5452,
+          "installed_size": 4597,
+          "depends": [
+            "libc",
+            "liblua5.1.5"
+          ],
+          "provides": [],
+          "feed": "base",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/base/lua_5.1.5-11_arm_cortex-a9.ipk",
+          "blob": "objects/c557194b555f8c880bba5f05bc23d471a9ae187ccf7c991e2623b22d59208f36/lua_5.1.5-11_arm_cortex-a9.ipk"
+        },
+        {
+          "name": "luci-lib-jsonc",
+          "version": "git-23.298.74581-7dfbbca",
+          "architecture": "arm_cortex-a9",
+          "filename": "luci-lib-jsonc_git-23.298.74581-7dfbbca_arm_cortex-a9.ipk",
+          "sha256": "efa1386e0b42ec27173e76bcd8c39d037c3afcf9df9c19214c69ca1c261030b4",
+          "size": 4735,
+          "installed_size": 3897,
+          "depends": [
+            "libc",
+            "liblua5.1.5",
+            "libjson-c5"
+          ],
+          "provides": [],
+          "feed": "luci",
+          "base_url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/luci",
+          "url": "https://downloads.openwrt.org/releases/22.03.7/packages/arm_cortex-a9/luci/luci-lib-jsonc_git-23.298.74581-7dfbbca_arm_cortex-a9.ipk",
+          "blob": "objects/efa1386e0b42ec27173e76bcd8c39d037c3afcf9df9c19214c69ca1c261030b4/luci-lib-jsonc_git-23.298.74581-7dfbbca_arm_cortex-a9.ipk"
+        }
+      ]
+    }
+  ]
+}

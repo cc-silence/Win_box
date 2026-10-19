@@ -4,7 +4,7 @@ from modules.capture_services.openwrt.password_verification import dictionary_pa
 from threading import Event, Lock, Thread
 from copy import deepcopy
 
-from PySide6.QtCore import QObject, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 
 from modules.capture_services.backends import OpenWrtCaptureBackend, WindowsWifiCaptureBackend
@@ -14,7 +14,6 @@ from modules.capture_services.backends.openwrt_backend import (
 from modules.capture_services.openwrt.result_converter import CONVERTIBLE_VERDICTS as _CONVERTIBLE_VERDICTS
 from modules.capture_services.models import CaptureSessionState, WindowsCaptureCapabilities
 from modules.capture_services.task_controller import CaptureTaskController
-from modules.capture_services.task_worker import CaptureTaskWorker
 from modules.capture_services.dependency_service import OpenWrtDependencyService
 from modules.capture_services.verified_results import VerifiedResultCheck, VerifiedResults, check_verified_results
 from modules.capture_services.router_signal_service import RouterSignalService
@@ -375,8 +374,17 @@ class CaptureService(QObject):
             progress = CaptureProgress(
                 "正在停止猜密码", 0, 0, "正在恢复路由器配置，请等待清理完成。", True,
             )
+        connection_changes = {}
+        if normalized_type == CaptureTaskType.CONNECT and state == "starting":
+            # 登录任务与连接状态必须同步发布，避免页面按旧的未连接状态清空当次密码。
+            connection_changes = dict(
+                connection_state=OpenWrtConnectionState.CONNECTING,
+                connection_detail="正在连接 OpenWrt...",
+                last_error="",
+            )
         self.openwrt_backend.snapshot = replace(
             self.openwrt_backend.snapshot,
+            **connection_changes,
             task_type=normalized_type,
             task_state=state,
             pause_state=(self.task_controller.pause_control.state
@@ -410,6 +418,9 @@ class CaptureService(QObject):
 
         if self._shutting_down or self.task_controller.busy:
             return False
+        # 先冻结当次登录输入，后续同步状态通知不得改变后台认证的凭据。
+        settings_copy = dict(settings)
+        password = self._openwrt_password
         session_id = uuid4().hex
         cancel_event = self.task_controller.begin(
             CaptureTaskType.CONNECT.value,
@@ -418,17 +429,11 @@ class CaptureService(QObject):
         )
         if cancel_event is None:
             return False
-        self.openwrt_backend.snapshot = replace(
-            self.openwrt_backend.snapshot,
-            connection_state=OpenWrtConnectionState.CONNECTING,
-            connection_detail="正在连接 OpenWrt...",
-            last_error="",
-        )
-        self.openwrtSnapshotChanged.emit(self.openwrt_backend.snapshot)
-        settings_copy = dict(settings)
-        password = self._openwrt_password
+        network_ready = getattr(self, "network_ready", None)
 
         def operation(event):
+            if network_ready is not None:
+                network_ready(event)
             return self.openwrt_backend.connect(
                 settings_copy,
                 password,
@@ -1517,27 +1522,12 @@ class CaptureService(QObject):
     ):
         """创建服务所有的 QThread/worker，并集中连接完成与清理信号。"""
 
-        thread = QThread(self)
-        worker = CaptureTaskWorker(
-            operation,
-            cancel_event,
-            progress_enabled=progress_slot is not None,
-            message_enabled=message_slot is not None,
+        from .task_completion import start_capture_task
+        start_capture_task(
+            self, session_id, operation, cancel_event,
+            success_slot, failure_slot or self._on_openwrt_worker_failed,
+            progress_slot, message_slot,
         )
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
-        worker.succeeded.connect(success_slot)
-        worker.failed.connect(failure_slot or self._on_openwrt_worker_failed)
-        if progress_slot is not None:
-            worker.progressChanged.connect(progress_slot)
-        if message_slot is not None:
-            worker.messageChannel.connect(message_slot)
-        worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        thread.finished.connect(lambda key=session_id: self._cleanup_openwrt_worker(key))
-        thread.finished.connect(thread.deleteLater)
-        self._openwrt_workers[session_id] = (thread, worker)
-        thread.start()
 
     def _on_openwrt_connect_succeeded(self, result):
         """在主线程处理连接结果；两种指纹确认都不视为失败。"""

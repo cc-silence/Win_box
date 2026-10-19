@@ -158,6 +158,13 @@ class DownloadTaskStatusCoordinator:
         page = self.page
         row_data = page.row_by_id.get(task.software_id)
         if row_data:
+            diagnostic = getattr(task, "engine_diagnostic", "")
+            page._append_info(
+                f"aria2 gid={task.gid} code={task.error_code} "
+                f"received={task.completed_length}/{task.total_length}\n"
+                + (diagnostic or "[no matching engine output captured]"),
+                level="error",
+            )
             page._download_tasks[task.software_id] = task
             row_data["progress_percent"] = getattr(task, "progress_percent", 0.0)
             row_data["download_speed"] = 0

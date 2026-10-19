@@ -8,8 +8,9 @@
 后续扩展 Linux 时优先在这里补充公共规则，而不是在业务代码里散落判断。
 """
 
-import platform
+import sys
 import subprocess
+from pathlib import Path
 from functools import lru_cache
 
 
@@ -31,10 +32,11 @@ def current_os():
     ``platform.system()`` 时写出不一致的字符串。
     """
 
-    name = platform.system().lower()
-    if name == "windows":
+    # sys.platform 是解释器自带常量，不会像 platform.system() 间接启动 ver/CMD。
+    name = sys.platform
+    if name == "win32":
         return WINDOWS
-    if name == "linux":
+    if name.startswith("linux"):
         return LINUX
     if name == "darwin":
         return MACOS
@@ -68,3 +70,47 @@ def subprocess_creationflags():
     if is_windows() and hasattr(subprocess, "CREATE_NO_WINDOW"):
         return subprocess.CREATE_NO_WINDOW
     return 0
+
+
+def windowless_worker_executable():
+    """返回后台管理员入口的无控制台宿主路径，不启动进程。
+
+    源码选同环境 pythonw.exe，发布版保留 GUI 主程序。
+    缺少宿主时报错，不回退到会弹黑窗的控制台解释器。
+    """
+    executable = Path(sys.executable)
+    if not is_windows() or getattr(sys, "frozen", False):
+        return executable
+    executable = executable.with_name("pythonw.exe")
+    if not executable.is_file():
+        raise FileNotFoundError(f"缺少后台解释器：{executable}。请修复 Python 安装环境后重试。")
+    return executable
+
+
+def background_script_command(command):
+    """为后台脚本选择可继承控制台的宿主，返回命令副本。
+
+    源码从 pythonw 启动时改用同环境 python.exe；冻结宿主和 BAT 不变。
+    本函数不启动进程，必须与 background_script_options 配对使用。
+    """
+    result = [str(value) for value in command]
+    if is_windows() and result and Path(result[0]).name.lower() == "pythonw.exe":
+        console_python = Path(result[0]).with_name("python.exe")
+        if not console_python.is_file():
+            raise FileNotFoundError(f"缺少后台脚本解释器：{console_python}。请修复 Python 环境。")
+        result[0] = str(console_python)
+    return result
+
+
+def background_script_options():
+    """返回后台检测脚本的隐藏控制台启动参数。
+
+    进程从创建时就隐藏，普通子进程继承该控制台，无需脚本逐个补参数。
+    CREATE_NO_WINDOW 会去掉控制台，不能替代这个继承契约；不影响安装更新或 GUI 主进程。
+    """
+    if not is_windows():
+        return {}
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": subprocess.CREATE_NEW_CONSOLE, "startupinfo": startup}

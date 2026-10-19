@@ -2,6 +2,7 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 
 from PySide6.QtWidgets import (
+    QProgressBar,
     QAbstractItemView,
     QFrame,
     QHBoxLayout,
@@ -47,6 +48,8 @@ from modules.update_services.update_package_scanner import UpdatePackageScanner
 from modules.update_services.update_settings_manager import UpdateSettingsManager
 from modules.main_pages.download.download_status import (
     STATUS_DONE,
+    STATUS_DOWNLOADING,
+    current_version_display,
     STATUS_NOT_CHECKED,
     STATUS_PAUSED,
     STATUS_TEXT,
@@ -94,7 +97,7 @@ class SoftwareDownloadPage(QFrame):
         self._network_generation = 0  # 代理开关或临时下载方式变化时递增，用来丢弃旧检测结果。
         self._download_mode_switch_prompt = DownloadModeSwitchPromptController()
         # 软件、文件名和状态列允许用户调整；版本、架构和下载方式使用固定宽度。
-        self._resizable_columns = (0, 3, 6)
+        self._resizable_columns = (0, 6)
         self._applying_column_widths = False
         self._column_width_save_timer = QTimer(self)
         self._column_width_save_timer.setSingleShot(True)
@@ -176,7 +179,7 @@ class SoftwareDownloadPage(QFrame):
         toolbar_left.addStretch(1)
         self.resume_all_btn = create_icon_button(
             self,
-            ":/icons/images/icons/cil-media-play.png", "开始所有等待或暂停的下载任务"
+            ":/icons/images/icons/cil-media-play.png", "继续所有已暂停的下载任务"
         )
         self.pause_all_btn = create_icon_button(
             self,
@@ -229,8 +232,8 @@ class SoftwareDownloadPage(QFrame):
         header_view = LeftResizeHeaderView(
             Qt.Horizontal,
             6,
-            (0, 3),
-            {0: 60, 3: 60, 6: status_minimum_width},
+            (0,),
+            {0: 60, 6: status_minimum_width},
             self.table,
         )
         self.table.setHorizontalHeader(header_view)
@@ -347,16 +350,15 @@ class SoftwareDownloadPage(QFrame):
             "pause_single": self.pause_single,
             "cancel_single": self.cancel_single,
             "resume_single": self.resume_single,
-            "cancel_queue_single": self._cancel_queue_single,
             "open_software_dir": self.open_software_dir,
             "retry_with_proxy": self.retry_with_proxy,
             "download_single": self.download_single,
             "arch_mismatch_switch": self._on_arch_mismatch_switch,
             "arch_mismatch_keep": self._on_arch_mismatch_keep,
-            "queue_single": self._queue_single,
             "check_single": self.check_single,
             "check_with_proxy": self.retry_check_with_proxy,
             "cancel_check": self.cancel_check,
+            "auto_download_enabled": self._auto_action_coordinator.download_enabled,
             "start_auto_download": self._auto_action_coordinator.start_download,
             "start_auto_arch_switch": self._auto_action_coordinator.start_arch_switch,
             "cancel_auto_action": self._cancel_auto_action,
@@ -367,7 +369,19 @@ class SoftwareDownloadPage(QFrame):
         )
 
     def _set_status(self, row_data, status, progress=None):
-        # 状态变化会替换整个状态单元格，必须先停止旧按钮持有的倒计时。
+        if status == STATUS_DOWNLOADING and row_data.get("status") == status:
+            row = self._row_for_data(row_data)
+            widget = self.table.cellWidget(row, 6) if row is not None else None
+            bar = widget.findChild(QProgressBar, "downloadProgressBar") if widget else None
+            if bar is not None:
+                from modules.main_pages.status_widget_factory import format_speed
+                if progress is not None:
+                    row_data["progress"] = progress
+                percent = float(row_data.get("progress_percent", row_data.get("progress", 0)))
+                bar.setValue(int(percent * 100))
+                bar.setFormat(f"{percent:.2f} % · {format_speed(row_data.get('download_speed', 0))}")
+                return
+        # 只在状态切换时重建控件，进度刷新原位更新。
         self._auto_action_coordinator.stop(row_data.get("id", ""))
         row_data["status"] = status
         if progress is not None:
@@ -391,7 +405,10 @@ class SoftwareDownloadPage(QFrame):
         packages_by_id = self.package_scanner.scan_completed_packages(scan_targets)
         for row_data in self.rows:
             packages = packages_by_id.get(row_data.get("id", ""), [])
+            previous_packages = row_data.get("completed_packages", [])
             row_data["completed_packages"] = packages
+            if previous_packages == packages:
+                continue
             if row_data.get("status") == STATUS_NOT_CHECKED:
                 row = self._row_for_data(row_data)
                 if row is not None:
@@ -462,12 +479,7 @@ class SoftwareDownloadPage(QFrame):
 
     # ── 下载操作（委托给协调器） ──────────────────────────
 
-    def _queue_single(self, software_id):
-        self._auto_action_coordinator.cancel(software_id)
-        self._download_coordinator.queue_single(software_id)
 
-    def _cancel_queue_single(self, software_id):
-        self._download_coordinator.cancel_queue_single(software_id)
 
     def _copy_download_link(self, software_id):
         self._download_coordinator.copy_download_link(software_id)
@@ -479,7 +491,8 @@ class SoftwareDownloadPage(QFrame):
     def _auto_download_single(self, software_id):
         """倒计时结束后直接提交下载，不把状态栏短暂重绘为普通下载按钮。"""
 
-        self._download_coordinator.download_single(software_id, automatic=True)
+        if self._auto_action_coordinator.download_enabled:
+            self._download_coordinator.download_single(software_id, automatic=True)
 
     def _cancel_auto_action(self, software_id):
         """取消当前检测结果的自动操作，并保留手动下载或入队能力。"""
@@ -608,11 +621,11 @@ class SoftwareDownloadPage(QFrame):
         check_result = self._check_results.get(software_id, {})
         current_version = check_result.get("current_version")
         if current_version and str(current_version).strip() not in ("", "--"):
-            return str(current_version).strip()
+            return current_version_display(current_version)
         version_check = node.get("version_check", {})
         if version_check.get("method") == "manual":
-            return version_check.get("manual_version") or "--"
-        return "--"
+            return current_version_display(version_check.get("manual_version"))
+        return current_version_display(None)
 
     def _on_arch_mismatch_switch(self, row_data, arch):
         self._auto_action_coordinator.cancel(row_data.get("id", ""))

@@ -1,6 +1,7 @@
 """路由器信号管理的白名单快照，不保存无线密码或原始配置。"""
 
 from dataclasses import dataclass
+from .signal_details import SignalDetails
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,8 @@ class RouterSignal:
     radio_disabled: bool
     running: str
     reason: str = ""
+    details: SignalDetails | None = None
+    runtime_note: str = ""
 
 
 @dataclass(frozen=True)

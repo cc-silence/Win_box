@@ -1,0 +1,126 @@
+"""\u53ef\u53d6\u6d88\u7684\u540e\u53f0\u6587\u4ef6\u8ba1\u5212\u548c\u589e\u91cf\u4e0b\u8f7d\u3002"""
+import hashlib
+import json
+import shutil
+import threading
+import time
+import zlib
+from pathlib import Path
+from urllib.parse import urlsplit
+from PySide6.QtCore import QThread, Signal
+from .planner import make_plan, sha256_file
+from .manifest import canonical
+
+
+def unpack_blob(source,target,entry,cancel=lambda:False):
+    """\u9650\u5b9a\u89e3\u538b\u8f93\u51fa\uff0c\u540c\u65f6\u6821\u9a8c\u538b\u7f29\u5185\u5bb9\u548c\u539f\u6587\u4ef6\u6307\u7eb9\u3002"""
+    if source.stat().st_size!=entry["blob_size"] or sha256_file(source,cancel)!=entry["blob_sha256"]:
+        raise ValueError("Downloaded object fingerprint mismatch")
+    unpacker=zlib.decompressobj(); digest=hashlib.sha256(); size=0
+    temporary=target.with_suffix(".part")
+    try:
+        with source.open("rb") as inp,temporary.open("wb") as out:
+            while True:
+                block=inp.read(65536)
+                if not block: break
+                while block:
+                    if cancel(): raise InterruptedError("Update cancelled")
+                    data=unpacker.decompress(block,min(1024*1024,entry["size"]-size+1))
+                    size+=len(data)
+                    if size>entry["size"]: raise ValueError("Decompressed file exceeds signed size")
+                    digest.update(data); out.write(data)
+                    block=unpacker.unconsumed_tail
+            if not unpacker.eof or unpacker.unused_data or size!=entry["size"] or digest.hexdigest()!=entry["sha256"]:
+                raise ValueError("Decompressed file fingerprint mismatch")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class UpdateTransfer(QThread):
+    """\u540c\u4e00\u65f6\u523b\u53ea\u8fd0\u884c\u4e00\u9879\u8ba1\u5212\u6216\u4e0b\u8f7d\uff0c\u9875\u9762\u53ea\u8ba2\u9605\u7ed3\u679c\u3002"""
+    result=Signal(object)
+    failed=Signal(str)
+    progress=Signal(int,int,str)
+
+    def __init__(self,root,catalog,manifest,download=False,parent=None,channels=None):
+        super().__init__(parent)
+        self.root=Path(root); self.catalog=catalog; self.manifest=manifest; self.download=download
+        self.cancel_event=threading.Event(); self.channels=channels
+        self._last_progress=0
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        try:
+            from .cache import prune_completed
+            prune_completed(self.root)
+            plan=make_plan(self.root,self.catalog,self.cancel_event.is_set)
+            if self.download:
+                if plan["conflicts"]: raise ValueError("Local edited files conflict; review the update plan first")
+                self._download(plan)
+            if not self.cancel_event.is_set(): self.result.emit(plan)
+        except InterruptedError:
+            pass
+        except Exception as exc:
+            if not self.cancel_event.is_set(): self.failed.emit(str(exc))
+
+    def _download(self,plan):
+        import requests
+        from modules.network_policy import allowed_channels
+        from .manifest import verify_manifest
+        release=verify_manifest(self.manifest,__import__("modules.app_update_services.trust",fromlist=["PUBLIC_KEY"]).PUBLIC_KEY)
+        base=release.catalog_url.split("/catalog/")[0]
+        stage=self.root/".winbox-update"/release.catalog_sha256
+        stage.mkdir(parents=True,exist_ok=True)
+        if stage.is_symlink() or not stage.resolve().is_relative_to(self.root.resolve()): raise ValueError("Unsafe staging directory")
+        from modules.platform_services.app_update_runtime import prune_runtimes
+        prune_runtimes(stage)
+        required=sum(item["size"]+item["blob_size"] for item in plan["files"])
+        if shutil.disk_usage(self.root).free<required*2+128*1024*1024: raise ValueError("Not enough disk space for download and rollback")
+        channels=self.channels
+        if channels is None:
+            config=json.loads((self.root/"config/app_update.json").read_text(encoding="utf-8")); mode=config.get("network_mode","auto")
+            channels=allowed_channels(None,"direct" if mode=="direct" else "proxy")
+            if not channels and mode=="auto": channels=allowed_channels(None,"direct")
+        if not channels: raise ValueError("No update network route")
+        done=0; total=plan["download_bytes"]
+        with requests.Session() as session:
+            session.trust_env=False
+            for entry in plan["files"]:
+                if self.cancel_event.is_set(): raise InterruptedError()
+                target=stage/(entry["sha256"]+".file")
+                if target.is_file() and target.stat().st_size==entry["size"] and sha256_file(target,self.cancel_event.is_set)==entry["sha256"]:
+                    done+=entry["blob_size"]; self.progress.emit(done,total,entry["path"]); continue
+                compressed=stage/(entry["blob_sha256"]+".z")
+                if not (compressed.is_file() and compressed.stat().st_size==entry["blob_size"] and sha256_file(compressed,self.cancel_event.is_set)==entry["blob_sha256"]):
+                    last=None
+                    for channel in channels:
+                        proxies={"http":channel.proxy_url,"https":channel.proxy_url} if channel.proxy_url else {}
+                        part=compressed.with_suffix(".part"); received=0; start=time.monotonic()
+                        try:
+                            with session.get(base+"/blobs/"+entry["blob_sha256"]+".z",proxies=proxies,
+                                             timeout=(5,5),stream=True,allow_redirects=False) as response:
+                                if response.status_code!=200: raise ValueError("Update download HTTP "+str(response.status_code))
+                                with part.open("wb") as stream:
+                                    for block in response.iter_content(65536):
+                                        if self.cancel_event.is_set(): raise InterruptedError()
+                                        if time.monotonic()-start>300: raise ValueError("File download deadline exceeded")
+                                        received+=len(block)
+                                        if received>entry["blob_size"]: raise ValueError("Download exceeds signed size")
+                                        stream.write(block)
+                                        if time.monotonic()-self._last_progress>=0.1:
+                                            self._last_progress=time.monotonic()
+                                            self.progress.emit(done+received,total,entry["path"])
+                            part.replace(compressed); last=None; break
+                        except requests.exceptions.SSLError: raise
+                        except requests.RequestException as exc: last=exc
+                        finally: part.unlink(missing_ok=True)
+                    if last is not None: raise last
+                unpack_blob(compressed,target,entry,self.cancel_event.is_set)
+                compressed.unlink(missing_ok=True)
+                done+=entry["blob_size"]; self.progress.emit(done,total,entry["path"])
+        (stage/"manifest.json").write_bytes(self.manifest)
+        (stage/"catalog.json").write_bytes(canonical(self.catalog))
+        plan["stage"]=str(stage)

@@ -35,6 +35,7 @@ class Shell(MainWindow):
         r = SimpleNamespace(main_window=self, _exiting=False, _tray_resident_requested=False,
             tray_controller=SimpleNamespace(available=True), _capture_service=None,
             _timer=Mock(), has_features=lambda: False, _memory_optimization_enabled=lambda: True,
+            _startup_firewall_presenter=SimpleNamespace(show_for=Mock(), done=True),
             idle_blockers=lambda: [], _standby_cleanup_milliseconds=lambda: 30000, exit_application=Mock())
         r.notify_activity_finished = lambda: ResidentRuntime.notify_activity_finished(r)
         r.request_hide_main_window = lambda window: ResidentRuntime.request_hide_main_window(r, window)

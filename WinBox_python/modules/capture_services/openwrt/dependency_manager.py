@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from .package_manager import PackageManager, package_error_reason, compare_opkg_versions
-from .common_tool_dependencies import TOOLS, TOOL_KEYS, check_tools
+from .common_tool_dependencies import TOOLS, TOOL_KEYS, TOOL_BY_KEY, check_tools
 
 from modules.capture_services.openwrt.command_builder import quote_argument
 from modules.capture_services.openwrt.models import DependencyInfo, DependencyState
@@ -31,8 +31,9 @@ ONLINE_MIN_OVERLAY_KB = 32 * 1024
 def _removable_packages():
     """可卸载白名单：4 个具名工具包；依赖库永远不在内。"""
     names = set()
-    for packages in OpenWrtDependencyManager.FEATURE_PACKAGES.values():
-        names.update(packages)
+    for key, packages in OpenWrtDependencyManager.FEATURE_PACKAGES.items():
+        if key not in TOOL_BY_KEY or TOOL_BY_KEY[key].removable:
+            names.update(packages)
     names.add("openssh-sftp-server")
     return frozenset(names)
 
@@ -41,7 +42,7 @@ class OpenWrtDependencyManager:
     """集中管理 opkg/apk 依赖，不修改软件源协议、不在检测阶段安装软件。"""
 
     FEATURE_PACKAGES = {
-        **{tool.key: (tool.package,) for tool in TOOLS},
+        **{tool.key: tool.package_names for tool in TOOLS},
         "terminal": ("tmux",),
         "scan": ("aircrack-ng",),
         "handshake": ("aircrack-ng",),
@@ -232,7 +233,12 @@ class OpenWrtDependencyManager:
         def checked():
             return tuple(item for item in self.check(enabled_features, sftp_available, cancel_event)
                          if include_sftp or item.key != "sftp")
-        wanted = self._missing_packages(checked())
+        initial = checked()
+        if enabled_features.get('signal') and any(item.key == 'signal' and item.state != DependencyState.READY for item in initial):
+            from .signal_manager import RouterSignalManager
+            RouterSignalManager(self.command_runner).install_auto(device, cache_dir, cancel_event, tell, uploader)
+            initial = checked()
+        wanted = self._missing_packages(initial)
         if not wanted:
             tell("依赖齐全，无需安装。", "success")
             return checked()
@@ -267,6 +273,8 @@ class OpenWrtDependencyManager:
                          if include_sftp or item.key != "sftp")
         installed = []
         for item in checked():
+            if item.key in TOOL_BY_KEY and not TOOL_BY_KEY[item.key].removable:
+                continue
             if item.state.value != "ready":
                 continue
             if item.key == "sftp":

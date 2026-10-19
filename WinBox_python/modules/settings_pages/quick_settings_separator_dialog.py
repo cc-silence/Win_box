@@ -1,6 +1,6 @@
-"""常用设置分隔符编辑弹窗。
+"""常用脚本分隔符编辑弹窗。
 
-主要作用：让用户新增或修改常用设置列表中的分隔符名称。
+主要作用：让用户新增或修改常用脚本列表中的分隔符名称。
 输入参数：parent 是设置窗口；name 是编辑时已有的分隔符名称，可以为空。
 返回值：用户确认后通过 saved 信号返回名称，取消时不返回数据。
 副作用：只修改弹窗控件状态，不直接写入配置；配置保存由调用方负责。
@@ -19,7 +19,7 @@ from modules.settings_pages.settings_widgets import (
 
 
 class QuickSettingsSeparatorDialog(FramelessDialog):
-    """编辑常用设置分隔符名称的主题弹窗。"""
+    """编辑常用脚本分隔符名称的主题弹窗。"""
 
     saved = Signal(str)
 

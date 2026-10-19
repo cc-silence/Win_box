@@ -11,20 +11,20 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import hashlib
 import ctypes.wintypes
 import json
+import logging
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 import winreg
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from modules.platform_services.windows_uac import run_elevated
 
 
 LOCAL_GPO_FIREWALL_ARG = "--local-gpo-firewall"
@@ -306,8 +306,10 @@ def _source_matches(owner: str) -> list[dict]:
     policy_path = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "GroupPolicy" / "Machine" / "Registry.pol"
     try:
         text = policy_path.read_bytes().decode("utf-16le", errors="ignore")
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise OSError("无法读取防火墙策略源，未将其判为规则缺失。") from exc
     matches = []
     for index, match in enumerate(re.finditer(r"v2\.30\|[^\x00\]]+\|", text)):
         fields = _fields(match.group(0))
@@ -330,14 +332,14 @@ def check_rules(request: dict) -> dict:
         and entry["fields"].get("Dir") == "Out"
     }
     return {
-        "success": expected == actual,
+        "success": expected.issubset(actual) if owner == STARTUP_OWNER else expected == actual,
         "count": len(actual),
         "missing": sorted(expected - actual),
         "extra": sorted(actual - expected),
     }
 
 
-def _powershell_json(script: str, timeout: int = 45):
+def _powershell_json(script: str, timeout: int = 45, stage="防火墙查询"):
     """运行 PowerShell 并解析其 UTF-8 Base64 JSON 输出。
 
     Windows PowerShell 5 的控制台代码页会破坏中文路径，因此脚本必须只向 stdout
@@ -345,15 +347,15 @@ def _powershell_json(script: str, timeout: int = 45):
     """
 
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-    result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired:
+        logging.getLogger("winbox.firewall").warning("Firewall stage timed out: %s (%ss)", stage, timeout)
+        raise TimeoutError(f"{stage}超时（{timeout} 秒），本次尚未确认规则生效，请稍后重试。") from None
     if result.returncode != 0:
         raise OSError((result.stderr or result.stdout or f"PowerShell 退出码 {result.returncode}").strip())
     text = result.stdout.strip()
@@ -363,8 +365,7 @@ def _powershell_json(script: str, timeout: int = 45):
 
 
 def _active_rules(display_names: list[str]) -> list[dict]:
-    """管理员权限查询 ActiveStore 中指定名称的规则及程序路径。"""
-
+    """只查询本次名称对应的 ActiveStore 规则，避免枚举全系统防火墙规则。"""
     names_json = json.dumps(display_names, ensure_ascii=False)
     script = f"""
 $ErrorActionPreference = 'Stop'
@@ -372,63 +373,126 @@ $names = ConvertFrom-Json @'
 {names_json}
 '@
 $rows = @()
-foreach ($name in $names) {{
-    Get-NetFirewallRule -PolicyStore ActiveStore -DisplayName $name -ErrorAction SilentlyContinue |
-        Where-Object {{ $_.Direction -eq 'Outbound' -and $_.Action -eq 'Allow' -and $_.Enabled -eq 'True' }} |
-        ForEach-Object {{
-            $rule = $_
-            $rule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | ForEach-Object {{
-                $rows += [pscustomobject]@{{ name = $rule.DisplayName; program = $_.Program; description = $rule.Description }}
-            }}
-        }}
+$lookupErrors = @()
+$matched = @(Get-NetFirewallRule -PolicyStore ActiveStore -DisplayName $names -ErrorAction SilentlyContinue -ErrorVariable lookupErrors)
+foreach ($failure in $lookupErrors) {{
+    if ($failure.CategoryInfo.Category -ne [Management.Automation.ErrorCategory]::ObjectNotFound) {{ throw $failure }}
 }}
+$matched | Where-Object {{ $names -contains $_.DisplayName -and $_.Direction -eq 'Outbound' -and $_.Action -eq 'Allow' -and $_.Enabled -eq 'True' }} |
+    ForEach-Object {{
+        $rule = $_
+        $rule | Get-NetFirewallApplicationFilter -ErrorAction Stop | ForEach-Object {{
+            $rows += [pscustomobject]@{{ name = $rule.DisplayName; program = $_.Program; description = $rule.Description }}
+        }}
+    }}
 $json = if ($rows.Count -eq 0) {{ '[]' }} else {{ $rows | ConvertTo-Json -Compress }}
 [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$json))
 """
-    data = _powershell_json(script)
+    data = _powershell_json(script, stage="验证防火墙有效规则")
     if isinstance(data, dict):
         return [data]
     return data or []
 
 
-def _verify_active(rules: list[dict], owner: str, *, absent: bool = False) -> None:
-    expected = {(rule["name"].casefold(), str(rule["program"]).casefold()) for rule in rules}
+def _applied_fields():
+    """只读系统已应用的策略结果，不把它单独当作生效证据。"""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, FIREWALL_SUBKEY) as key:
+            return [_fields(winreg.EnumValue(key, i)[1]) for i in range(winreg.QueryInfoKey(key)[1])]
+    except FileNotFoundError:
+        return []
+
+
+def _verification_entries(rules, owner):
+    marker = _owner_description(owner)
+    source = [e['fields'] for e in _source_matches(owner)]
+    applied = _applied_fields()
+    entries = []
+    for rule in rules:
+        candidates = [f for f in source if f.get('Name','').casefold() == rule['name'].casefold()
+                      and f.get('App','').casefold() == str(rule['program']).casefold()]
+        if len(candidates) != 1 or candidates[0] not in applied:
+            return []
+        fields = candidates[0]
+        if fields.get('Desc') != marker:
+            return []
+        digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode('utf-8')).hexdigest()
+        key = hashlib.sha256((owner + '\0' + rule['name'].casefold()).encode('utf-8')).hexdigest()
+        entries.append((key, digest))
+    return entries
+
+
+_VERIFICATION_KEY = r'SOFTWARE\WinBox\FirewallAudit'
+
+
+def verified_rules_unchanged(rules, owner):
+    """复用管理员已验证过的结果；源与应用结果均须未变。"""
+    entries = _verification_entries(rules, owner)
+    if len(entries) != len(rules):
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _VERIFICATION_KEY) as key:
+            return all(winreg.QueryValueEx(key, name)[0] == digest for name, digest in entries)
+    except FileNotFoundError:
+        return False
+
+
+def _record_verified_rules(rules, owner):
+    """仅在 ActiveStore 验证成功后记录只有管理员可写的校验凭据。"""
+    entries = _verification_entries(rules, owner)
+    if len(entries) != len(rules):
+        raise OSError("防火墙规则源与应用结果不一致，未保存验证凭据。")
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, _VERIFICATION_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        for name, digest in entries:
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, digest)
+
+
+def _active_matches(rules, owner, *, absent=False):
+    """单次查询 ActiveStore；查询错误上抛，不当作规则缺失。"""
+    expected = {(rule['name'].casefold(), str(rule['program']).casefold()) for rule in rules}
     marker = _owner_description(owner).casefold()
-    for _attempt in range(5):
-        active = _active_rules([rule["name"] for rule in rules])
-        actual = {
-            (str(row.get("name", "")).casefold(), str(row.get("program", "")).casefold())
-            for row in active
-            if str(row.get("description", "")).casefold() == marker
-        }
-        if (absent and not (expected & actual)) or (not absent and expected.issubset(actual)):
+    actual = {(str(row.get('name', '')).casefold(), str(row.get('program', '')).casefold())
+              for row in _active_rules([rule['name'] for rule in rules])
+              if str(row.get('description', '')).casefold() == marker}
+    return not (expected & actual) if absent else expected.issubset(actual)
+
+
+def _verify_active(rules: list[dict], owner: str, *, absent: bool = False) -> None:
+    for attempt in range(5):
+        if _active_matches(rules, owner, absent=absent):
             return
-        time.sleep(1)
-    action = "删除" if absent else "创建"
-    raise OSError(f"LocalGPO 规则已保存，但 ActiveStore {action}验证失败")
+        if attempt < 4:
+            time.sleep(1)
+    raise OSError('LocalGPO 策略已保存，但系统当前生效规则验证失败')
 
 
 def _cleanup_legacy_local_rules(rules: list[dict]) -> None:
-    """迁移时删除同路径的旧 WinBox 本地持久规则，不触碰用户规则。"""
-
+    """仅清理同路径、同 WinBox 分组的旧本地规则，使用系统 COM 避免逐条 CIM 查询。"""
     paths_json = json.dumps([str(rule["program"]) for rule in rules], ensure_ascii=False)
     script = f"""
 $ErrorActionPreference = 'Stop'
 $paths = ConvertFrom-Json @'
 {paths_json}
 '@
-Get-NetFirewallRule -Group 'WinBox Temporary Network Access' -ErrorAction SilentlyContinue |
-    ForEach-Object {{
-        $rule = $_
-        $app = $rule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
-        if ($app.Program -and ($paths -icontains $app.Program)) {{ $rule | Remove-NetFirewallRule -ErrorAction Stop }}
+$policy = New-Object -ComObject HNetCfg.FwPolicy2
+try {{
+    $remove = @()
+    foreach ($rule in $policy.Rules) {{
+        if ($rule.Grouping -eq 'WinBox Temporary Network Access' -and
+            $rule.ApplicationName -and ($paths -icontains $rule.ApplicationName)) {{
+            $remove += [string]$rule.Name
+        }}
     }}
+    foreach ($name in $remove) {{ $policy.Rules.Remove($name) }}
+}} finally {{
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($policy)
+}}
 [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('[]'))
 """
-    _powershell_json(script)
+    _powershell_json(script, timeout=15, stage="清理 WinBox 旧临时规则")
 
 
-def _cleanup_legacy_policy_results(rules: list[dict]) -> None:
+def _cleanup_legacy_policy_results(rules: list[dict]) -> bool:
     """删除旧版直接写入 Policies 运行键、但不属于 Registry.pol 的同路径规则。"""
 
     paths = {str(rule["program"]).casefold() for rule in rules}
@@ -448,62 +512,112 @@ def _cleanup_legacy_policy_results(rules: list[dict]) -> None:
                     delete_names.append(value_name)
             for value_name in delete_names:
                 winreg.DeleteValue(key, value_name)
+            return bool(delete_names)
     except FileNotFoundError:
-        return
+        return False
+
+
+def _source_update(values, rules, owner, operation):
+    """按完整规则内容生成差异，保留未变规则的 GUID。"""
+    marker = _owner_description(owner)
+    expected = {(r['name'].casefold(), str(r['program']).casefold()): r for r in rules}
+    paths = {pair[1] for pair in expected}
+    names = {pair[0] for pair in expected}
+    retained, deletes, removed = set(), [], []
+    for name, value in values:
+        fields = _fields(value)
+        pair = (fields.get('Name', '').casefold(), fields.get('App', '').casefold())
+        owned = fields.get('Desc') == marker
+        desired = expected.get(pair)
+        canonical = _fields(_rule_value(desired['program'], desired['name'], owner)) if desired else None
+        comparable = dict(fields, Name=fields.get('Name', '').casefold(), App=fields.get('App', '').casefold())
+        if canonical:
+            canonical.update(Name=canonical['Name'].casefold(), App=canonical['App'].casefold())
+        good = owned and canonical == comparable
+        if operation == 'ensure' and good and pair not in retained:
+            retained.add(pair)
+            continue
+        legacy = fields.get('Name', '').startswith('WinBox Allow - ') and pair[1] in paths
+        scoped = owned and (operation == 'remove' or owner != STARTUP_OWNER
+                            or pair[0] in names or pair[1] in paths)
+        if scoped or legacy:
+            deletes.append(name)
+            if owned and pair[0] and pair[1] and pair not in expected:
+                removed.append({'name': fields['Name'], 'program': Path(fields['App'])})
+            elif operation == 'remove' and owned and pair[0] and pair[1]:
+                removed.append({'name': fields['Name'], 'program': Path(fields['App'])})
+    additions = [("{" + str(uuid.uuid4()).upper() + "}", _rule_value(r['program'], r['name'], owner))
+                 for pair, r in expected.items() if pair not in retained] if operation == 'ensure' else []
+    return deletes, additions, removed
+
+
+@contextmanager
+def _timed_stage(timings, stage):
+    """记录各阶段真实耗时，异常时也保留诊断日志。"""
+    started = time.monotonic()
+    try:
+        yield
+    except Exception as exc:
+        exc.firewall_timings = timings
+        raise
+    finally:
+        timings[stage] = round(time.monotonic() - started, 3)
+        logging.getLogger('winbox.firewall').info('Firewall stage %s=%.3fs', stage, timings[stage])
 
 
 def apply_request(request: dict) -> dict:
-    """管理员权限创建或删除当前 owner 的 LocalGPO 规则并验证运行态。"""
-
+    """管理员按差异维护策略，仅在必要时刷新，并验证真实生效结果。"""
     owner, rules = _normalize_request(request)
-    operation = str(request.get("operation", "ensure"))
-    if operation not in {"ensure", "remove"}:
-        raise ValueError(f"不支持的 LocalGPO 操作：{operation}")
-    marker = _owner_description(owner)
-    with _policy_mutex():
-        with LocalGroupPolicy(writable=True) as policy:
-            values = policy.values()
-            delete_names = []
-            removed_rules = []
-            for value_name, value in values:
-                fields = _fields(value)
-                owned = fields.get("Desc") == marker
-                legacy = (
-                    fields.get("Name", "").startswith("WinBox Allow - ")
-                    and any(fields.get("App", "").casefold() == str(rule["program"]).casefold() for rule in rules)
+    operation = str(request.get('operation', 'ensure'))
+    if operation not in {'ensure', 'remove'}:
+        raise ValueError(f'不支持的 LocalGPO 操作：{operation}')
+    warnings, timings = [], {}
+    with ExitStack() as stack:
+        with _timed_stage(timings, 'mutex_wait'):
+            stack.enter_context(_policy_mutex())
+        with ExitStack() as source_stack:
+            with _timed_stage(timings, 'source_read_diff'):
+                policy = source_stack.enter_context(LocalGroupPolicy(writable=True))
+                delete_names, additions, removed_rules = _source_update(policy.values(), rules, owner, operation)
+                changed = bool(delete_names or additions)
+            with _timed_stage(timings, 'source_save'):
+                if changed:
+                    policy.replace(delete_names, additions)
+                    policy.save()
+        with _timed_stage(timings, 'legacy_policy_cleanup'):
+            legacy_changed = _cleanup_legacy_policy_results(rules) if rules else False
+        refresh = changed or legacy_changed
+        if not refresh:
+            with _timed_stage(timings, 'active_check'):
+                refresh = not _active_matches(rules, owner, absent=operation == 'remove') if rules else False
+        with _timed_stage(timings, 'policy_refresh'):
+            if refresh:
+                gpupdate = subprocess.run(
+                    ['gpupdate.exe', '/target:computer', '/force'], capture_output=True,
+                    timeout=120, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                 )
-                if owned or legacy:
-                    delete_names.append(value_name)
-                if owned and fields.get("Name") and fields.get("App"):
-                    removed_rules.append({"name": fields["Name"], "program": Path(fields["App"])})
-            additions = []
-            if operation == "ensure":
-                additions = [
-                    ("{" + str(uuid.uuid4()).upper() + "}", _rule_value(rule["program"], rule["name"], owner))
-                    for rule in rules
-                ]
-            policy.replace(delete_names, additions)
-            policy.save()
-        if rules:
-            # 旧版本曾直接写 Policies 运行键；先删除同路径旧值，再让 gpupdate 从
-            # Registry.pol 应用新规则，避免新旧规则在 ActiveStore 中同时存在。
-            _cleanup_legacy_policy_results(rules)
-        gpupdate = subprocess.run(
-            ["gpupdate.exe", "/target:computer", "/force"],
-            capture_output=True,
-            timeout=120,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        if gpupdate.returncode != 0:
-            raise OSError(f"gpupdate 失败，退出码：{gpupdate.returncode}")
-        if rules:
-            _cleanup_legacy_local_rules(rules)
-        if operation == "ensure":
-            _verify_active(rules, owner)
-        elif removed_rules:
-            _verify_active(removed_rules, owner, absent=True)
-    count = len(rules) if operation == "ensure" else len(removed_rules)
-    return {"success": True, "operation": operation, "owner": owner, "count": count}
+                if gpupdate.returncode != 0:
+                    raise OSError(f'刷新系统防火墙策略失败，退出码：{gpupdate.returncode}')
+        with _timed_stage(timings, 'legacy_local_cleanup'):
+            if rules:
+                try:
+                    _cleanup_legacy_local_rules(rules)
+                except OSError:
+                    logging.getLogger('winbox.firewall').warning('Legacy local rule cleanup incomplete', exc_info=True)
+                    warnings.append('旧临时规则清理未完成，已保留；持久规则另外验证。')
+        with _timed_stage(timings, 'active_verify'):
+            if refresh and operation == 'ensure':
+                _verify_active(rules, owner)
+            if operation == 'remove' and (refresh or removed_rules):
+                _verify_active(removed_rules or rules, owner, absent=True)
+            elif removed_rules:
+                _verify_active(removed_rules, owner, absent=True)
+        with _timed_stage(timings, 'verification_receipt'):
+            if operation == 'ensure':
+                _record_verified_rules(rules, owner)
+    count = len(additions) if operation == 'ensure' else len(delete_names)
+    return {'success': True, 'operation': operation, 'owner': owner, 'count': count,
+            'deleted': len(delete_names), 'refreshed': bool(refresh), 'warnings': warnings, 'timings': timings}
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -528,51 +642,13 @@ def run_request_file(argv: list[str]) -> int:
     except Exception as exc:
         try:
             result_path = Path(argv[argv.index(LOCAL_GPO_FIREWALL_ARG) + 2])
-            _write_json(result_path, {"success": False, "error": str(exc)})
+            _write_json(result_path, {"success": False, "error": str(exc), "timings": getattr(exc, "firewall_timings", {})})
         except Exception:
             pass
         return 1
 
 
 def run_elevated_request(request: dict, timeout_ms: int = 600000) -> dict:
-    """普通进程通过 UAC 启动隐藏 WinBox/Python 入口并返回结构化结果。"""
-
-    temp_root = Path(tempfile.mkdtemp(prefix="winbox-localgpo-"))
-    request_path = temp_root / "request.json"
-    result_path = temp_root / "result.json"
-    _write_json(request_path, request)
-    if getattr(sys, "frozen", False):
-        executable = Path(sys.executable)
-        arguments = subprocess.list2cmdline([LOCAL_GPO_FIREWALL_ARG, str(request_path), str(result_path)])
-        workdir = executable.parent
-    else:
-        executable = Path(sys.executable)
-        main_path = Path(__file__).resolve().parents[2] / "main.py"
-        arguments = subprocess.list2cmdline([str(main_path), LOCAL_GPO_FIREWALL_ARG, str(request_path), str(result_path)])
-        workdir = main_path.parent
-    try:
-        launched, exit_code = run_elevated(
-            executable,
-            arguments,
-            timeout_ms=timeout_ms,
-            show_window=False,
-            working_directory=workdir,
-        )
-        if not launched:
-            reason = "用户取消 UAC" if exit_code == 1223 else f"无法启动管理员进程（错误码 {exit_code}）"
-            return {"success": False, "error": reason}
-        if not result_path.is_file():
-            return {"success": False, "error": f"管理员防火墙进程未写结果（退出码 {exit_code}）"}
-        result = json.loads(result_path.read_text(encoding="utf-8"))
-        if exit_code != 0 and result.get("success"):
-            return {"success": False, "error": f"管理员防火墙进程退出码 {exit_code}"}
-        return result
-    except Exception as exc:
-        return {"success": False, "error": f"LocalGPO 防火墙操作异常：{exc}"}
-    finally:
-        for path in (request_path, result_path):
-            path.unlink(missing_ok=True)
-        try:
-            temp_root.rmdir()
-        except OSError:
-            pass
+    """首次通过 UAC 建立会话，后续请求复用专用防火墙宿主。"""
+    from modules.platform_services.firewall_session import request_firewall
+    return request_firewall(request, timeout_ms)

@@ -21,10 +21,14 @@ class DownloadAutoActionCoordinator(QObject):
         super().__init__(page)
         self._page = page
         self._entries = {}
+        self.download_enabled = True
+        self.refresh_settings()
 
     def start_download(self, row_data, button):
         """在按钮上启动自动下载倒计时，超时后复用页面单项下载入口。"""
 
+        if not self.download_enabled:
+            return
         software_id = row_data.get("id", "")
         self._start(
             software_id,
@@ -46,9 +50,25 @@ class DownloadAutoActionCoordinator(QObject):
             "arch_mismatch",
             lambda rd=row_data, arch=architecture: self._page._on_arch_mismatch_switch(rd, arch),
             lambda remaining, arch=architecture: f"切换{arch} {remaining}s",
+            kind="arch",
         )
 
-    def _start(self, software_id, row_data, button, expected_status, action, text_formatter):
+    def refresh_settings(self):
+        """读取已保存的自动下载开关，关闭时立即取消仅与下载有关的倒计时。"""
+        manager = getattr(self._page, "download_manager", None)
+        if manager is not None:
+            self.download_enabled = manager.load().getboolean(
+                "download", "auto_download_after_check", fallback=True,
+            )
+        if not self.download_enabled:
+            for sid, entry in list(self._entries.items()):
+                if entry["kind"] == "download":
+                    self.stop(sid)
+                    row = self._page.row_by_id.get(sid)
+                    if row is entry["row_data"]:
+                        self._page._set_status(row, row.get("status", "ready_download"))
+
+    def _start(self, software_id, row_data, button, expected_status, action, text_formatter, kind="download"):
         """创建一秒一次的行级计时器，并用行身份和结果代次防止旧回调误执行。"""
 
         if not software_id or row_data.get("_auto_action_suppressed"):
@@ -56,6 +76,7 @@ class DownloadAutoActionCoordinator(QObject):
         self.stop(software_id)
         generation = int(row_data.get("_check_result_generation", 0) or 0)
         entry = {
+            "kind": kind,
             "row_data": row_data,
             "button": button,
             "remaining": self.COUNTDOWN_SECONDS,

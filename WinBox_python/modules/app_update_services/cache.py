@@ -1,0 +1,54 @@
+"""\u4ec5\u56de\u6536\u5df2\u9a8c\u7b7e\u3001\u5df2\u5b8c\u6210\u4e8b\u52a1\u7684\u4e34\u65f6\u8d44\u6e90\u3002"""
+import json
+import re
+from pathlib import Path
+from .catalog import parse_catalog
+from .manifest import verify_manifest
+from .trust import PUBLIC_KEY
+
+
+def cleanup_stage(stage,remove_metadata=False):
+    """\u4e0d\u9012\u5f52\u5220\u9664\u672a\u77e5\u5185\u5bb9\uff0c\u53ea\u6e05\u9664\u6e05\u5355\u786e\u8ba4\u7684\u4e34\u65f6\u6587\u4ef6\u3002"""
+    stage=Path(stage)
+    if stage.is_symlink() or not re.fullmatch("[a-f0-9]{64}",stage.name):raise ValueError("Invalid cache location")
+    journal=json.loads((stage/"journal.json").read_text(encoding="utf-8"))
+    if journal["state"] not in {"complete","rolled_back"}:return False
+    release=verify_manifest((stage/"manifest.json").read_bytes(),PUBLIC_KEY)
+    if release.catalog_sha256!=stage.name:raise ValueError("Cache identity mismatch")
+    catalog=parse_catalog((stage/"catalog.json").read_bytes(),release)
+    from modules.platform_services.app_update_runtime import cleanup_runtime
+    pending=not cleanup_runtime(stage)
+    paths=[]
+    for item in catalog["files"]:paths.extend([stage/(item["sha256"]+".file"),stage/(item["blob_sha256"]+".z")])
+    backup=stage/"backup"
+    if backup.is_symlink():raise ValueError("Linked backup cache")
+    paths.extend(backup/str(index) for index in range(len(journal["entries"])))
+    for path in paths:
+        if path.is_symlink():raise ValueError("Linked cache file")
+        try:path.unlink(missing_ok=True)
+        except OSError:pending=True
+    if backup.is_dir():
+        try:backup.rmdir()
+        except OSError:pending=True
+    if remove_metadata and not pending:
+        for name in ("WinBoxUpdater.exe","job.json","progress.json","result.json","ui-process.json","ui.log","use.lock"):
+            try:(stage/name).unlink(missing_ok=True)
+            except OSError:pending=True
+        if not pending:
+            for name in ("journal.json","catalog.json","manifest.json"):(stage/name).unlink(missing_ok=True)
+            try:stage.rmdir()
+            except OSError:pending=True
+    return not pending
+
+
+def prune_completed(root):
+    """\u4fdd\u7559\u6700\u8fd1\u4e24\u6b21\u7684\u5143\u4fe1\u606f\uff0c\u5176\u4f59\u5728\u540e\u53f0\u56de\u6536\u3002"""
+    cache=Path(root)/".winbox-update"
+    if not cache.is_dir() or (cache/"active.json").exists():return
+    folders=[]
+    for stage in cache.iterdir():
+        if stage.is_dir() and not stage.is_symlink() and re.fullmatch("[a-f0-9]{64}",stage.name) and (stage/"journal.json").is_file():
+            state=json.loads((stage/"journal.json").read_text(encoding="utf-8")).get("state")
+            if state in {"complete","rolled_back"}:folders.append(stage)
+    for index,stage in enumerate(sorted(folders,key=lambda p:p.stat().st_mtime,reverse=True)):
+        cleanup_stage(stage,remove_metadata=index>=2)

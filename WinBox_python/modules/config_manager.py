@@ -336,6 +336,7 @@ class DownloadConfigManager:
             "retry_times": "3",
             "retry_interval": "5",
             "resume": "true",
+            "auto_download_after_check": "true",
         },
         "aria2": {
             "aria2_path": f"{APP_DIR_TOKEN}\\bin\\aria2\\aria2c.exe",
@@ -368,7 +369,8 @@ class DownloadConfigManager:
             self.path = Path(path)
             self._pair = None
 
-    def load(self):
+    def load(self, *, migrate=True):
+        """读取下载配置；migrate=False 仅在内存标准化路径，不回写文件。"""
         # 和全局配置一样，先放入默认值，再叠加用户已经保存过的配置。
         # 这样以后新增下载参数时，旧配置文件也不会缺字段导致界面打开失败。
         config = ConfigParser()
@@ -379,7 +381,7 @@ class DownloadConfigManager:
                 config.read_string(text)
         elif self.path.exists():
             config.read(self.path, encoding="utf-8")
-        if self._normalize_portable_paths(config):
+        if self._normalize_portable_paths(config) and migrate:
             # 用户直接替换 config 目录时，旧电脑的 aria2 和默认下载目录可能仍是
             # 绝对路径；读取时迁移并回写，避免后续启动继续依赖旧用户名。
             self.save(config)

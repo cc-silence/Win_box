@@ -9,12 +9,13 @@ import time
 
 from PySide6.QtCore import QObject, Signal
 
-from modules.platform_services.windows_uac import run_elevated
+from modules.platform_services.update_elevation import run_elevated_update as run_elevated
+from modules.platform_services.runtime import background_script_command, background_script_options
 from modules.platform_services.windows_restart import pending_reboot_reasons, pending_reboot_state
-from modules.update_services.strategy_executor import StrategyExecutor
 from modules.update_services.update_logging import create_update_log, write_update_log
 from modules.update_services.update_workspace import cleanup_update_workspace, ensure_update_workspace, release_update_workspace
 from scripts.python_script_host import build_python_script_command
+from modules.platform_services.update_script_runtime import script_needs_console, run_visible_script
 
 
 def _post_script_log_detail(log_path):
@@ -46,6 +47,8 @@ class UpdateWorker(QObject):
         super().__init__()
         self.row_data = row_data
         self.config_manager = config_manager
+        from modules.error_log_bridge import connect_update_errors
+        connect_update_errors(self)
 
     def run(self):
         worker_started_at = time.monotonic()
@@ -71,6 +74,8 @@ class UpdateWorker(QObject):
             self._write_preflight_timings(update_config)
             if strategy == "custom_script" or update_config.get("run_post_script"):
                 ensure_update_workspace(update_config, name)
+            from modules.update_services.strategy_executor import StrategyExecutor
+
             success, message = StrategyExecutor.execute(
                 strategy,
                 update_config,
@@ -116,6 +121,8 @@ class UpdateWorker(QObject):
                 message += f"；更新日志：{log_path}"
             self.finished.emit(sid, success, message, str(log_path or ""), restart_reasons)
         except Exception as exc:
+            import logging
+            logging.getLogger("winbox.update").exception("Update worker failed")
             message = f"更新异常：{exc}"
             if update_config is not None:
                 elapsed = time.monotonic() - worker_started_at
@@ -136,7 +143,8 @@ class UpdateWorker(QObject):
         """
 
         timing_fields = (
-            ("进程与文件占用扫描", "_timing_process_scan_seconds"),
+            ("签名后台预检", "_timing_signature_seconds"),
+            ("进程与文件占用扫描（含签名预检）", "_timing_process_scan_seconds"),
             ("关闭进程并最终重检", "_timing_process_close_seconds"),
             ("全部安装预检（含用户确认）", "_timing_preflight_seconds"),
         )
@@ -208,6 +216,18 @@ class UpdateWorker(QObject):
             str(workspace),
         ]
         try:
+            if script_needs_console(script):
+                command = build_python_script_command(script, args) if script_type == "python" else (
+                    "cmd.exe /d /s /c call " + subprocess.list2cmdline([str(script), *args]))
+                if update_config.get("require_admin"):
+                    parts = command if isinstance(command, list) else ["cmd.exe", "/d /s /c call " + subprocess.list2cmdline([str(script), *args])]
+                    launched, code = run_elevated(parts[0], subprocess.list2cmdline(parts[1:]) if isinstance(command, list) else parts[1],
+                                                  working_directory=workspace, show_window=True)
+                    if not launched:
+                        return False, f"更新后脚本授权未完成（错误码 {code}）"
+                else:
+                    code = run_visible_script(command, workspace, timeout=600).returncode
+                return (True, "更新后脚本完成") if code == 0 else (False, f"交互更新后脚本失败（退出码 {code}），请查看脚本窗口。")
             if update_config.get("require_admin"):
                 if script_type == "bat":
                     command = (
@@ -234,7 +254,7 @@ class UpdateWorker(QObject):
                 return True, "更新后脚本完成"
 
             if script_type == "python":
-                command = build_python_script_command(script, args)
+                command = background_script_command(build_python_script_command(script, args))
             elif script_type == "bat":
                 # 传入完整命令字符串，避免 subprocess 再次转义 BAT 路径上的引号。
                 command = "cmd.exe /d /s /c call " + subprocess.list2cmdline([str(script), *args])
@@ -243,7 +263,7 @@ class UpdateWorker(QObject):
             result = subprocess.run(
                 command, cwd=str(workspace), capture_output=True, text=True, timeout=600,
                 encoding="utf-8", errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                **background_script_options(),
             )
             if result.returncode:
                 detail = (result.stderr or result.stdout or "").strip()

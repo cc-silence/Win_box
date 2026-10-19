@@ -49,6 +49,7 @@ class RouterSignalService(QObject):
         self._active = False
         self._verified = False
         self.dependencies_missing = False
+        self.details_enabled = False
         owner.openwrtSnapshotChanged.connect(self._connection_changed)
         owner.task_controller.stateChanged.connect(self._controller_state_changed)
         self.signalRefreshed.connect(self._apply_external_inventory)
@@ -136,6 +137,14 @@ class RouterSignalService(QObject):
         """主线程申请只读刷新；返回是否占用任务槽并启动后台工作。"""
         return self._start(None)
 
+    def set_details_enabled(self, enabled):
+        """纯显示选项；勾选后在空闲后台读取，不另加轮询。"""
+        enabled = bool(enabled)
+        changed = enabled != self.details_enabled
+        self.details_enabled = enabled
+        if changed and enabled and self.snapshot.connected and not self.owner.task_controller.busy:
+            self.refresh()
+
     def change(self, section, enabled, confirmed=False):
         """主线程确认后申请单行启停；拒绝过期、未知行和未确认请求。"""
         row = next((r for r in self.snapshot.inventory.rows if r.section == section), None)
@@ -170,7 +179,7 @@ class RouterSignalService(QObject):
         跨线程发 signalRefreshed，主线程槽里落快照。
         """
         try:
-            inventory = self.manager.read(cancel_event)
+            inventory = self.manager.read(cancel_event, details=True) if self.details_enabled else self.manager.read(cancel_event)
         except Exception:
             if cancel_event is not None and cancel_event.is_set():
                 return False
@@ -227,8 +236,9 @@ class RouterSignalService(QObject):
             return False
         inventory = self.snapshot.inventory
         if request is None:
+            details = self.details_enabled
             operation = self._guarded(
-                lambda cancel, message=None: self.manager.read(cancel)
+                lambda cancel, message=None: self.manager.read(cancel, details=True) if details else self.manager.read(cancel)
             )
             success_slot = self._succeeded
             detail = "正在读取或核实无线配置。"

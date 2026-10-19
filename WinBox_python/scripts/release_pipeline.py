@@ -194,9 +194,14 @@ def run(build, argv=None):
             phase(action.__name__, action)
         if phase("source_recheck", lambda: source_inventory(build)) != inputs:
             raise build.BuildError("Build inputs changed during packaging; rerun with stable sources/configuration.")
+        from scripts.app_update_catalog import write_baseline
+        phase("app_update_baseline", lambda: write_baseline(build.PACKAGE_DIR, build.read_app_version()))
         archive = phase("zip_compress", lambda: build.make_zip(args.compresslevel))
         phase("zip_crc_inventory", lambda: build.verify_zip(archive))
-        state.update(zip_path=str(archive), zip_bytes=archive.stat().st_size, status="passed")
+        from scripts.app_update_release import write_release_descriptor
+        descriptor = phase("app_update_descriptor", lambda: write_release_descriptor(archive, build.read_app_version()))
+        state.update(update_descriptor=str(descriptor), zip_path=str(archive),
+                     zip_bytes=archive.stat().st_size, status="passed")
         build.log(f"delivery: {archive} ({state['zip_bytes'] / 1024 / 1024:.2f} MiB)")
 
         exit_code = 0

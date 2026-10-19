@@ -5,7 +5,9 @@
 通过信号回到主线程，由预检控制器继续显示签名/目录等确认。
 """
 
+import time
 from PySide6.QtCore import QObject, Signal, Slot
+from modules.update_services.signature_verification import RECEIPT_KEY, RESULT_KEY, verify_signature
 
 from modules.update_services.process_preflight import build_process_close_plan, close_confirmed_processes
 
@@ -48,7 +50,17 @@ class UpdateProcessPreflightWorker(QObject):
 
         try:
             if self._pids is None:
-                self.scan_finished.emit(self._software_id, build_process_close_plan(self._config))
+                plan = build_process_close_plan(self._config)
+                if self._config.get("verify_signature"):
+                    started = time.monotonic()
+                    self._config.pop(RECEIPT_KEY, None)
+                    plan[RESULT_KEY] = verify_signature(
+                        self._config.get("_preflight_package_path", ""), self._config,
+                        str(self._config.get("_preflight_software_name", "")),
+                    )
+                    plan[RECEIPT_KEY] = self._config.get(RECEIPT_KEY)
+                    plan["_timing_signature_seconds"] = time.monotonic() - started
+                self.scan_finished.emit(self._software_id, plan)
                 return
             success, plan = close_confirmed_processes(self._config, self._pids)
         except Exception as exc:

@@ -108,13 +108,12 @@ class DownloadContextMenuHandler:
             menu.addSeparator()
             menu.addAction("检测本分类", lambda cat=category: page._download_coordinator.check_category(cat))
             menu.addAction("下载本分类", lambda cat=category: page._download_coordinator.download_category(cat))
-            menu.addAction("加入本分类到队列", lambda cat=category: page._download_coordinator.queue_category(cat))
             menu.exec(page.table.viewport().mapToGlobal(pos))
             return
 
         if len(selected) > 1:
             menu.addAction("检测选中软件", lambda sel=selected: page._download_coordinator.check_selected(sel))
-            menu.addAction("加入选中到下载队列", lambda sel=selected: page._download_coordinator.queue_selected(sel))
+            menu.addAction("下载选中软件", lambda sel=selected: page._download_coordinator.download_selected(sel))
             menu.addSeparator()
             menu.addAction("暂停选中下载", lambda sel=selected: page._download_coordinator.pause_selected(sel))
             menu.addAction("继续选中下载", lambda sel=selected: page._download_coordinator.resume_selected(sel))
@@ -146,12 +145,9 @@ class DownloadContextMenuHandler:
             menu.addAction("取消下载", lambda sid=sid: page.cancel_single(sid))
         else:
             download_action = menu.addAction("下载")
-            queue_action = menu.addAction("加入下载队列")
             download_action.setEnabled(network_allowed)
-            queue_action.setEnabled(network_allowed)
             if network_allowed:
                 download_action.triggered.connect(lambda checked=False, sid=sid: page.download_single(sid))
-                queue_action.triggered.connect(lambda checked=False, sid=sid: page._queue_single(sid))
         if row_data.get("status") == STATUS_NO_UPDATE:
             force_action = menu.addAction("忽略检测结果，直接下载")
             force_action.setEnabled(network_allowed)

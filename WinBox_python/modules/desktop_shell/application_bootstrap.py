@@ -25,6 +25,13 @@ SMOKE_TEST_CAPTURE_ARG = "--smoke-test-capture"
 SMOKE_TEST_SETTINGS_ARG = "--smoke-test-settings"
 
 
+def _close_firewall_authorization():
+    """真正退出时断开已创建的防火墙会话，不为退出额外导入未使用的服务。"""
+    service = sys.modules.get("modules.platform_services.firewall_session")
+    if service is not None:
+        service.close_firewall_session()
+
+
 def app_icon_path():
     """返回运行时窗口和任务栏图标路径。
 
@@ -60,7 +67,7 @@ def set_windows_app_id():
         pass
 
 
-def run_desktop_application(main_window_factory, argv=None, background=False):
+def run_desktop_application(main_window_factory, argv=None, background=False, app_version=None):
     """启动完整或后台 WinBox 运行时。
 
     参数：main_window_factory 接收 ResidentRuntime 并返回 MainWindow；argv 是可选命令行；
@@ -69,7 +76,16 @@ def run_desktop_application(main_window_factory, argv=None, background=False):
     调用限制：每个进程只能调用一次。冒烟参数只构造窗口验证资源，不创建运行时或单实例服务。
     """
 
+    from modules.error_log_hooks import install_error_logging
+    error_hooks = install_error_logging()
+    if error_hooks is not None:
+        error_hooks.install_qt()
+
     argv = list(sys.argv if argv is None else argv)
+    if getattr(sys, "frozen", False) and SMOKE_TEST_ARG not in argv:
+        from modules.platform_services.app_update_install import recover_interrupted_update
+        if recover_interrupted_update(BASE_DIR):
+            return 0
     set_windows_app_id()
     # 必须在页面构造前修复跨电脑复制的随包路径，避免首帧仍读取旧电脑资源。
     migrate_portable_config_paths()
@@ -96,6 +112,7 @@ def run_desktop_application(main_window_factory, argv=None, background=False):
     if not single_instance.acquire():
         return 0
     app.aboutToQuit.connect(single_instance.close)
+    app.aboutToQuit.connect(_close_firewall_authorization)
 
     def create_main_window():
         """由 ResidentRuntime 按需调用窗口工厂，避免后台模式预加载主窗口。"""
@@ -103,6 +120,15 @@ def run_desktop_application(main_window_factory, argv=None, background=False):
         return main_window_factory(runtime)
 
     runtime = ResidentRuntime(create_main_window, app)
+    if app_version is not None:
+        from modules.desktop_shell.app_update_presenter import AppUpdatePresenter
+        runtime.app_updates = AppUpdatePresenter(app_version, runtime)
+        app.winbox_app_updates = runtime.app_updates
+        runtime.app_updates.activityChanged.connect(runtime.notify_activity_changed)
+        runtime.app_updates.activityChanged.connect(lambda: runtime._finish_exit() if runtime._exiting and getattr(runtime, "_app_update_exit_waiting", False) else None)
+        app.aboutToQuit.connect(runtime.app_updates.stop)
+        runtime._startup_firewall_controller.finished.connect(
+            lambda success, error: runtime.app_updates.window_ready() if success else None)
     runtime.start(background=background)
     return app.exec()
 

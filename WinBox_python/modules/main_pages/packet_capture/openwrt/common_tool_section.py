@@ -115,7 +115,8 @@ class CommonToolSection(QObject):
             button.setText('安装' if state=='missing' else '卸载' if state=='ready' else '重新检查')
             button.setVisible(True);button.setEnabled(state!='checking' and not self.owner.is_busy)
             if key in TOOL_KEYS:
-                button.setToolTip(TOOL_BY_KEY[key].description)
+                if state=='ready' and not TOOL_BY_KEY[key].removable:button.setText('检查依赖')
+                button.setToolTip(TOOL_BY_KEY[key].description + ("\n这些是路由器共用组件，为避免影响其他插件，暂不提供一键卸载。点击只重新检查依赖是否齐全。" if not TOOL_BY_KEY[key].removable else ""))
                 continue
             button.setToolTip('会话保留工具：断线后继续运行，重连可接回。卸载后普通终端仍可用，但无法重新接回保留会话。' if key=='terminal' else
                 '文件传输支持：用于浏览、上传和下载。卸载后文件管理不可用，SSH 登录不受影响。')
@@ -128,7 +129,7 @@ class CommonToolSection(QObject):
         state=item.state.value if item is not None else 'unknown'
         if key in TOOL_KEYS:
             tool=TOOL_BY_KEY[key]
-            if state not in {'missing','ready'}:
+            if state not in {'missing','ready'} or (state=='ready' and not tool.removable):
                 self.service.check_tool_async(key)
                 return
             uninstall=state=='ready'

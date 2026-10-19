@@ -5,6 +5,8 @@ from .rounded_progress_bar import RoundedProgressBar as QProgressBar
 from .frameless_dialog import FramelessDialog
 from .common_dialogs import apply_common_dialog_theme, _create_dialog_button
 from modules.display_privacy import PrivacyLabel
+from modules.dialog_theme import detect_light_theme, task_progress_stylesheet
+from modules.ui_scale_manager import UiScaleManager
 
 
 class TaskProgressDialog(FramelessDialog):
@@ -15,7 +17,6 @@ class TaskProgressDialog(FramelessDialog):
                  cancel_text='取消任务',progress_formatter=None):
         """调用方连接 cancelRequested，调用 update_progress 与 finish；本类不运行任务。"""
         super().__init__(title,parent,inherit_parent_stylesheet=False)
-        apply_common_dialog_theme(self,parent)
         self.started=time.monotonic()
         self.running=True
         self.cancelling=False
@@ -35,6 +36,9 @@ class TaskProgressDialog(FramelessDialog):
         self.cancel_button=_create_dialog_button(cancel_text,self,'settingsSecondaryButton')
         self.cancel_button.clicked.connect(self.request_cancel)
         self.button_layout.addWidget(self.cancel_button)
+        apply_common_dialog_theme(self,parent)
+        scale = UiScaleManager.for_widget(self)
+        self.bar.setStyleSheet(task_progress_stylesheet(detect_light_theme(self), scale))
         self.set_scaled_size((450,240))
         if show_immediately:
             self.show()
