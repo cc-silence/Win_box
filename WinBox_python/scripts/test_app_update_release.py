@@ -160,6 +160,18 @@ class PublisherTests(unittest.TestCase):
             self.assertEqual(resumed["version"],"2.1.0")
             with self.assertRaises(ValueError):release_app_update.allocate_version(resume=True,requested_version="2.1.1")
 
+    def test_preassigned_version_can_be_published_once(self):
+        from scripts import release_app_update
+        (self.root/'main.py').write_text('APP_VERSION = "2.1.1_alpha"\n',encoding='utf-8')
+        state_path=self.root/'build/app-update-logs/active-release.json';state_path.parent.mkdir(parents=True)
+        state_path.write_text(json.dumps({'version':'2.1.0','status':'published'}),encoding='utf-8')
+        with patch.object(release_app_update,'ROOT',self.root):
+            state,path=release_app_update.allocate_version(requested_version='2.1.1_alpha')
+            self.assertEqual(state['version'],'2.1.1_alpha');self.assertEqual(state['previous_version'],'2.1.0')
+            with self.assertRaises(ValueError):release_app_update.allocate_version(requested_version='2.1.1_alpha')
+            state['status']='published';path.write_text(json.dumps(state),encoding='utf-8')
+            with self.assertRaises(ValueError):release_app_update.allocate_version(requested_version='2.1.1_alpha')
+
     def test_allocate_once_and_resume_same_release_version(self):
         from scripts import release_app_update
         main=self.root/"main.py";main.write_text('APP_VERSION = "2.0.8_alpha"\n',encoding="utf-8")

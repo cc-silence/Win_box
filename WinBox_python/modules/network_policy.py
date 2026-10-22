@@ -1,13 +1,13 @@
 """联网通道选择工具。
 
-主要作用：把一级代理、二级代理、Windows 系统代理和真正直连四种执行通道集中管理。
+主要作用：把HTTP、SOCKS、Windows 系统代理和真正直连通道集中管理。
 输入参数：ConfigManager 实例、软件项下载方式（direct/proxy）。
 返回值：通道列表或代理环境/aria2 参数。
 副作用：只读取系统环境变量、Windows 代理注册表和 settings.ini，不修改配置文件。
 
 调用约定：
 - direct 软件只走真正直连；失败后由界面让用户选择重试或临时切换代理。
-- proxy 软件只按 一级代理 -> 二级代理 -> 系统代理 顺序尝试，不允许回退真正直连。
+- proxy 软件只按 HTTP -> SOCKS -> 系统代理 顺序尝试，不允许回退真正直连。
 - 真正直连会清理 HTTP_PROXY/HTTPS_PROXY 等环境变量，避免残留代理影响结果。
 """
 
@@ -29,13 +29,16 @@ PROXY_ENV_KEYS = (
     "no_proxy",
 )
 
-CHANNEL_PRIMARY_PROXY = "primary_proxy"
-CHANNEL_SECONDARY_PROXY = "secondary_proxy"
+CHANNEL_HTTP_PROXY = "http_proxy"
+CHANNEL_SOCKS_PROXY = "socks_proxy"
+# 兼容旧任务导入的名称，新执行路线不再区分级别。
+CHANNEL_PRIMARY_PROXY = CHANNEL_HTTP_PROXY
+CHANNEL_SECONDARY_PROXY = CHANNEL_SOCKS_PROXY
 CHANNEL_SYSTEM_PROXY = "system_proxy"
 CHANNEL_DIRECT = "direct"
 
 # 所有代理通道名称集合，用于 env_for_channel 和 aria2_options_for_channel 统一判断
-_PROXY_CHANNEL_NAMES = (CHANNEL_PRIMARY_PROXY, CHANNEL_SECONDARY_PROXY, CHANNEL_SYSTEM_PROXY)
+_PROXY_CHANNEL_NAMES = (CHANNEL_HTTP_PROXY, CHANNEL_SOCKS_PROXY, CHANNEL_SYSTEM_PROXY, "primary_proxy", "secondary_proxy")
 
 
 @dataclass(frozen=True)
@@ -57,76 +60,61 @@ def _load_proxy_manager():
     return ProxyConfigManager()
 
 
+def winbox_http_url():
+    """返回单套配置中的 HTTP 地址，不联网。"""
+    return _load_proxy_manager().get_http_url()
+
+
+def winbox_socks_url():
+    """返回单套配置中的 SOCKS 地址，不联网。"""
+    return _load_proxy_manager().get_socks_url()
+
+
 def winbox_primary_http_url():
-    """返回一级代理的 HTTP URL，未配置时返回空字符串。"""
-    try:
-        mgr = _load_proxy_manager()
-        mgr._ensure_loaded()
-        return mgr.get_http_url("primary")
-    except Exception:
-        return ""
+    """保留旧导入接口，指向单套 HTTP 配置。"""
+    return winbox_http_url()
 
 
 def winbox_secondary_http_url():
-    """返回二级代理的 HTTP URL，未配置时返回空字符串。"""
-    try:
-        mgr = _load_proxy_manager()
-        mgr._ensure_loaded()
-        return mgr.get_http_url("secondary")
-    except Exception:
-        return ""
+    """保留旧导入接口；不再提供第二套代理。"""
+    return ""
 
 
 def winbox_proxy_url(config_manager=None):
-    """兼容旧调用方，等同于 winbox_primary_http_url()。"""
-    return winbox_primary_http_url()
+    """返回已配置的优先代理地址。"""
+    return winbox_http_url() or winbox_socks_url()
 
 
 def system_proxy_url():
-    """读取系统代理地址。
-
-    返回值：优先返回环境变量代理；Windows 下没有环境变量时读取系统 Internet Settings。
-    副作用：只读环境变量和注册表，不修改系统设置。
-    """
-
-    for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+    """优先读取环境变量代理，其次读取 Windows 代理，不写系统设置。"""
+    for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy"):
         value = os.environ.get(key, "").strip()
         if value:
-            return value
+            return _parse_proxy_server(value)
     return _windows_system_proxy_url()
 
 
 def allowed_channels(config_manager, download_mode):
-    """按用户规则返回本次允许尝试的联网通道列表。
+    """检测和下载共用选路：HTTP、SOCKS、系统代理，按 URL 去重。
 
-    download_mode 是软件项当前下载方式：direct 或 proxy。
-    direct 只允许清代理直连；失败后不自动切换代理。
-    proxy 按 一级代理 -> 二级代理 -> 系统代理 顺序尝试。
-    返回顺序既用于版本检测，也用于 aria2 下载提交，因此下载方式的最终决策
-    只由 WinBox 应用层完成，用户脚本不能自行改写该规则。
+    direct 仅返回清代理直连；proxy 不自动回退直连。该函数不联网。
     """
-
-    mode = str(download_mode or "direct").lower()
-    if mode == "direct":
+    if str(download_mode or "direct").lower() == "direct":
         return [NetworkChannel(CHANNEL_DIRECT, "直连")]
-
-    proxy_channels = []
-    primary_url = winbox_primary_http_url()
-    if primary_url:
-        proxy_channels.append(NetworkChannel(CHANNEL_PRIMARY_PROXY, "一级代理", primary_url))
-
-    secondary_url = winbox_secondary_http_url()
-    if secondary_url and secondary_url != primary_url:
-        proxy_channels.append(NetworkChannel(CHANNEL_SECONDARY_PROXY, "二级代理", secondary_url))
-
-    system_url = system_proxy_url()
-    if system_url and system_url not in (primary_url, secondary_url):
-        proxy_channels.append(NetworkChannel(CHANNEL_SYSTEM_PROXY, "系统代理", system_url))
-
-    return proxy_channels
+    result = []
+    seen = set()
+    for name, label, url in (
+        (CHANNEL_HTTP_PROXY, "HTTP 代理", winbox_http_url()),
+        (CHANNEL_SOCKS_PROXY, "SOCKS 代理", winbox_socks_url()),
+        (CHANNEL_SYSTEM_PROXY, "系统代理", system_proxy_url()),
+    ):
+        if url and url not in seen:
+            result.append(NetworkChannel(name, label, url))
+            seen.add(url)
+    return result
 
 
-def env_for_channel(channel):
+def env_for_channel(channel, direct_endpoint=''):
     """根据通道构造脚本进程环境变量。
 
     返回值：环境变量字典；代理通道会显式写入 HTTP_PROXY/HTTPS_PROXY；直连会清除代理
@@ -137,7 +125,12 @@ def env_for_channel(channel):
     env = os.environ.copy()
     for key in PROXY_ENV_KEYS:
         env.pop(key, None)
-    if channel.name in _PROXY_CHANNEL_NAMES and channel.proxy_url:
+    if channel.name == CHANNEL_DIRECT and direct_endpoint:
+        # 仅使用任务自己的回环转接，出站仍是真实直连。
+        for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            env[key] = direct_endpoint
+        env['NO_PROXY'] = env['no_proxy'] = ''
+    elif channel.name in _PROXY_CHANNEL_NAMES and channel.proxy_url:
         env["HTTP_PROXY"] = channel.proxy_url
         env["HTTPS_PROXY"] = channel.proxy_url
         env["http_proxy"] = channel.proxy_url

@@ -47,13 +47,12 @@ def current_system_architecture():
     candidates = (
         os.environ.get("PROCESSOR_ARCHITEW6432"),
         os.environ.get("PROCESSOR_ARCHITECTURE"),
-        platform.machine(),
     )
     for candidate in candidates:
         architecture = _normalize_architecture(candidate)
         if architecture != UNKNOWN:
             return architecture
-    return UNKNOWN
+    return _normalize_architecture(platform.machine())
 
 
 def preferred_download_architecture(architectures, system_architecture=None):

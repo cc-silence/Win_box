@@ -7,7 +7,7 @@ if __name__ == "__main__":
     freeze_support()
 
 # 应用版本号（唯一真相源）：改这里一处，界面底部标签和打包后 exe 文件属性版本一起变。
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.3_alpha"
 from pathlib import Path
 if (__name__ == "__main__" and getattr(sys, "frozen", False)
         and not any(arg in sys.argv for arg in ("--smoke-test", "--smoke-test-ssh-dependencies", "--winbox-run-python-script"))
@@ -576,6 +576,8 @@ class MainWindow(QMainWindow):
         self._update_sidebar_selection(widgets.settingBtn)
         if page_name == "download" and hasattr(self.settings_window, "show_download_page"):
             self.settings_window.show_download_page()
+        elif page_name == "proxy":
+            self.settings_window.show_proxy_page()
 
     def returnFromSettings(self):
         """取消设置编辑后返回进入设置前的主页面。

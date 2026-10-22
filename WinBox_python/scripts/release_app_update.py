@@ -25,6 +25,7 @@ def allocate_version(resume=False, requested_version=None):
         if state["version"]!=current:raise ValueError("Source version differs from the allocated release")
         if requested_version is not None and requested_version!=current:raise ValueError("Requested version differs from the allocated release")
         return state,state_path
+    previous = None
     if state_path.is_file():
         previous=json.loads(state_path.read_text(encoding="utf-8"))
         if previous.get("status") not in {"published","abandoned"} and previous.get("version")==current:
@@ -33,14 +34,18 @@ def allocate_version(resume=False, requested_version=None):
     if not match:raise ValueError("Unexpected version format")
     version=requested_version if requested_version is not None else match[1]+str(int(match[2])+1)+match[3]
     from modules.app_update_services.manifest import version_key
-    if version_key(version)<=version_key(current):raise ValueError("Release version must be newer than the current version")
+    preassigned = (requested_version == current and previous is not None
+                   and previous.get('status') == 'published'
+                   and version_key(previous['version']) < version_key(current))
+    if version_key(version)<version_key(current) or (version_key(version)==version_key(current) and not preassigned):
+        raise ValueError("Release version must be newer than the last published version")
     pattern=rb'(APP_VERSION\s*=\s*[\x22\x27])'+re.escape(current.encode("ascii"))+rb'([\x22\x27])'
     updated,count=re.subn(pattern,lambda m:m[1]+version.encode("ascii")+m[2],raw,count=1)
     if count!=1:raise ValueError("Version declaration not uniquely identified")
     path.write_bytes(updated)
     import py_compile
     py_compile.compile(str(path),doraise=True)
-    state={"version":version,"previous_version":current,"status":"allocated","pid":os.getpid(),
+    state={"version":version,"previous_version":previous["version"] if preassigned else current,"status":"allocated","pid":os.getpid(),
            "started_at":datetime.now(timezone(timedelta(hours=8))).isoformat()}
     atomic_json(state_path,state)
     return state,state_path

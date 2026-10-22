@@ -11,22 +11,22 @@
 """
 
 import os
+import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
+
+from modules.http_socks_bridge import ProxyBridgePool
+from modules.network_messages import attempt_message, describe_channel
+from modules.version_services.download_size import enrich_download_sizes
 from threading import Thread
 
 from PySide6.QtCore import QObject, Signal
 
 from modules.network_policy import (
-    CHANNEL_DIRECT,
-    CHANNEL_PRIMARY_PROXY,
-    CHANNEL_SECONDARY_PROXY,
-    CHANNEL_SYSTEM_PROXY,
     allowed_channels,
     blocked_proxy_message,
     env_for_channel,
-    winbox_primary_http_url,
-    winbox_secondary_http_url,
 )
 from modules.platform_services.windows_firewall import (
     ensure_temporary_allow_rules,
@@ -40,6 +40,7 @@ from modules.version_services.script_environment import (
     build_winbox_proxy_env,
     detect_system_proxy,
     format_diagnostic_error,
+    display_script_error,
     inject_winbox_curl_env,
 )
 from modules.version_services.script_output import (
@@ -66,6 +67,7 @@ class ScriptRunner(QObject):
     scriptFinished = Signal(str, dict)
     scriptFailed = Signal(str, str)
     scriptOutput = Signal(str, str)
+    networkProgress = Signal(str, str, str)  # context_id, message, level
 
     def __init__(self, parent=None, config_manager=None):
         """初始化脚本执行器。
@@ -135,7 +137,7 @@ class ScriptRunner(QObject):
             return self._run_bat(path, timeout_ms, env=env, arch=arch)
         return False, "不支持的脚本类型"
 
-    def _run_with_system_then_proxy(self, path, script_type, timeout_ms, arch=None, download_mode="direct"):
+    def _run_with_system_then_proxy(self, path, script_type, timeout_ms, arch=None, download_mode="direct", context_id=""):
         """按当前代理开关和软件下载方式执行脚本。
 
         规则由 WinBox 下载方式决定：direct 只试清代理直连；proxy 只试代理
@@ -152,30 +154,38 @@ class ScriptRunner(QObject):
 
         diagnostic = {
             "system_proxy": self._detect_system_proxy(),
-            "winbox_proxy": (winbox_primary_http_url() or winbox_secondary_http_url() or "未配置"),
-            "step1": "跳过",
-            "step2": "跳过",
-            "step3": "跳过",
+            "routes": [],
         }
         last_output = ""
-        for index, channel in enumerate(channels, start=1):
-            success, output = self._run_script_process(
-                path,
-                script_type,
-                timeout_ms,
-                env=env_for_channel(channel),
-                arch=arch,
-            )
+        for index, channel in enumerate(channels):
+            self.networkProgress.emit(context_id, attempt_message("检测", channel), "info")
+            try:
+                with ProxyBridgePool() as bridges:
+                    direct_endpoint = bridges.direct_proxy() if channel.name == 'direct' else ''
+                    effective = replace(channel, proxy_url=bridges.http_proxy(channel.proxy_url))
+                    channel_env = env_for_channel(effective, direct_endpoint=direct_endpoint)
+                    success, output = self._run_script_process(
+                        path, script_type, timeout_ms, env=channel_env, arch=arch,
+                    )
+                    if self._script_run_succeeded(success, output):
+                        payload = self._parse_output(output)
+                        if isinstance(payload, dict) and payload.get('success'):
+                            enriched = enrich_download_sizes(payload, self._inject_winbox_curl_env(channel_env))
+                            if enriched != payload:
+                                output = json.dumps(enriched, ensure_ascii=False)
+
+            except (OSError, ValueError, RuntimeError) as error:
+                success, output = False, f"{channel.label}连接失败：{error}"
+            diagnostic["routes"].append((channel.label, channel.proxy_url, output))
             last_output = output
-            key = {
-                CHANNEL_PRIMARY_PROXY: "step1",
-                CHANNEL_SECONDARY_PROXY: "step1",
-                CHANNEL_SYSTEM_PROXY: "step2",
-                CHANNEL_DIRECT: "step3",
-            }.get(channel.name, f"step{index}")
-            diagnostic[key] = "成功" if self._script_run_succeeded(success, output) else output
             if self._script_run_succeeded(success, output):
                 return success, output
+
+            if index + 1 < len(channels):
+                reason = display_script_error(output).replace("\n", " ")[:200]
+                message = (f"{describe_channel(channel)}检测失败：{reason}；"
+                           f"接下来尝试{describe_channel(channels[index + 1])}。")
+                self.networkProgress.emit(context_id, message, "warning")
 
         return False, self._format_diagnostic_error(last_output, diagnostic)
 
@@ -206,7 +216,7 @@ class ScriptRunner(QObject):
         return True
 
     def run_script(self, script_path, script_type=None, timeout_ms=30000, arch=None, download_mode="direct",
-                   allow_powershell_network=False):
+                   allow_powershell_network=False, context_id=""):
         """同步执行脚本并等待结果。
 
         arch：可选的架构参数（"x64" 或 "x86"），传给脚本作为架构选择。
@@ -224,7 +234,7 @@ class ScriptRunner(QObject):
         if script_type == "bat" and allow_powershell_network and _bat_needs_powershell_network(path):
             self._ensure_powershell_network()
             ps_wrapped = True
-        success, output = self._run_with_system_then_proxy(path, script_type, timeout_ms, arch=arch, download_mode=download_mode)
+        success, output = self._run_with_system_then_proxy(path, script_type, timeout_ms, arch=arch, download_mode=download_mode, context_id=context_id)
         # BAT 执行完清理 PowerShell 规则
         if ps_wrapped:
             self._cleanup_powershell_network()
@@ -240,7 +250,7 @@ class ScriptRunner(QObject):
         return result
 
     def run_script_async(self, script_path, script_type=None, arch=None, download_mode="direct",
-                         allow_powershell_network=False):
+                         allow_powershell_network=False, context_id=""):
         """异步执行脚本，通过信号返回结果。
 
         arch：可选的架构参数（"x64" 或 "x86"），传给脚本作为架构选择。
@@ -251,18 +261,18 @@ class ScriptRunner(QObject):
         if script_type is None:
             script_type = self._infer_type(path)
         if script_type == "python":
-            thread = Thread(target=self._run_python_async_worker, args=(path, arch, download_mode), daemon=True)
+            thread = Thread(target=self._run_python_async_worker, args=(path, arch, download_mode, context_id), daemon=True)
             thread.start()
             return
         elif script_type == "bat":
-            thread = Thread(target=self._run_bat_async_worker, args=(path, arch, download_mode, allow_powershell_network), daemon=True)
+            thread = Thread(target=self._run_bat_async_worker, args=(path, arch, download_mode, allow_powershell_network, context_id), daemon=True)
             thread.start()
             return
         else:
             self.scriptFailed.emit(str(path), "不支持的脚本类型")
             return
 
-    def _run_python_async_worker(self, path, arch=None, download_mode="direct"):
+    def _run_python_async_worker(self, path, arch=None, download_mode="direct", context_id=""):
         """在线程中执行 Python 用户脚本并通过信号返回结果。
 
         参数：path 是要执行的 Python 脚本路径。
@@ -271,7 +281,7 @@ class ScriptRunner(QObject):
         副作用：会启动隐藏子进程；不会直接操作 UI 控件。
         """
 
-        success, output = self._run_with_system_then_proxy(path, "python", 30000, arch=arch, download_mode=download_mode)
+        success, output = self._run_with_system_then_proxy(path, "python", 30000, arch=arch, download_mode=download_mode, context_id=context_id)
         self.scriptOutput.emit(str(path), output)
         if not success:
             self.scriptFailed.emit(str(path), output or "脚本执行失败")
@@ -282,14 +292,14 @@ class ScriptRunner(QObject):
             return
         self.scriptFinished.emit(str(path), result)
 
-    def _run_bat_async_worker(self, path, arch=None, download_mode="direct", allow_powershell_network=False):
+    def _run_bat_async_worker(self, path, arch=None, download_mode="direct", allow_powershell_network=False, context_id=""):
         """在线程中执行 BAT 用户脚本，检测网络时同样按系统环境优先、WinBox 代理兜底。"""
 
         ps_wrapped = False
         if allow_powershell_network and _bat_needs_powershell_network(path):
             self._ensure_powershell_network()
             ps_wrapped = True
-        success, output = self._run_with_system_then_proxy(path, "bat", 30000, arch=arch, download_mode=download_mode)
+        success, output = self._run_with_system_then_proxy(path, "bat", 30000, arch=arch, download_mode=download_mode, context_id=context_id)
         if ps_wrapped:
             self._cleanup_powershell_network()
         self.scriptOutput.emit(str(path), output)

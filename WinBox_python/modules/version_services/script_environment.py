@@ -14,12 +14,10 @@ import os
 from modules.config_manager import BASE_DIR
 from modules.network_policy import (
     CHANNEL_PRIMARY_PROXY,
-    CHANNEL_SECONDARY_PROXY,
     NetworkChannel,
     env_for_channel,
     system_proxy_url,
-    winbox_primary_http_url,
-    winbox_secondary_http_url,
+    winbox_http_url,
 )
 from modules.version_services.script_output import parse_script_output
 
@@ -46,26 +44,37 @@ def inject_winbox_curl_env(env):
 
 
 def build_winbox_proxy_env(config_manager):
-    """按 WinBox 代理设置构造脚本进程环境。优先一级代理，其次二级代理。"""
+    """按 WinBox 代理设置构造脚本进程环境。旧接口仅构造 HTTP 环境，SOCKS 由执行器统一转接。"""
 
     if config_manager is None:
         return None
-    url = winbox_primary_http_url()
-    if not url:
-        url = winbox_secondary_http_url()
+    url = winbox_http_url()
     if not url:
         return None
     return env_for_channel(NetworkChannel(CHANNEL_PRIMARY_PROXY, "WinBox代理", url))
 
 
+def _proxy_address_label(proxy):
+    """返回不含账号密码的代理描述，无效端口不使诊断崩溃。"""
+    from urllib.parse import urlsplit
+    if not proxy:
+        return "无"
+    try:
+        parsed = urlsplit(proxy)
+        host = parsed.hostname or "?"
+        if ":" in host:
+            host = "[" + host + "]"
+        return f"{parsed.scheme}://{host}:{parsed.port}"
+    except ValueError:
+        return "代理地址无效，请检查地址与端口"
+
+
 def detect_system_proxy():
-    """检测系统环境变量中的代理设置，返回可读描述。"""
-
-    proxy = system_proxy_url()
-    return proxy or "无"
+    """返回系统代理的脱敏描述，不输出凭据。"""
+    return _proxy_address_label(system_proxy_url())
 
 
-def _display_script_error(error):
+def display_script_error(error):
     """将脚本 JSON 失败结果压缩为适合界面展示的一行错误。
 
     参数：error 是脚本标准输出、异常文本或已有诊断字符串。
@@ -95,12 +104,9 @@ def format_diagnostic_error(original_error, diagnostic):
     副作用：无。脚本输出为 JSON 时会提取其中的 error，避免重复显示完整 JSON。
     """
 
-    lines = [_display_script_error(original_error)]
+    lines = [display_script_error(original_error)]
     lines.append(f"【诊断】系统代理: {diagnostic.get('system_proxy', '?')}")
-    lines.append(
-        f"  ① WinBox代理: {_display_script_error(diagnostic.get('step1', '?'))} "
-        f"({diagnostic.get('winbox_proxy', '?')})"
-    )
-    lines.append(f"  ② 系统代理: {_display_script_error(diagnostic.get('step2', '?'))}")
-    lines.append(f"  ③ 直连(清代理): {_display_script_error(diagnostic.get('step3', '?'))}")
+    for label, url, error in diagnostic.get("routes", []):
+        address = _proxy_address_label(url)
+        lines.append(f"  {label}: {display_script_error(error)} ({address})")
     return "\n".join(lines)

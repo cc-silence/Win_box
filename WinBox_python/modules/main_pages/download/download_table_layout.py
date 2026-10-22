@@ -7,7 +7,7 @@
 委托到此管理器。此模块会读取和写入 config/settings.ini 中的列宽配置。
 """
 
-from PySide6.QtCore import QSize, QTimer
+from PySide6.QtCore import QSize, QTimer, QSignalBlocker
 from PySide6.QtGui import QFont
 
 
@@ -35,7 +35,9 @@ class DownloadTableLayoutManager:
         # 分类行使用线框展开符 + 文件夹的组合图标，需要比软件行图标略宽。
         # 软件行自己的 QLabel 仍保持 26px，避免改变下载项行的布局。
         page.table.setIconSize(QSize(scale.px(56), scale.px(32)))
-        page.table.horizontalHeader().setDefaultSectionSize(scale.px(110))
+        # 缩放初始化不是用户拖动，避免把默认列宽写回用户偏好。
+        with QSignalBlocker(page.table.horizontalHeader()):
+            page.table.horizontalHeader().setDefaultSectionSize(scale.px(110))
         page.table.verticalHeader().setDefaultSectionSize(scale.px(52))
         # 不用 table.setStyleSheet("font: ...")，避免覆盖下载页 QSS 中的背景和单元格规则。
         page.table.setStyleSheet("")
@@ -70,7 +72,7 @@ class DownloadTableLayoutManager:
         scale = page.scale_manager
         px = scale.px if scale is not None else lambda value: value
         if self._logical_widths is None:
-            self._logical_widths = {0: 440, 1: 110, 2: 110, 3: 150, 4: 70, 5: 70, 6: 250}
+            self._logical_widths = {0: 440, 1: 110, 2: 110, 3: 150, 4: 70, 5: 70, 6: 250, 7: 85}
             self._logical_widths.update(self.load_column_widths())
         widths = {column: px(width) for column, width in self._logical_widths.items()}
         page._applying_column_widths = True
@@ -80,7 +82,7 @@ class DownloadTableLayoutManager:
             header.setMinimumSectionSize(px(60))
             header.set_preferred_widths(widths, {0: px(60), 6: px(250)})
             # 先设置固定列，避免架构/下载方式控件的尺寸测量反过来挤压可调列。
-            column_order = (1, 2, 4, 5, 0, 3, 6)
+            column_order = tuple(column for column in (1, 2, 4, 5, 7, 0, 3, 6) if column < page.table.columnCount())
             for column in column_order:
                 page.table.setColumnWidth(column, widths[column])
             self.fill_remaining_table_width()

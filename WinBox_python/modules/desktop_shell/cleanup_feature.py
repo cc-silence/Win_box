@@ -46,7 +46,7 @@ class CleanupFeature:
         window._prepare_page_switch(self.page)
         from modules.ui_functions import UIFunctions
         UIFunctions.fade_switch_stack(window.ui.stackedWidget, self.page)
-        self.refresh_theme(True)
+        self.refresh_theme()
         window._update_sidebar_selection(self.button)
 
     def _download_busy(self):

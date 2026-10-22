@@ -1,6 +1,6 @@
 """通用无边框任务进度弹窗，沿用公共主题和缩放。"""
 import time
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, Signal
 from .rounded_progress_bar import RoundedProgressBar as QProgressBar
 from .frameless_dialog import FramelessDialog
 from .common_dialogs import apply_common_dialog_theme, _create_dialog_button
@@ -25,6 +25,7 @@ class TaskProgressDialog(FramelessDialog):
         self.path_label.setVisible(bool(detail))
         self.progress_formatter=progress_formatter
         self.message=PrivacyLabel('等待任务执行…',self)
+        self.message.setWordWrap(True)
         self.bar=QProgressBar(self)
         self.bar.setObjectName('taskDialogProgressBar')
         self.bar.setTextVisible(False)
@@ -39,9 +40,35 @@ class TaskProgressDialog(FramelessDialog):
         apply_common_dialog_theme(self,parent)
         scale = UiScaleManager.for_widget(self)
         self.bar.setStyleSheet(task_progress_stylesheet(detect_light_theme(self), scale))
-        self.set_scaled_size((450,240))
+        self.set_scaled_size((450, 0))
+        self._content_height_ready = True
         if show_immediately:
             self.show()
+
+    def _fit_content_height(self):
+        """\u6309\u5f53\u524d\u5bbd\u5ea6\u8ba1\u7b97\u6362\u884c\u540e\u7684\u5185\u5bb9\u9ad8\u5ea6\uff0c\u4e0d\u4fdd\u7559\u7a7a\u767d\u5360\u4f4d\u3002"""
+        layout = self.layout()
+        height = layout.totalHeightForWidth(self.width())
+        if height < 0:
+            height = layout.totalSizeHint().height()
+        available = self.screen().availableGeometry().height() - 24
+        height = min(height, max(1, available))
+        if height != self.height():
+            self.resize(self.width(), height)
+
+    def showEvent(self, event):
+        """\u9996\u5e27\u5b8c\u6210\u4e3b\u9898\u548c\u7f29\u653e\u540e\u7acb\u5373\u6309\u5185\u5bb9\u6536\u7d27\u3002"""
+        super().showEvent(event)
+        self._fit_content_height()
+
+    def event(self, event):
+        """\u6587\u5b57\u6216\u6309\u94ae\u53d8\u5316\u7531 Qt \u5e03\u5c40\u901a\u77e5\u8c03\u6574\uff0c\u65e0\u5b9a\u65f6\u68c0\u67e5\u3002"""
+        handled = super().event(event)
+        if (event.type() == QEvent.LayoutRequest
+                and getattr(self, '_content_height_ready', False)
+                and self.isVisible()):
+            self._fit_content_height()
+        return handled
 
     def update_stage(self,message):
         """总进度未知时显示忙碌条和实际阶段，不编造完成百分比。"""

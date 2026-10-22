@@ -1,5 +1,5 @@
 from modules.common_widgets.spin_box import CommonSpinBox as QSpinBox
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QSize
+from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from modules.common_widgets.collapsible_section import CollapsibleSection
 from modules.ui_layout import PAGE_CONTENT_MARGINS
 from modules.app_settings import is_light_theme
 from modules.ui_scale_manager import UiScaleManager
@@ -107,127 +108,6 @@ def create_inline_stack(parent, keys):
         pages[key] = (page, page_layout)
         stack.addWidget(page)
     return stack, pages
-
-
-class CollapsibleSection(QFrame):
-    """设置页和弹窗通用的折叠分组面板。
-
-    主要作用：把一组高级选项收进可展开区域，避免页面一次显示太多低频配置。
-    输入参数：title 是分组名称；description 是少数需要补充说明的标题描述；expanded
-    控制初始展开状态；parent 是 Qt 父控件。
-    返回值：这是 QWidget 子类，调用方直接加入布局使用。
-    副作用：点击标题会显示/隐藏内容区并触发布局重算；不会读写配置，也不会保存折叠状态。
-    调用限制：调用方通过 addWidget()/addLayout() 往内容区添加控件，不要直接操作内部布局。
-    """
-    def __init__(self, title, description="", expanded=True, parent=None, animate_initial=True):
-        super().__init__(parent)
-        self.title = title
-        self.description = description
-        self.setObjectName("settingsCollapsibleSection")
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-
-        self.root_layout = QVBoxLayout(self)
-        self.root_layout.setContentsMargins(0, 0, 0, 0)
-        self.root_layout.setSpacing(0)
-
-        self.header_button = QPushButton(self)
-        self.header_button.setObjectName("settingsCollapseHeader")
-        self.header_button.setCheckable(True)
-        self.header_button.setCursor(Qt.PointingHandCursor)
-        self.header_layout = QHBoxLayout(self.header_button)
-        UiScaleManager.for_widget(self).bind_layout(self.header_layout, margins=(12, 8, 12, 8), spacing=10)
-        self.arrow_label = QLabel(self.header_button)
-        self.arrow_label.setObjectName("settingsCollapseArrow")
-        self.title_label = QLabel(self.title, self.header_button)
-        self.title_label.setObjectName("settingsCollapseTitle")
-        self.description_label = QLabel(self.description, self.header_button)
-        self.description_label.setObjectName("settingsCollapseDescription")
-        self.description_label.setWordWrap(True)
-        self.header_layout.addWidget(self.arrow_label, 0, Qt.AlignVCenter)
-        self.header_layout.addWidget(self.title_label, 0, Qt.AlignVCenter)
-        if self.description:
-            self.header_layout.addWidget(self.description_label, 1, Qt.AlignVCenter)
-        else:
-            self.description_label.hide()
-            self.header_layout.addStretch(1)
-        # PySide6 在部分环境下会为 clicked 连接无参重载，不能依赖它传递 checked。
-        # 直接读取按钮自身的选中状态，确保普通模式的折叠区始终可开关。
-        self.header_button.clicked.connect(
-            lambda: self.set_expanded(self.header_button.isChecked())
-        )
-        self.root_layout.addWidget(self.header_button)
-        self._section_anim = None
-
-        self.content_frame = QFrame(self)
-        self.content_frame.setObjectName("settingsCollapseContent")
-        self.content_frame.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        self.content_layout = QVBoxLayout(self.content_frame)
-        UiScaleManager.for_widget(self).bind_layout(self.content_layout, margins=(14, 12, 14, 14), spacing=12)
-        self.root_layout.addWidget(self.content_frame)
-
-        # 首次显示时可按场景跳过展开动画；例如主机模式只有一个更新方案分组，
-        # 直接呈现完整内容比从零高度展开更自然。
-        self.set_expanded(expanded, animate=animate_initial)
-
-    def set_expanded(self, expanded, animate=True):
-        """展开或收起内容区。
-
-        参数：expanded 为 True 时展开，为 False 时收起。
-        返回值：无。
-        副作用：会启动高度动画、更新箭头文字并触发布局重算；不修改配置文件。
-        """
-
-        if not animate:
-            self.header_button.setChecked(bool(expanded))
-            self.arrow_label.setText("▼" if expanded else "▶")
-            if expanded:
-                self.content_frame.show()
-                self.content_frame.setMaximumHeight(16777215)
-            else:
-                self.content_frame.hide()
-                self.content_frame.setMaximumHeight(0)
-            self.updateGeometry()
-            return
-
-        # 动画 content_frame 的 maximumHeight，同时每帧强制外层边框同步重绘。
-        if self._section_anim and self._section_anim.state() == QPropertyAnimation.Running:
-            self._section_anim.stop()
-
-        self.header_button.setChecked(bool(expanded))
-        self.arrow_label.setText("▼" if expanded else "▶")
-
-        target = self.content_frame
-        if expanded:
-            target.show()
-            target.setMaximumHeight(0)
-            end_val = target.sizeHint().height()
-            anim = QPropertyAnimation(target, b"maximumHeight")
-            anim.setDuration(250)
-            anim.setStartValue(0)
-            anim.setEndValue(end_val)
-            anim.setEasingCurve(QEasingCurve.OutQuint)
-            anim.valueChanged.connect(lambda: self.updateGeometry())
-            anim.finished.connect(lambda: target.setMaximumHeight(16777215))
-        else:
-            anim = QPropertyAnimation(target, b"maximumHeight")
-            anim.setDuration(250)
-            anim.setStartValue(target.height())
-            anim.setEndValue(0)
-            anim.setEasingCurve(QEasingCurve.OutQuint)
-            anim.valueChanged.connect(lambda: self.updateGeometry())
-            anim.finished.connect(target.hide)
-
-        self._section_anim = anim
-        anim.start()
-        self.updateGeometry()
-
-    def addLayout(self, layout):
-        # 兼容 QVBoxLayout 的常用调用方式，调用方可以直接 section.addLayout(row)。
-        self.content_layout.addLayout(layout)
-
-    def addWidget(self, widget):
-        # 兼容 QVBoxLayout 的常用调用方式，调用方可以直接 section.addWidget(widget)。
-        self.content_layout.addWidget(widget)
 
 
 def create_path_row(line_edit, button):

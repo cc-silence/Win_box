@@ -296,3 +296,17 @@
 ### 文字与按钮动画性能
 
 `OverflowMarqueeLabel` 使用控件字体绘制，换行测量仅在内容、宽度或字体变化时更新。`SweepButton` 在隐藏时暂停扫光与呼吸动画，重新显示后恢复；业务页不需要另加计时器。
+
+## CollapsibleSection
+
+`collapsible_section.CollapsibleSection(title, description="", expanded=True, parent=None)` 是简约折叠分组，以细线箭头和文字展示标题（默认 12pt 半粗体，跟随全局缩放），无常驻色块和外框，悬停、按下和键盘焦点状态也不绘制边框。以后新增同类折叠区域统一复用此组件。
+
+- 通过 `addWidget()` / `addLayout()` 添加内容；`set_expanded(value, animate=False)` 可立即回显状态。整行可点击，标题按钮保留键盘焦点和空格操作。
+- 样式统一放在 `themes/settings_partials/settings_light.qss` / `settings_dark.qss` 的 `settingsCollapse*` 规则，通过 `build_base_stylesheet()` 加载；仅需折叠条的主页面使用 `dialog_theme.collapsible_section_stylesheet(light_theme)` 提取同源规则；不在页面上叠加内联样式。
+- 箭头使用调色板矢量绘制，跟随主题与公共缩放；每组仅持有一个随父对象回收的展开动画，首次显示默认不播动画，不读写配置。
+- 旧 `settings_pages.settings_widgets.CollapsibleSection` 保留导入兼容；新调用方直接从公共模块导入。
+
+
+### 公共表头样式
+
+表头统一从 `dialog_theme.table_header_stylesheet(light_theme)` 加载 `themes/table_header_light.qss` / `table_header_dark.qss`：使用轻微对比的蓝灰底色、清晰文字、细底线与列间分隔线，使表头分列明确，不画凸起色块。主页面基础样式与弹窗基础样式均已接入；新表格复用公共行代理、行高、滚动条和 `ResizableListPanel`，不要在业务页面复制表头配色。

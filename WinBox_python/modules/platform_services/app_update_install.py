@@ -37,6 +37,20 @@ def wait_for_parent(pid,expected,timeout=90000):
     finally: kernel.CloseHandle(handle)
 
 
+def prepare_helper(root, stage):
+    """下载后在后台准备独立启动器和事务工作程序。"""
+    root=Path(root).resolve();stage=Path(stage).resolve()
+    if stage.parent!=root/'.winbox-update' or len(stage.name)!=64:raise ValueError('Invalid helper staging location')
+    for name in ('WinBoxUpdater.exe','WinBoxUpdateWorker.exe'):
+        source=root/'resources'/name;target=stage/name
+        if target.is_symlink():raise ValueError('Linked helper staging file')
+        if not source.is_file():
+            if name=='WinBoxUpdater.exe':raise FileNotFoundError('Independent update helper is missing')
+            continue
+        if not target.is_file() or (target.stat().st_size,target.stat().st_mtime_ns)!=(source.stat().st_size,source.stat().st_mtime_ns):
+            shutil.copy2(source,target)
+
+
 def launch_helper(root,stage,recover=False,appearance=None):
     """\u5c06\u5355\u6587\u4ef6\u66f4\u65b0\u5668\u590d\u5236\u5230\u6682\u5b58\u76ee\u5f55\uff0c\u907f\u514d\u9501\u4f4f\u73b0\u5f79\u7a0b\u5e8f\u3002"""
     root=Path(root).resolve(); stage=Path(stage).resolve()
@@ -44,11 +58,14 @@ def launch_helper(root,stage,recover=False,appearance=None):
         raise ValueError("Automatic installation is available only in the packaged application")
     if stage.parent!=root/".winbox-update" or len(stage.name)!=64: raise ValueError("Invalid update staging location")
     source=root/"resources/WinBoxUpdater.exe"; target=stage/"WinBoxUpdater.exe"
-    if not recover: shutil.copy2(source,target)
+    if not recover: prepare_helper(root,stage)
     if not target.is_file(): raise FileNotFoundError("Independent update helper is missing")
     job=stage/"job.json"; atomic_json(job,{"parent_pid":os.getpid(),"recover":recover,"show_progress":True,"appearance":appearance or {}})
     env=os.environ.copy(); env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
-    process=subprocess.Popen([str(target),str(job)],cwd=str(stage),env=env,
+    args=[str(target),str(job)]
+    if (stage/"WinBoxUpdateWorker.exe").is_file():
+        look=appearance or {};args.extend([look.get("theme","dark.qss"),str(look.get("scale",100))])
+    process=subprocess.Popen(args,cwd=str(stage),env=env,
                              stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                              creationflags=subprocess.CREATE_NO_WINDOW)
     return process.pid

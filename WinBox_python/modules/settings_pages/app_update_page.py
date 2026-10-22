@@ -112,8 +112,15 @@ class AppUpdatePage(QWidget):
         self.check_button.setEnabled(p is not None and not busy)
         self.check_button.setText("\u6b63\u5728\u68c0\u67e5\u2026" if p and p.state=="checking" else "\u68c0\u67e5\u66f4\u65b0")
         self.download_button.setVisible(release is not None)
+        update_available=release is not None
+        if self.download_button.property("updateAvailable")!=update_available:
+            self.download_button.setProperty("updateAvailable",update_available)
+            style=self.download_button.style()
+            style.unpolish(self.download_button);style.polish(self.download_button)
+            self.download_button.update()
         incremental=bool(release and release.catalog)
-        self.download_button.setEnabled(p is not None and not busy and (not incremental or (plan is not None and not plan["conflicts"])))
+        queueable=bool(p and p.state=="planning" and plan and not p._download_requested)
+        self.download_button.setEnabled(p is not None and (not busy or queueable) and (not incremental or (plan is not None and not plan["conflicts"])))
         self.download_button.setText("\u91cd\u542f\u5e76\u5b89\u88c5\u66f4\u65b0" if p and p.state=="ready" else "\u4e0b\u8f7d\u66f4\u65b0" if incremental else "\u4e0b\u8f7d\u5b8c\u6574\u5305")
         self.cancel_button.setVisible(bool(p and p._worker is not None))
         self.version_label.setText("\u5f53\u524d\u7248\u672c\uff1a"+(p.checker.current_version if p else "\u672a\u77e5")+(f"  (\u8d44\u6e90\u66f4\u65b0 {p.checker.resource_revision})" if p and p.checker.resource_revision else ""))
@@ -129,6 +136,7 @@ class AppUpdatePage(QWidget):
         summary=(f"\u672c\u6b21\u9700\u4e0b\u8f7d {download_size(plan['download_bytes'])}" if plan else "")
         if plan and plan["conflicts"]:
             summary+="\n\u68c0\u6d4b\u5230\u672c\u5730\u4fee\u6539\u51b2\u7a81\uff0c\u4e3a\u4fdd\u7559\u4f60\u7684\u4fee\u6539\uff0c\u5df2\u6682\u505c\u5b89\u88c5\u3002"
+        if plan and plan.get("estimated"):summary="\u9884\u8ba1\u4e0b\u8f7d "+download_size(plan["download_bytes"])+"\uff08\u6b63\u5728\u540e\u53f0\u6838\u5bf9\u672c\u673a\u6587\u4ef6\uff09"
         self.plan_label.setText(summary)
         self.plan_label.setVisible(plan is not None)
         latest=p.latest_release if p else None

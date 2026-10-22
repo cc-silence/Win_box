@@ -23,7 +23,7 @@ def current_user_desktop() -> Path:
     """
 
     fallback = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop"
-    if platform.system().lower() != "windows":
+    if os.name != "nt":
         return fallback
     try:
         import winreg

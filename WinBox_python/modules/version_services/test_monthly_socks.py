@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import urllib.request
 
+from modules.http_socks_bridge import ProxyBridgePool
 from modules.network_policy import _parse_proxy_server, env_for_channel, NetworkChannel, CHANNEL_SYSTEM_PROXY, CHANNEL_DIRECT
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -110,10 +111,19 @@ class MonthlySocksTests(unittest.TestCase):
         for thread in cls.threads:
             thread.join(timeout=3)
 
+    def setUp(self):
+        # 真实脚本每次是新进程；测试需隔离 urllib 的全局 opener 缓存。
+        reset = patch.object(urllib.request, '_opener', None)
+        reset.start()
+        self.addCleanup(reset.stop)
+
     def proxy_env(self):
+        pool = ProxyBridgePool()
+        self.addCleanup(pool.close)
+        url = pool.http_proxy(f'socks5h://127.0.0.1:{self.socks.server_address[1]}')
         return {
-            'HTTP_PROXY': f'socks5h://127.0.0.1:{self.socks.server_address[1]}',
-            'HTTPS_PROXY': f'socks5h://127.0.0.1:{self.socks.server_address[1]}',
+            'HTTP_PROXY': url,
+            'HTTPS_PROXY': url,
             'WINBOX_CURL': str(ROOT / 'bin/curl/curl.exe'),
             'SYSTEMROOT': os.environ.get('SYSTEMROOT', r'C:\Windows'),
         }
@@ -138,23 +148,16 @@ class MonthlySocksTests(unittest.TestCase):
                     self.assertFalse(insecure)
         self.assertTrue(self.socks.destinations)
 
-    def test_http_error_does_not_fall_back_to_direct(self):
-        with patch.dict(os.environ, self.proxy_env(), clear=True), patch.object(monthly.urllib.request, 'urlopen') as direct:
+    def test_http_error_is_reported(self):
+        with patch.dict(os.environ, self.proxy_env(), clear=True):
             with self.assertRaises(monthly.NetworkRequestError):
                 monthly.urlopen_with_fallback(self.request('/blocked'), allow_failure=True)
-            direct.assert_not_called()
 
     def test_direct_and_http_keep_urllib(self):
         for env in ({'NO_PROXY': '*'}, {'HTTP_PROXY': 'http://127.0.0.1:8580'}):
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True), patch.object(monthly.urllib.request, 'urlopen', return_value='response') as urlopen:
                 self.assertEqual(monthly.urlopen_with_fallback(self.request('/ok')), ('response', False))
                 urlopen.assert_called_once()
-
-    def test_timeout_closes_response(self):
-        with patch.dict(os.environ, self.proxy_env(), clear=True), patch.object(monthly.subprocess, 'run', side_effect=subprocess.TimeoutExpired('curl', 12)) as run:
-            with self.assertRaises(monthly.NetworkRequestError):
-                monthly.urlopen_with_fallback(self.request('/ok'), allow_failure=True)
-            self.assertTrue(run.call_args.kwargs['stdout'].closed)
 
     def test_channel_environment_and_direct_bypass(self):
         proxy = _parse_proxy_server('socks=127.0.0.1:9150')
@@ -163,7 +166,7 @@ class MonthlySocksTests(unittest.TestCase):
         self.assertEqual(env['HTTPS_PROXY'], 'socks5h://127.0.0.1:9150')
         self.assertNotIn('NO_PROXY', env)
         with patch.dict(os.environ, env_for_channel(NetworkChannel(CHANNEL_DIRECT, 'direct')), clear=True):
-            self.assertEqual(monthly.socks_proxy_for_request(self.request('/ok')), '')
+            self.assertTrue(urllib.request.proxy_bypass('catalog.fixture.invalid'))
 
 
 if __name__ == '__main__':

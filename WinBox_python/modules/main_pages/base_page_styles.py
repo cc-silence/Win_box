@@ -12,7 +12,7 @@ QSS 模板来自 themes/dark_page_base.qss 和 light_page_base.qss，
 """
 
 from modules.config_manager import THEMES_DIR as _THEMES_DIR
-from modules.dialog_theme import context_menu_stylesheet, create_themed_menu
+from modules.dialog_theme import context_menu_stylesheet, create_themed_menu, table_header_stylesheet
 
 
 # 页面基础模板是运行期间不变的静态资源。缓存文本可避免主题切换、缩放预览和页面切换反复读盘。
@@ -84,7 +84,7 @@ def dark_base_page_stylesheet(scale_manager):
     包含两个页面（下载/更新）共用的选择器。
     """
     title_pt, header_pt, body_pt = font_points(scale_manager)
-    stylesheet = _load_qss_template("dark_page_base.qss")
+    stylesheet = _load_qss_template("dark_page_base.qss") + "\n" + table_header_stylesheet(False)
     return inject_font_points(stylesheet, title_pt, header_pt, body_pt, scale_manager)
 
 
@@ -96,6 +96,6 @@ def light_base_page_stylesheet(arrow_url, scale_manager):
     """
     title_pt, header_pt, body_pt = font_points(scale_manager)
     arrow_image = f"url({arrow_url})"
-    stylesheet = _load_qss_template("light_page_base.qss")
+    stylesheet = _load_qss_template("light_page_base.qss") + "\n" + table_header_stylesheet(True)
     stylesheet = stylesheet.replace("__ARROW_URL__", arrow_image)
     return inject_font_points(stylesheet, title_pt, header_pt, body_pt, scale_manager)

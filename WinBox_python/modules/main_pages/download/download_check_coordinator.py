@@ -15,6 +15,7 @@
 """
 
 from modules.network_policy import allowed_channels, blocked_proxy_message
+from .download_size_cell import refresh_download_size
 from modules.main_pages.download.download_page_utils import (
     current_download_mode,
     is_download_mode_allowed,
@@ -471,6 +472,7 @@ class DownloadCheckCoordinator:
             )
 
         page._check_results[software_id] = result
+        refresh_download_size(page, row_data, result=result)
         from .download_debug import log as _debug_log
         _debug_log(
             f"on_check_result 存储 | sid={software_id} name={result.get('name')} "

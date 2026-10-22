@@ -1,4 +1,4 @@
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QDesktopServices
 
 from PySide6.QtWidgets import (
@@ -29,6 +29,7 @@ from modules.main_pages.download.download_context_menu import (
     DownloadContextMenuHandler,
 )
 from modules.main_pages.download.download_row_builder import DownloadRowBuilder
+from modules.main_pages.download.download_size_cell import refresh_download_size
 from modules.main_pages.download.download_ui_helpers import (
     DEFAULT_INFO_TEXT,
 )
@@ -131,8 +132,20 @@ class SoftwareDownloadPage(QFrame):
     def _connect_engine_signals(self):
         """连接下载引擎信号，用于引擎就绪后重试待下载任务。"""
         if self.download_service:
+            self.download_service.networkProgress.connect(self._on_network_progress)
             self.download_service.engineReady.connect(self._retry_pending_download)
             self.download_service.engineStartFailed.connect(self._on_engine_start_failed)
+
+        if self.version_checker:
+            self.version_checker.checkNetworkProgress.connect(self._on_network_progress)
+
+    @Slot(str, str, str)
+    def _on_network_progress(self, software_id, message, level):
+        """在主线程信息窗口显示该软件实际使用的检测/下载通道。"""
+        row = self.row_by_id.get(software_id)
+        if row is not None:
+            name = row.get("node", {}).get("name", "软件")
+            self._append_info(f"{name}：{message}", level=level)
 
     def _on_engine_start_failed(self, message):
         """把 aria2 启动失败反馈给正在等待引擎的下载项。
@@ -198,9 +211,11 @@ class SoftwareDownloadPage(QFrame):
         toolbar_right.setContentsMargins(0, 0, 0, 0)
         toolbar_right.setSpacing(4)
         self.settings_btn = create_icon_button(self, ":/icons/images/icons/cil-settings.png", "打开下载设置")
+        self.proxy_settings_btn = create_icon_button(self, ":/icons/images/icons/cil-link-alt.png", "打开代理设置")
         self.clear_info_btn = create_icon_button(self, ":/icons/images/icons/cil-x-circle.png", "清空下载信息")
         toolbar_right.addStretch(1)
         toolbar_right.addWidget(self.settings_btn)
+        toolbar_right.addWidget(self.proxy_settings_btn)
         toolbar_right.addWidget(self.clear_info_btn)
         right_panel_layout.addLayout(toolbar_right)
 
@@ -209,8 +224,8 @@ class SoftwareDownloadPage(QFrame):
         self.table = QTableWidget(self)
         self.table.setObjectName("softwareDownloadTable")
         self.table.setAttribute(Qt.WA_StyledBackground, True)
-        self.table.setColumnCount(7)
-        self.table.setHorizontalHeaderLabels(["软件", "当前版本", "最新版本", "文件名", "架构", "下载方式", "状态"])
+        self.table.setColumnCount(8)
+        self.table.setHorizontalHeaderLabels(["软件", "当前版本", "最新版本", "文件名", "架构", "下载方式", "状态", "大小"])
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
@@ -238,6 +253,7 @@ class SoftwareDownloadPage(QFrame):
         )
         self.table.setHorizontalHeader(header_view)
         header_view.setMinimumSectionSize(60)
+        header_view.moveSection(header_view.visualIndex(7), header_view.visualIndex(6))
         header_view.setSectionsMovable(False)
         header_view.setStretchLastSection(False)
         header_view.setSectionResizeMode(0, QHeaderView.Interactive) # 软件 — 可调
@@ -247,6 +263,7 @@ class SoftwareDownloadPage(QFrame):
         header_view.setSectionResizeMode(4, QHeaderView.Fixed)       # 架构 — 不允许拖动
         header_view.setSectionResizeMode(5, QHeaderView.Fixed)       # 下载方式 — 不允许拖动
         header_view.setSectionResizeMode(6, QHeaderView.Interactive) # 状态 — 可调
+        header_view.setSectionResizeMode(7, QHeaderView.Fixed)
         header_view.sectionResized.connect(self._table_layout.schedule_column_width_save)
         self._table_layout.apply_default_column_widths()
         left_panel_layout.addWidget(self.table, 1)
@@ -282,6 +299,7 @@ class SoftwareDownloadPage(QFrame):
         self.cancel_all_btn.clicked.connect(self.cancel_all)
         self.open_dir_btn.clicked.connect(self.open_download_dir)
         self.settings_btn.clicked.connect(self.open_settings)
+        self.proxy_settings_btn.clicked.connect(self.open_proxy_settings)
         self.clear_info_btn.clicked.connect(self.info_panel.clear)
 
     def _save_info_font_delta(self, delta):
@@ -295,6 +313,15 @@ class SoftwareDownloadPage(QFrame):
         self.check_all()
 
     def reload_items(self):
+        """整批列表构建完毕后再恢复绘制，避免每个单元格反复触发刷新。"""
+        updates_enabled = self.table.updatesEnabled()
+        self.table.setUpdatesEnabled(False)
+        try:
+            self._reload_item_rows()
+        finally:
+            self.table.setUpdatesEnabled(updates_enabled)
+
+    def _reload_item_rows(self):
         # 重新读取 software_items.json，并把设置页里的树状分类压平成主界面适合阅读的分类路径。
         # 主界面只显示启用软件；空分类和全禁用分类不显示。
         self._items_loaded = True
@@ -369,6 +396,9 @@ class SoftwareDownloadPage(QFrame):
         )
 
     def _set_status(self, row_data, status, progress=None):
+        if status in ('checking', 'not_checked', 'check_failed'):
+            row_data.pop('_download_file_sizes', None)
+            refresh_download_size(self, row_data, result={})
         if status == STATUS_DOWNLOADING and row_data.get("status") == status:
             row = self._row_for_data(row_data)
             widget = self.table.cellWidget(row, 6) if row is not None else None
@@ -559,6 +589,11 @@ class SoftwareDownloadPage(QFrame):
         directory = self.download_manager.normalized_download_dir("")
         open_folder_in_explorer(directory)
         self._append_info(f"已打开下载根目录：{directory}", level="success")
+
+    def open_proxy_settings(self):
+        """通过既有设置入口直接打开代理页，不创建额外窗口。"""
+        if callable(self.open_settings_callback):
+            self.open_settings_callback("proxy")
 
     def open_settings(self):
         """打开下载设置。"""

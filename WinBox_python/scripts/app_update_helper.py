@@ -15,6 +15,23 @@ def main(argv=None):
     if args==['--self-test-progress']:
         from modules.platform_services.app_update_native import smoke_test
         return smoke_test()
+    if len(args)==2 and args[0]=='--native-worker':
+        if sys.stdout is None:
+            import ctypes,msvcrt,os
+            kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+            kernel.GetStdHandle.argtypes=[ctypes.c_ulong];kernel.GetStdHandle.restype=ctypes.c_void_p
+            handle=kernel.GetStdHandle(0xfffffff5)
+            if not handle or handle==ctypes.c_void_p(-1).value:return 2
+            sys.stdout=os.fdopen(msvcrt.open_osfhandle(handle,os.O_WRONLY),'w',encoding='ascii',buffering=1)
+            if sys.stderr is None:sys.stderr=sys.stdout
+        from modules.app_update_services.installer import run_install
+        def notify(value):
+            print('P',value['phase'],value.get('completed',0),value.get('total',0),flush=True)
+        try:result=run_install(Path(args[1]).resolve(),notify)
+        except BaseException as exc:result={'status':'failed','safe_to_restart':False,'error':str(exc)}
+        error=str(result.get('error','')).encode('utf-8')[:16000].hex()
+        print('R',int(result.get('status') in {'applied','recovered'}),int(bool(result.get('safe_to_restart'))),error,flush=True)
+        return 0 if result.get('safe_to_restart') else 1
     if len(args)!=1:return 2
     job=Path(args[0]).resolve();data=json.loads(job.read_text(encoding='utf-8'))
     if data.get('show_progress',False):

@@ -104,14 +104,14 @@ QTableWidget#softwareUpdateTable::item:focus {
     border: none;
 }
 
-QHeaderView { font: __HEADER_PT__pt "__FONT_FAMILY__"; }
+QHeaderView { font: __BODY_PT__pt "__FONT_FAMILY__"; }
 QHeaderView::section {
     background-color: #22272e;
     color: #dfe5ee;
     border: none;
     border-right: 1px solid #343b45;
     padding: 7px 8px;
-    font: __HEADER_PT__pt "Segoe UI Semibold";
+    font: __BODY_PT__pt "Segoe UI Semibold";
 }
 
 QFrame#downloadStatusCell,

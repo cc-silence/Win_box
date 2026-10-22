@@ -64,6 +64,7 @@ REQUIRED_PATHS = [
     PACKAGE_DIR / "bin" / "router_terminal" / "libvterm-LICENSE.txt",
     RESOURCES_DIR / "WinBoxScriptHost.exe",
     RESOURCES_DIR / "WinBoxUpdater.exe",
+    RESOURCES_DIR / "WinBoxUpdateWorker.exe",
     RESOURCES_DIR / "python310.dll",
     RESOURCES_DIR / "base_library.zip",
     RESOURCES_DIR / "icon.ico",
@@ -220,7 +221,9 @@ def postprocess_package() -> None:
     if not host_src.is_file():
         raise BuildError("缺少 WinBoxScriptHost.exe，无法执行 Python 用户脚本。")
     host_src.replace(host_dst)
-    (PACKAGE_DIR / "WinBoxUpdater.exe").replace(RESOURCES_DIR / "WinBoxUpdater.exe")
+    (PACKAGE_DIR / "WinBoxUpdateWorker.exe").replace(RESOURCES_DIR / "WinBoxUpdateWorker.exe")
+    from scripts.build_native_updater import ensure_native_updater
+    shutil.copy2(ensure_native_updater(), RESOURCES_DIR / "WinBoxUpdater.exe")
     subprocess.run([str(RESOURCES_DIR / "WinBoxUpdater.exe"), "--self-test"], check=True, timeout=45,
                    creationflags=subprocess.CREATE_NO_WINDOW)
 

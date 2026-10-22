@@ -53,7 +53,7 @@ class SharePackageDualExportTests(unittest.TestCase):
         config.set("ui", "theme", "dark.qss")
         ConfigManager().save(config)
         proxy = ProxyConfigManager()
-        proxy.set_level("primary", {
+        proxy.set_proxy({
             "http_host": "127.0.0.1", "http_port": "8118", "socks_host": "", "socks_port": ""})
         proxy.save()
 

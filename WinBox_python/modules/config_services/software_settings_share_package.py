@@ -11,7 +11,7 @@
 
 导入策略：
 - INI 文件（settings.ini, download.ini）：以当前版本默认值为底，用户旧值覆盖缺失字段。
-- JSON 文件（proxy_config.json）：一级/二级代理各自独立合并，缺失字段补默认值。
+- JSON 文件（proxy_config.json）：单套代理统一标准化，兼容旧两级配置。
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .config_merge import merge_ini_config, merge_json_defaults
 from .config_store import META_INI_SECTION
-from .proxy_config_manager import DEFAULT_LEVEL_DATA
+from .proxy_config_manager import normalize_proxy_data
 
 
 PACKAGE_TYPE = "winboxsoftwaresettings"
@@ -236,23 +236,12 @@ class SoftwareSettingsSharePackageManager:
         return user_config
 
     def _merge_proxy_config(self, manifest):
-        """合并代理配置：导入的一级/二级代理覆盖当前值，缺失字段补默认值。"""
+        """将新旧分享包中的代理转为单套配置，未携带时保留当前值。"""
         json_text = manifest.get("proxy_config_json", "")
-        if json_text:
-            try:
-                user_data = json.loads(json_text)
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                user_data = {}
-        else:
-            user_data = {}
-
-        self.proxy_config_manager._ensure_loaded()
-        current = copy.deepcopy(self.proxy_config_manager.to_dict())
-
-        for level in ("primary", "secondary"):
-            if level in user_data and isinstance(user_data[level], dict):
-                current[level] = merge_json_defaults(user_data[level], DEFAULT_LEVEL_DATA)
-            elif level not in current:
-                current[level] = dict(DEFAULT_LEVEL_DATA)
-
-        return current
+        if not json_text:
+            return self.proxy_config_manager.to_dict()
+        try:
+            data = json.loads(json_text)
+        except (ValueError, UnicodeDecodeError):
+            return self.proxy_config_manager.to_dict()
+        return normalize_proxy_data(data)

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QFileDialog,
     QFrame,
+    QLabel,
     QHBoxLayout,
     QPushButton,
     QStackedWidget,
@@ -30,17 +31,21 @@ from .config_services.shortcut_files_manager import ShortcutFilesManager
 from .config_services.shortcut_files_share_package import ShortcutFilesSharePackageManager
 from .config_services.software_settings_share_package import SoftwareSettingsSharePackageManager
 from .config_services.user_config_share_package import UserConfigSharePackageManager
+from .settings_pages.category_factories import (
+    build_proxy_page, build_download_page, build_update_page,
+    build_software_items_page,
+    build_quick_settings_page,
+    restore_quick_settings,
+    restore_command_items,
+    build_shortcut_command_page,
+    restore_shortcut_files,
+    build_app_update_page,
+)
 from .settings_pages.global_settings_page import build_global_page
-from .settings_pages.update_settings_page import build_update_page
 from .config_services.software_items_manager import SoftwareItemsConfigManager
 from .config_services.proxy_config_manager import ProxyConfigManager
 from .feature_policy import CAPABILITY_NETWORK_DOWNLOAD, FeaturePolicy
 from .update_services.update_settings_manager import UpdateSettingsManager
-from .settings_pages.software_items_page import build_software_items_page
-from .settings_pages.quick_settings_page import build_quick_settings_page, restore_quick_settings
-from .settings_pages.command_items_page import restore_command_items
-from .settings_pages.shortcut_command_page import build_shortcut_command_page
-from .settings_pages.shortcut_files_page import restore_shortcut_files
 from .settings_pages.folder_dialogs import ConfirmDialog, MessageDialog
 from .config_services.software_item_tree import (
     collect_errors,
@@ -58,6 +63,7 @@ from .settings_pages.script_help_dialog import show_script_help_dialog
 from .settings_pages.update_notes_dialog import show_update_notes_dialog
 from .settings_pages.settings_appearance_controller import SettingsAppearanceController
 from .settings_pages.settings_edit_session import SettingsEditSession
+from .settings_pages.software_settings_autosave import SoftwareSettingsAutosave, suspend_software_autosave
 from .settings_pages.settings_update_options_controller import SettingsUpdateOptionsController
 from .ui_scale_manager import UiScaleManager
 from .common_widgets.settings_nav_panel import SettingsNavPanel
@@ -203,6 +209,7 @@ class SettingsWindow(FramelessDialog):
         self._select_category(0)
         self._capture_edit_snapshot()
         self._settings_source_signature = self._current_settings_source_signature()
+        self._software_autosave = SoftwareSettingsAutosave(self)
 
     def _base_stylesheet(self, light_theme=False, theme_name=None):
         """构建设置窗口样式，并显式覆盖根窗口的透明背景规则。"""
@@ -413,10 +420,10 @@ class SettingsWindow(FramelessDialog):
         self.pages.addWidget(build_global_page(self))
         if self.feature_policy.allows(CAPABILITY_NETWORK_DOWNLOAD):
             # 仅普通模式导入并构建联网设置页，主机模式首次打开设置不会加载这些控件模块。
-            from .settings_pages.proxy_settings_page import build_proxy_page
-            from .settings_pages.download_settings_page import build_download_page
-            self.pages.addWidget(build_proxy_page(self))
-            self.pages.addWidget(build_download_page(self))
+            self.pages.addWidget(QWidget(self.pages))
+            self._lazy_category_builders[1] = build_proxy_page
+            self.pages.addWidget(QWidget(self.pages))
+            self._lazy_category_builders[2] = build_download_page
         else:
             # 主机模式不创建代理/下载设置控件，仅保留轻量占位页维持既有分类索引。
             self.pages.addWidget(QWidget(self.pages))
@@ -425,7 +432,8 @@ class SettingsWindow(FramelessDialog):
         # 首次点击该分类时再构建，避免首次打开设置被大量树节点阻塞。
         self.pages.addWidget(QWidget(self.pages))
         self._lazy_category_builders[3] = build_software_items_page
-        self.pages.addWidget(build_update_page(self))
+        self.pages.addWidget(QWidget(self.pages))
+        self._lazy_category_builders[4] = build_update_page
         # 常用脚本网格会创建大量卡片和图标，首次打开设置时不需要立即构建。
         # 先保留轻量占位页，用户点击该分类时由 _ensure_category_page() 原位替换。
         self.pages.addWidget(QWidget(self.pages))
@@ -433,7 +441,6 @@ class SettingsWindow(FramelessDialog):
         # 命令和文件分类内会生成两组资源图标网格，首次打开设置时保持为占位页。
         self.pages.addWidget(QWidget(self.pages))
         self._lazy_category_builders[6] = build_shortcut_command_page
-        from .settings_pages.app_update_page import build_app_update_page
         self.pages.addWidget(QWidget(self.pages))
         self._lazy_category_builders[7] = build_app_update_page
 
@@ -453,6 +460,10 @@ class SettingsWindow(FramelessDialog):
         self.button_layout.addWidget(self.ok_btn)
         self.button_layout.addSpacing(10)
         self.button_layout.addWidget(self.cancel_btn)
+        self.autosave_status_label = QLabel(self.window_frame)
+        self.autosave_status_label.setWordWrap(True)
+        self.autosave_status_label.hide()
+        right_layout.addWidget(self.autosave_status_label)
         right_layout.addWidget(self.button_panel)
 
         initial_theme = self.config.get("ui", "theme", fallback=self.config_manager.DEFAULT_THEME_LABEL)
@@ -502,18 +513,6 @@ class SettingsWindow(FramelessDialog):
         # 分类按钮切换右侧堆栈页面。
         for index, button in enumerate(self.category_buttons):
             button.clicked.connect(lambda checked=False, i=index: self._select_category(i))
-        if self.feature_policy.allows(CAPABILITY_NETWORK_DOWNLOAD):
-            self.use_aria2.toggled.connect(self._update_download_inputs)
-            self.rpc_enabled.toggled.connect(self._update_download_inputs)
-            self.gradual_file_allocation.toggled.connect(self._update_download_inputs)
-            self.download_dir_button.clicked.connect(self._choose_download_dir)
-            self.aria2_path_button.clicked.connect(self._choose_aria2_path)
-        self.update_position_add_btn.clicked.connect(self._update_options_ctrl.add_position)
-        self.update_position_rename_btn.clicked.connect(self._update_options_ctrl.rename_position)
-        self.update_position_delete_btn.clicked.connect(self._update_options_ctrl.delete_position)
-        self.update_position_default_btn.clicked.connect(self._update_options_ctrl.set_default_position)
-        self.update_positions_list.itemChanged.connect(self._update_options_ctrl.on_item_changed)
-        self.update_positions_list.customContextMenuRequested.connect(self._update_options_ctrl.show_menu)
         self.theme_combo.currentTextChanged.connect(self._appearance_ctrl.preview_theme)
         self.ui_scale_combo.currentIndexChanged.connect(self._appearance_ctrl.preview_ui_scale)
         self.ui_font_combo.currentIndexChanged.connect(self._appearance_ctrl.preview_font)
@@ -530,6 +529,7 @@ class SettingsWindow(FramelessDialog):
         self.update_notes_btn.clicked.connect(lambda: show_update_notes_dialog(self))
         # close_btn 和标题栏拖拽已由 FramelessDialog 基类处理，这里不再重复连接。
 
+    @suspend_software_autosave
     def _load_values(self, apply_appearance=True):
         """将当前配置回显到已创建的设置控件。
 
@@ -592,7 +592,10 @@ class SettingsWindow(FramelessDialog):
         # blockers 到这里才释放；主题预览已明确由上一行执行，不需要控件信号再补一次。
         del blockers
 
+    @suspend_software_autosave
     def _load_download_values(self):
+        if not hasattr(self, "use_aria2"):
+            return
         # 下载设置单独从 download.ini 读取，避免和全局主题/代理设置混在一个文件里。
         download = self.download_config["download"]
         aria2 = self.download_config["aria2"]
@@ -674,6 +677,7 @@ class SettingsWindow(FramelessDialog):
         """判断指定配置域是否相对打开设置时发生变化。"""
         return current != self._edit_snapshot[key]
 
+    @suspend_software_autosave
     def prepare_for_open(self):
         """在设置页面再次打开前，从磁盘建立新的原始状态快照并回显控件。
 
@@ -717,6 +721,8 @@ class SettingsWindow(FramelessDialog):
         返回值：无。
         副作用：修改右侧堆栈页和左侧按钮选中态，并更新内存中的分类记忆；不写配置文件。
         """
+        if hasattr(self, "_software_autosave"):
+            self._software_autosave.flush()
         if not 0 <= index < self.pages.count():
             index = 0
         self._ensure_category_page(index)
@@ -729,6 +735,7 @@ class SettingsWindow(FramelessDialog):
         for button_index, button in enumerate(self.category_buttons):
             button.setChecked(button_index == index)
         self._selected_category_index = index
+        self.button_panel.setVisible(index not in (0, 1, 2))
 
     def _ensure_category_page(self, index):
         """按需创建指定分类页，并在原堆栈位置替换轻量占位页。
@@ -749,12 +756,21 @@ class SettingsWindow(FramelessDialog):
         # 延迟页面可能在当前主题已经应用后才创建。再走一次公共图标刷新，保证嵌入模式
         # 和普通设置窗口都能覆盖到新加入的按钮。
         refresh_settings_tool_button_icons(self, "light" in str(self.theme_combo.currentText()).lower())
-        if index == 3:
+        if index == 2:
+            self._load_download_values()
+            self.use_aria2.toggled.connect(self._update_download_inputs)
+            self.rpc_enabled.toggled.connect(self._update_download_inputs)
+            self.gradual_file_allocation.toggled.connect(self._update_download_inputs)
+            self.download_dir_button.clicked.connect(self._choose_download_dir)
+            self.aria2_path_button.clicked.connect(self._choose_aria2_path)
+        elif index == 3:
             self._connect_software_items_page_signals()
             self._load_software_items_values()
         elif index == 4:
             self._connect_update_page_signals()
             self._update_options_ctrl.load_values()
+        if index in (1, 2) and hasattr(self, "_software_autosave"):
+            self._software_autosave._connect_page(page, "proxy" if index == 1 else "download")
 
     def _connect_software_items_page_signals(self):
         """连接延迟创建的软件配置页专用信号。
@@ -795,6 +811,12 @@ class SettingsWindow(FramelessDialog):
         调用限制：首次构造时索引为 0，因此软件重启后默认恢复“全局设置”。
         """
         self._select_category(self._selected_category_index, animate=False)
+
+    def show_proxy_page(self):
+        """定位代理设置分类，主机模式下保持不可用。"""
+        if not self.feature_policy.allows(CAPABILITY_NETWORK_DOWNLOAD):
+            return
+        self._select_category(1)
 
     def show_download_page(self):
         # 给主窗口"下载设置"按钮调用。
@@ -839,7 +861,7 @@ class SettingsWindow(FramelessDialog):
 
     def _choose_download_dir(self):
         # 用户选择的是基础目录；最终下载根目录始终追加 winbox下载。
-        # 是否保存仍然由“确定”按钮决定，取消设置不会修改 download.ini。
+        # 选择目录完成后立即保存。
         # 输入框为空时使用 WinBox 默认下载根目录，避免文件选择器跳到当前工作目录。
         start_dir = self.download_dir_input.text().strip() or str(self.download_config_manager.default_download_dir())
         directory = QFileDialog.getExistingDirectory(self, "选择下载位置", start_dir)
@@ -847,6 +869,7 @@ class SettingsWindow(FramelessDialog):
             self.download_dir_input.setText(
                 str(self.download_config_manager.normalized_download_dir(directory))
             )
+            self.download_dir_input.editingFinished.emit()
 
     def _choose_aria2_path(self):
         # aria2 默认随软件打包，但这里允许高级用户指定其他 aria2c.exe 位置。
@@ -858,10 +881,11 @@ class SettingsWindow(FramelessDialog):
         )
         if file_path:
             self.aria2_path_input.setText(file_path)
+            self.aria2_path_input.editingFinished.emit()
 
     def keyPressEvent(self, event):
         # QDialog 默认会把 Enter 当成"点击确定"处理。
-        # 参数输入框里按 Enter 时，只提交当前输入值并保持窗口打开；真正保存仍然必须点击"确定"。
+        # 参数输入框里按 Enter 时，提交当前输入值并保持窗口打开。
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             focus_widget = QApplication.focusWidget()
             if isinstance(focus_widget, QAbstractSpinBox):
@@ -1044,7 +1068,7 @@ class SettingsWindow(FramelessDialog):
         ok, result = self.software_settings_share_io.import_settings(self)
         if not ok or result is None:
             return
-        # 将合并后的配置写入当前配置对象，点击确定后统一保存
+        # 导入并回显后，通过自动保存提交三份软件设置。
         self.config = result["settings_config"]
         self.download_config = result["download_config"]
         # 代理页和设置窗口共用同一管理器；导入后必须刷新其表单，
@@ -1069,6 +1093,9 @@ class SettingsWindow(FramelessDialog):
         theme_path = self.config_manager.theme_path(imported_theme)
         self.themeChanged.emit(str(theme_path) if theme_path else "")
         self.uiAppearanceChanged.emit(imported_scale, imported_font, imported_font_size)
+        if hasattr(self, "_software_autosave"):
+            for domain in ("global", "download", "proxy"):
+                self._software_autosave.save(domain, imported=True)
 
     def _export_user_config(self):
         """导出全部用户配置和关联资源为分享包。"""
@@ -1254,7 +1281,11 @@ class SettingsWindow(FramelessDialog):
         # 代理设置页面若有未保存的编辑，先保存
         proxy_changed = False
         if self.feature_policy.allows(CAPABILITY_NETWORK_DOWNLOAD) and hasattr(self, "_proxy_save_fn"):
-            proxy_changed = bool(self._proxy_save_fn())
+            try:
+                proxy_changed = bool(self._proxy_save_fn())
+            except (OSError, ValueError) as error:
+                MessageDialog("无法保存代理", str(error), self).exec()
+                return
         # 按 section 细分全局设置变更，避免无关 section 触发信号和刷新。
         ui_changed = self.config["ui"] != self._edit_snapshot["config"]["ui"]
         launcher_changed = self.config["launcher"] != self._edit_snapshot["config"]["launcher"]
@@ -1325,6 +1356,8 @@ class SettingsWindow(FramelessDialog):
         self.accept()
 
     def _save_download_values(self, persist=True):
+        if not hasattr(self, "use_aria2"):
+            return
         # 下载模块配置写入独立 download.ini，后续下载队列和下载器都从这里读取。
         normalized_download_dir = self.download_config_manager.normalized_download_dir(
             self.download_dir_input.text().strip()
@@ -1376,7 +1409,15 @@ class SettingsWindow(FramelessDialog):
         self.software_items_dirty = False
 
     def reject(self):
-        # 主题和缩放支持实时预览；取消时恢复内存快照，不再重新读取所有配置文件。
+        if hasattr(self, "_software_autosave"):
+            self._software_autosave.flush()
+        self._reject_other_settings()
+        if hasattr(self, "_software_autosave"):
+            self._software_autosave.discard_pending()
+
+    @suspend_software_autosave
+    def _reject_other_settings(self):
+        # 软件设置已自动保存，取消仅恢复其他页的未确认修改。
         self._appearance_ctrl.discard_pending_appearance()
         self._rollback_import_resource_transactions()
         snapshot = self._edit_snapshot

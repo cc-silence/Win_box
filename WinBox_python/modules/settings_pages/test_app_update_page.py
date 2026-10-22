@@ -71,6 +71,21 @@ class UpdatePageTests(unittest.TestCase):
         self.presenter._inline_check=True;self.presenter._completed(None,True)
         self.assertFalse(self.page.progress_bar.isVisible())
 
+    def test_preview_allows_one_queued_download_and_cancel_clears_it(self):
+        from unittest.mock import MagicMock
+        from dataclasses import replace
+        self.presenter._release=replace(RELEASE,catalog={'files':[],'history':[]})
+        self.presenter._worker=MagicMock(download=False)
+        self.presenter.state='planning'
+        self.presenter.plan={'estimated':True,'download_bytes':1024,'files':[],'removed':[],'unchanged':0,'conflicts':[]}
+        self.page.refresh()
+        self.assertTrue(self.page.download_button.isEnabled())
+        self.page.download_button.click()
+        self.assertTrue(self.presenter._download_requested)
+        self.page.refresh();self.assertFalse(self.page.download_button.isEnabled())
+        self.presenter.cancel_transfer();self.assertFalse(self.presenter._download_requested)
+        self.presenter._worker=None
+
     def test_code_validation_save_failure_and_opt_out(self):
         original=self.presenter.checker.test_code
         with patch("modules.platform_services.app_update_access.save_code") as saved, patch("modules.platform_services.app_update_access.read_code",return_value=original), patch.object(self.presenter.checker,"check",return_value=True):

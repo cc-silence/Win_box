@@ -28,6 +28,9 @@ class AppUpdatePresenter(QObject):
         self.error = ""
         self.last_checked = ""
         self.plan = None
+        from modules.app_update_services.planner import FingerprintCache
+        self._fingerprints = FingerprintCache()
+        self._download_requested = False
         self._worker = None
         self._cancelled = False
         self.progress_text = ""
@@ -137,6 +140,10 @@ class AppUpdatePresenter(QObject):
 
     def prepare_plan(self, download=False):
         """计划和下载共用后台所有者，不在页面打开时扫描磁盘。"""
+        if download and self._worker is not None and not self._worker.download:
+            self._download_requested = True
+            self.stateChanged.emit()
+            return
         if self.active or self._release is None or self._release.catalog is None:
             return
         from modules.app_update_services.transfer import UpdateTransfer
@@ -146,8 +153,9 @@ class AppUpdatePresenter(QObject):
         self.download_completed = 0
         self.download_total = 0
         self.progress_text = ""
-        worker = UpdateTransfer(BASE_DIR, self._release.catalog, self.checker.manifest_data, download, self)
+        worker = UpdateTransfer(BASE_DIR, self._release.catalog, self.checker.manifest_data, download, self, cache=self._fingerprints)
         self._worker = worker
+        worker.preview.connect(self._transfer_preview)
         worker.result.connect(self._transfer_result)
         worker.failed.connect(self._transfer_failed)
         worker.progress.connect(self._transfer_progress)
@@ -155,6 +163,10 @@ class AppUpdatePresenter(QObject):
         worker.start()
         self.stateChanged.emit()
         self.activityChanged.emit()
+
+    def _transfer_preview(self, plan):
+        self.plan = plan
+        self.stateChanged.emit()
 
     def _transfer_result(self, plan):
         self.plan = plan
@@ -164,6 +176,7 @@ class AppUpdatePresenter(QObject):
         self.stateChanged.emit()
 
     def _transfer_failed(self, message):
+        self._download_requested = False
         self.state = "error"
         self.error = "\u66f4\u65b0\u51c6\u5907\u5931\u8d25\uff1a" + message
         self.stateChanged.emit()
@@ -184,7 +197,12 @@ class AppUpdatePresenter(QObject):
         self.stateChanged.emit()
         self.activityChanged.emit()
 
+        requested, self._download_requested = self._download_requested, False
+        if requested and not self._cancelled and self.state == 'available' and self.plan and not self.plan['conflicts']:
+            self.prepare_plan(download=True)
+
     def cancel_transfer(self):
+        self._download_requested = False
         if self._worker is not None:
             self._cancelled = True
             self._worker.cancel()

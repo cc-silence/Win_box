@@ -93,7 +93,7 @@ def build_global_page(window):
     hotkey_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     window.launcher_hotkey_edit = QKeySequenceEdit(container)
     window.launcher_hotkey_edit.setToolTip(
-        "按下需要的单组快捷键后点击确定保存。默认 Alt+Shift+F；如果被其他软件占用，会自动改用备用快捷键。\n"
+        "按下需要的单组快捷键后自动保存。默认 Alt+Shift+F；如果被其他软件占用，会自动改用备用快捷键。\n"
         "注意：不要使用 Shift+F 等简单组合，因为 RegisterHotKey 会系统级拦截该按键，导致所有程序中无法输入大写字母。"
     )
     hotkey_row.addWidget(window.launcher_hotkey_enabled)

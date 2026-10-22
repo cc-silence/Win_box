@@ -1,24 +1,13 @@
-"""代理设置页面 — 一级/二级代理参数编辑。
-
-主要作用：在设置窗口里提供代理参数编辑界面，分为"一级代理"和"二级代理"两个固定区域，
-每个区域包含 HTTP 和 SOCKS 的地址与端口输入框。
-
-使用方式：
-- build_proxy_page(window) 返回 BounceScrollArea 页面，window 是 SettingsWindow 实例。
-- 两级代理始终启用，没有独立的启用/禁用开关。
-- 一级代理优先使用，不可用时自动尝试二级代理。
-"""
+"""单套代理设置：HTTP 和 SOCKS 参数编辑。"""
 
 from __future__ import annotations
 
 import copy
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QLineEdit
+from PySide6.QtWidgets import QFormLayout, QLineEdit
 
 from .settings_widgets import (
     create_hint_label,
-    create_separator,
     create_settings_scroll_page,
     create_settings_section_title,
     setup_proxy_input,
@@ -30,14 +19,14 @@ _PROXY_FIELDS = [
     ("HTTP 地址", "例如 127.0.0.1", "HTTP 代理服务器地址，一般是 127.0.0.1。"),
     ("HTTP 端口", "例如 1081", "HTTP 代理端口，例如 v2rayN 常见为 1081。端口填错会导致代理下载失败。"),
     ("SOCKS 地址", "例如 127.0.0.1", "SOCKS 代理服务器地址，一般是 127.0.0.1。"),
-    ("SOCKS 端口", "例如 1080", "SOCKS 代理端口，常见为 1080。端口填错会导致代理连接失败。"),
+    ("SOCKS 端口", "例如 1080", "SOCKS5 代理端口，常见为 1080；检测和下载都可使用。端口填错会导致代理连接失败。"),
 ]
 
 
 def _build_proxy_section(parent, title, scale_manager):
     """构建一个代理区域的表单。
 
-    参数：parent 是父控件；title 是区域标题（如"一级代理"）；scale_manager 用于间距缩放。
+    参数：parent 是父控件；title 是区域标题；scale_manager 用于间距缩放。
     返回值：dict，包含 group_label 和四个 QLineEdit 控件的引用。
     副作用：只创建控件，不读写配置。
     """
@@ -92,7 +81,7 @@ def build_proxy_page(window):
     """构建代理设置页面。
 
     参数：window 是 SettingsWindow 实例。
-    返回值：BounceScrollArea 实例，已包含一级代理和二级代理的编辑界面。
+    返回值：BounceScrollArea 实例，包含单套 HTTP/SOCKS 编辑界面。
     副作用：读取 proxy_config.json；设置窗口"确定"时写入磁盘。
     """
     # 代理页必须复用 SettingsWindow 的同一管理器。
@@ -105,21 +94,14 @@ def build_proxy_page(window):
 
     page, container, layout = create_settings_scroll_page(window.pages, spacing=8)
 
-    # ── 一级代理 ──────────────────────────────────────────
-    primary_section = _build_proxy_section(container, "一级代理", window.scale_manager)
-    layout.addWidget(primary_section["section_label"])
-    layout.addLayout(primary_section["form"])
-
-    # ── 二级代理 ──────────────────────────────────────────
-    layout.addWidget(create_separator(container))
-    secondary_section = _build_proxy_section(container, "二级代理", window.scale_manager)
-    layout.addWidget(secondary_section["section_label"])
-    layout.addLayout(secondary_section["form"])
+    section = _build_proxy_section(container, "代理设置", window.scale_manager)
+    layout.addWidget(section["section_label"])
+    layout.addLayout(section["form"])
 
     # ── 说明文字 ──────────────────────────────────────────
     hint = create_hint_label(
-        '修改参数后点击设置窗口"确定"保存。'
-        '一级代理优先使用，不可用时自动尝试二级代理。',
+        '参数输入完成后自动保存。'
+        '地址或端口留空的代理会自动跳过。检测和下载均支持 HTTP 和 SOCKS5；同时填写时优先 HTTP，失败后尝试 SOCKS，再尝试系统代理。',
         container,
     )
     layout.addWidget(hint)
@@ -135,17 +117,12 @@ def build_proxy_page(window):
         副作用：写盘，更新 initial_data 快照。
         """
         nonlocal dirty, initial_data
-        primary_data = _collect_section_data(primary_section["inputs"])
-        secondary_data = _collect_section_data(secondary_section["inputs"])
-
-        if primary_data != mgr.get_level("primary") or secondary_data != mgr.get_level("secondary"):
+        data = _collect_section_data(section["inputs"])
+        if data != mgr.to_dict():
             dirty = True
-
-        if not dirty:
+        if not dirty and not mgr.needs_migration:
             return False
-
-        mgr.set_level("primary", primary_data)
-        mgr.set_level("secondary", secondary_data)
+        mgr.set_proxy(data)
         mgr.save()
         initial_data = copy.deepcopy(mgr.to_dict())
         dirty = False
@@ -156,8 +133,7 @@ def build_proxy_page(window):
         nonlocal dirty
         mgr.from_dict(initial_data)
         dirty = False
-        _fill_section_data(primary_section["inputs"], mgr.get_level("primary"))
-        _fill_section_data(secondary_section["inputs"], mgr.get_level("secondary"))
+        _fill_section_data(section["inputs"], mgr.to_dict())
 
     def _replace_imported_data(data):
         """将导入的代理配置写入当前编辑会话并立即刷新输入框。
@@ -169,8 +145,7 @@ def build_proxy_page(window):
         nonlocal dirty
         mgr.from_dict(data)
         dirty = True
-        _fill_section_data(primary_section["inputs"], mgr.get_level("primary"))
-        _fill_section_data(secondary_section["inputs"], mgr.get_level("secondary"))
+        _fill_section_data(section["inputs"], mgr.to_dict())
 
     # 注册回调到 window，供 settings_window 在确定/取消/导入时调用
     window._proxy_save_fn = _save_all
@@ -178,7 +153,6 @@ def build_proxy_page(window):
     window._proxy_replace_imported_data = _replace_imported_data
 
     # ── 初始加载 ────────────────────────────────────────
-    _fill_section_data(primary_section["inputs"], mgr.get_level("primary"))
-    _fill_section_data(secondary_section["inputs"], mgr.get_level("secondary"))
+    _fill_section_data(section["inputs"], mgr.to_dict())
 
     return page

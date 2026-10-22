@@ -249,7 +249,20 @@ def export_logs(destination, category, entries, masker=None, references=(), omit
     if len(payload) > MAX_INFO_BYTES:
         payload = payload[-MAX_INFO_BYTES:].decode('utf-8', errors='ignore').encode('utf-8')
     context_bytes=_router_context_bytes(router_context,masker)
-    used = len(payload) + len(context_bytes) + 1024 * 1024
+    network_bytes = b''
+    if category in ('\u4e0b\u8f7d', '\u66f4\u65b0', 'download', 'update'):
+        from modules.platform_services.network_inventory import network_snapshot
+        from modules.direct_transport import recent_direct_events
+        check()
+        network = network_snapshot(cancel, timeout=min(8, max(.1, deadline-time.monotonic())))
+        network['direct_events'] = recent_direct_events()
+        # 没有 MAC 字段；保留 IPv6 地址，避免被 MAC 正则误判。
+        network_masker = Masker(masker.pattern, masker.overflow, mask_mac=False)
+        network_bytes = sanitized_text(json.dumps(network, ensure_ascii=False, indent=2), network_masker).encode('utf-8')
+        if len(network_bytes) > 256 * 1024:
+            raise ValueError('Network diagnostic exceeds budget')
+        check()
+    used = len(payload) + len(context_bytes) + len(network_bytes) + 1024 * 1024
     index, skipped, attachments, seen = [], [], [], {}
     for ref, count in _expand_references(references, check, skipped, masker):
         check()
@@ -278,12 +291,13 @@ def export_logs(destination, category, entries, masker=None, references=(), omit
     # Reserve bounds apply to metadata as well; never emit arbitrary source paths.
     metadata = json.dumps({'attachments': index, 'skipped': skipped,
                            'references_omitted': omitted,
-                           'router_information': 'router-info.json' if context_bytes else None}, ensure_ascii=False, indent=2).encode('utf-8')
+                           'router_information': 'router-info.json' if context_bytes else None,
+                           'network_information': 'network-info.json' if network_bytes else None}, ensure_ascii=False, indent=2).encode('utf-8')
     if len(metadata) > 1024 * 1024:
         raise ValueError('diagnostic index exceeds metadata budget')
     readme = (f'WinBox {app_version}\nCategory: {sanitized_text(category, masker)}\n'
-              'Export is always redacted. Only explicitly referenced diagnostics are included.\n').encode('utf-8')
-    if len(payload) + len(context_bytes) + sum(len(data) for _, data in attachments) + len(metadata) + len(readme) > MAX_TOTAL_BYTES:
+              'Export is always redacted. Referenced diagnostics and download/update network snapshots are included.\n').encode('utf-8')
+    if len(payload) + len(context_bytes) + len(network_bytes) + sum(len(data) for _, data in attachments) + len(metadata) + len(readme) > MAX_TOTAL_BYTES:
         raise ValueError('total export budget exceeded')
     fd, temporary = tempfile.mkstemp(prefix='.winbox-log-', suffix='.part', dir=destination.parent)
     os.close(fd)
@@ -293,6 +307,8 @@ def export_logs(destination, category, entries, masker=None, references=(), omit
             archive.writestr('information.txt', payload)
             if context_bytes:
                 archive.writestr('router-info.json',context_bytes)
+            if network_bytes:
+                archive.writestr('network-info.json', network_bytes)
             for name, data in attachments:
                 check()
                 archive.writestr(name, data)

@@ -5,6 +5,9 @@
 运行时协调职责，并将 RPC 错误通过传入的回调显示给用户。
 """
 
+from modules.http_socks_bridge import ProxyBridgePool
+from modules.network_messages import download_attempt_message
+
 from modules.download_services.aria2_process import format_overall_download_limit
 from modules.download_services.compatibility_mode import effective_total_download_limit_mbps
 
@@ -12,15 +15,17 @@ from modules.download_services.compatibility_mode import effective_total_downloa
 class Aria2TaskCommandService:
     """处理 aria2 下载任务命令与动态限速状态。"""
 
-    def __init__(self, download_manager, report_error):
+    def __init__(self, download_manager, report_error, report_network=None):
         """初始化命令服务，不执行 RPC。
 
         参数：download_manager 读取 download.ini；report_error 接收用户可读错误文本。
         返回值：无。副作用：仅保存依赖和本轮已应用限速状态。
         """
 
+        self._proxy_bridges = ProxyBridgePool()
         self._download_manager = download_manager
         self._report_error = report_error
+        self._report_network = report_network
         self._total_download_limit_bps = 0
         # None 表示本轮 aria2 进程尚未写过动态限速。不限速的首次任务无需 changeOption("0").
         self._applied_task_download_limit_bps = None
@@ -55,7 +60,31 @@ class Aria2TaskCommandService:
         返回值：aria2 分配的 GID。副作用：执行一次 addUri RPC；异常交给调用方按引擎状态处理。
         """
 
-        return rpc.add_uri(task.url, self.build_options(task))
+        self.report_network(task)
+        options = self.build_options(task)
+        try:
+            if (task.options or {}).get('winbox-network-channel', 'direct') == 'direct' and not any(
+                    options.get(key) for key in ('http-proxy', 'https-proxy', 'all-proxy')):
+                endpoint = self._proxy_bridges.direct_proxy()
+                if endpoint:
+                    options.update({'http-proxy': endpoint, 'https-proxy': endpoint,
+                                    'proxy-method': 'tunnel'})
+            for key in ("http-proxy", "https-proxy", "all-proxy"):
+                if options.get(key):
+                    options[key] = self._proxy_bridges.http_proxy(options[key])
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"联网通道初始化失败：{error}") from error
+        return rpc.add_uri(task.url, options)
+
+    def report_network(self, task):
+        """开始、重试或恢复下载时报告真实代理，不在轮询时重复报告。"""
+        if self._report_network is not None:
+            message = download_attempt_message(task.options or {}, task.url)
+            self._report_network(task.software_id, message, "info")
+
+    def close_proxy_bridges(self):
+        """下载引擎停止时释放代理；任务仍保存原始地址以便重启。"""
+        self._proxy_bridges.close()
 
     @staticmethod
     def pause(rpc, task):

@@ -17,6 +17,7 @@ from ..common_widgets.path_list_editor import PathListEditor
 from modules.common_widgets.frameless_dialog import FramelessDialog
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 from modules.ui_scale_manager import UiScaleManager
+from modules.common_widgets.collapsible_section import CollapsibleSection
 from .dialog_form_helpers import (
     create_dialog_path_input,
     form_row,
@@ -24,7 +25,6 @@ from .dialog_form_helpers import (
     set_layout_visible,
 )
 from .settings_widgets import (
-    CollapsibleSection,
     create_dialog_ok_cancel_buttons,
     create_hint_label,
     create_inline_stack,

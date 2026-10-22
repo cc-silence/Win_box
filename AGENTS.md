@@ -8,6 +8,7 @@
 - 根目录中的目录映射只负责指路，不能视为已经读取了子目录规则；未完成适用规则读取前，不得开始设计方案、修改代码或运行会改变项目状态的命令。
 - 调查过程中如果任务范围扩展到新的目录，进入该目录处理前必须补读其适用的 `AGENTS.md`；不同层级规则同时生效，距离目标文件最近的规则只覆盖与上级明确冲突的部分。
 - 向用户发送第一条任务进度时，应简短说明本次已读取或准备读取哪些作用域规则，让用户能确认规则确实被执行。
+- `RouterManager_python/`：读取 `RouterManager_python/AGENTS.md`，路由器页面和服务再按目录入口读取本项目的专项规则。
 - `WinBox_python/`：读取 `WinBox_python/AGENTS.md`。
 - `WinBox_python/modules/capture_services/`：额外读取该目录的 OpenWrt 专项 `AGENTS.md`。
 - `WinBox_python/modules/main_pages/packet_capture/`：按该目录入口读取同一份 OpenWrt 专项规则。

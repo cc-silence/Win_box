@@ -8,7 +8,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 from PySide6.QtCore import QThread, Signal
-from .planner import make_plan, sha256_file
+from .planner import make_plan, preview_plan, sha256_file
 from .manifest import canonical
 
 
@@ -42,22 +42,24 @@ class UpdateTransfer(QThread):
     result=Signal(object)
     failed=Signal(str)
     progress=Signal(int,int,str)
+    preview=Signal(object)
 
-    def __init__(self,root,catalog,manifest,download=False,parent=None,channels=None):
+    def __init__(self,root,catalog,manifest,download=False,parent=None,channels=None,cache=None):
         super().__init__(parent)
         self.root=Path(root); self.catalog=catalog; self.manifest=manifest; self.download=download
         self.cancel_event=threading.Event(); self.channels=channels
         self._last_progress=0
+        self.cache=cache
 
     def cancel(self):
         self.cancel_event.set()
 
     def run(self):
         try:
-            from .cache import prune_completed
-            prune_completed(self.root)
-            plan=make_plan(self.root,self.catalog,self.cancel_event.is_set)
+            if not self.download: self.preview.emit(preview_plan(self.root,self.catalog))
+            plan=make_plan(self.root,self.catalog,self.cancel_event.is_set,cache=self.cache)
             if self.download:
+                self.preview.emit(plan)
                 if plan["conflicts"]: raise ValueError("Local edited files conflict; review the update plan first")
                 self._download(plan)
             if not self.cancel_event.is_set(): self.result.emit(plan)
@@ -67,7 +69,10 @@ class UpdateTransfer(QThread):
             if not self.cancel_event.is_set(): self.failed.emit(str(exc))
 
     def _download(self,plan):
+        from .cache import prune_completed
+        prune_completed(self.root)
         import requests
+        from modules.http_socks_bridge import ProxyBridgePool
         from modules.network_policy import allowed_channels
         from .manifest import verify_manifest
         release=verify_manifest(self.manifest,__import__("modules.app_update_services.trust",fromlist=["PUBLIC_KEY"]).PUBLIC_KEY)
@@ -86,7 +91,7 @@ class UpdateTransfer(QThread):
             if not channels and mode=="auto": channels=allowed_channels(None,"direct")
         if not channels: raise ValueError("No update network route")
         done=0; total=plan["download_bytes"]
-        with requests.Session() as session:
+        with requests.Session() as session, ProxyBridgePool() as bridges:
             session.trust_env=False
             for entry in plan["files"]:
                 if self.cancel_event.is_set(): raise InterruptedError()
@@ -97,7 +102,8 @@ class UpdateTransfer(QThread):
                 if not (compressed.is_file() and compressed.stat().st_size==entry["blob_size"] and sha256_file(compressed,self.cancel_event.is_set)==entry["blob_sha256"]):
                     last=None
                     for channel in channels:
-                        proxies={"http":channel.proxy_url,"https":channel.proxy_url} if channel.proxy_url else {}
+                        proxy_url = bridges.http_proxy(channel.proxy_url)
+                        proxies={"http":proxy_url,"https":proxy_url} if proxy_url else {}
                         part=compressed.with_suffix(".part"); received=0; start=time.monotonic()
                         try:
                             with session.get(base+"/blobs/"+entry["blob_sha256"]+".z",proxies=proxies,
@@ -123,4 +129,8 @@ class UpdateTransfer(QThread):
                 done+=entry["blob_size"]; self.progress.emit(done,total,entry["path"])
         (stage/"manifest.json").write_bytes(self.manifest)
         (stage/"catalog.json").write_bytes(canonical(self.catalog))
+        import sys
+        if getattr(sys,'frozen',False):
+            from modules.platform_services.app_update_install import prepare_helper
+            prepare_helper(self.root,stage)
         plan["stage"]=str(stage)

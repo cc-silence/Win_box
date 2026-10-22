@@ -63,6 +63,7 @@ from .local_exe import (
 from .local_version import LocalVersionExtractor
 from .version_compare import is_newer_version
 from .script_runner import ScriptRunner
+from .download_size import has_missing_download_sizes
 from scripts.python_script_host import build_python_script_command
 
 
@@ -83,6 +84,7 @@ class VersionChecker(QObject):
     checkStarted = Signal(str)
     checkCompleted = Signal(str, dict)
     checkFailed = Signal(str, str)
+    checkNetworkProgress = Signal(str, str, str)  # software_id, message, level
     checkRetrying = Signal(str, str, int)  # software_id, name, 第几次重试
     allChecksCompleted = Signal()
     activityChanged = Signal()
@@ -93,19 +95,24 @@ class VersionChecker(QObject):
     _check_cache = {}
     _CACHE_TTL = 3600
     # 版本脚本通常都要联网。限制批量检测并发，避免同时启动大量脚本挤满代理连接。
-    _MAX_CONCURRENT_CHECKS = 2
+    _MAX_CONCURRENT_CHECKS = 3
 
     def _get_cached_result(self, software_id):
         """如果缓存有效则返回结果，否则返回 None。"""
         cached = self._check_cache.get(software_id)
-        if cached is not None and time.time() - cached["timestamp"] < self._CACHE_TTL:
-            return cached["result"]
+        if cached is not None:
+            result = cached['result']
+            if time.time() - cached['timestamp'] < self._CACHE_TTL and not has_missing_download_sizes(result):
+                return result
+            self._check_cache.pop(software_id, None)
         return None
 
     def _set_cached_result(self, software_id, result):
-        """仅缓存成功检测的结果。"""
-        if result.get("success"):
-            self._check_cache[software_id] = {"result": result, "timestamp": time.time()}
+        """只缓存完整的成功结果，不把暂时缺大小固定一小时。"""
+        if result.get('success') and not has_missing_download_sizes(result):
+            self._check_cache[software_id] = {'result': result, 'timestamp': time.time()}
+        else:
+            self._check_cache.pop(software_id, None)
 
     def invalidate_cache(self, software_id=None):
         """软件配置变更后清除缓存，下次检测强制重新运行。
@@ -161,6 +168,7 @@ class VersionChecker(QObject):
         # 用户取消的检测集合：脚本结果、重试和队列处理都以该集合为准跳过。
         self._cancelled_checks = set()
 
+        self.script_runner.networkProgress.connect(self._on_network_progress)
         self.script_runner.scriptFinished.connect(self._on_script_finished)
         self.script_runner.scriptFailed.connect(self._on_script_failed)
         # 本地版本提取在后台线程完成，结果回到主线程继续检测流程。
@@ -208,7 +216,7 @@ class VersionChecker(QObject):
         resolved_path = self.config_manager.resolve_path(script_path)
         script_type = node.get("script_type", "")
         latest_info = self.script_runner.run_script(
-            str(resolved_path), script_type, download_mode=node.get("download_mode", "direct"),
+            str(resolved_path), script_type, download_mode=node.get("download_mode", "direct"), context_id=node.get("id", ""),
             allow_powershell_network=node.get("allow_powershell_network_for_bat", False)
         )
         script_name = resolved_path.name if resolved_path else script_path
@@ -237,7 +245,7 @@ class VersionChecker(QObject):
             result["downloads"] = downloads
         # Windows 月度更新脚本返回的 Catalog 元数据要随检测结果保留，下载完成后
         # 会写到补丁包同目录，供更新扫描和安装前再次确认版本归属。
-        for key in ("kb", "catalog_title", "target", "source"):
+        for key in ("kb", "catalog_title", "target", "source", "file_size", "size_bytes", "size"):
             if key in latest_info:
                 result[key] = latest_info[key]
 
@@ -424,9 +432,14 @@ class VersionChecker(QObject):
         else:
             ctx["current_version"] = current
         self.script_runner.run_script_async(
-            str(resolved_path), script_type, arch=arch, download_mode=node.get("download_mode", "direct"),
+            str(resolved_path), script_type, arch=arch, download_mode=node.get("download_mode", "direct"), context_id=node.get("id", ""),
             allow_powershell_network=node.get("allow_powershell_network_for_bat", False)
         )
+
+    def _on_network_progress(self, software_id, message, level):
+        """将后台通道消息按软件 ID 转发，避免共用脚本时串台。"""
+        if software_id and software_id not in self._cancelled_checks:
+            self.checkNetworkProgress.emit(software_id, message, level)
 
     def _on_script_finished(self, path, result):
         # 先查批量上下文，再查独立上下文。
@@ -484,7 +497,7 @@ class VersionChecker(QObject):
             if downloads is not None:
                 r["downloads"] = downloads
             # 与同步检测路径保持一致，不能在异步批量检测时丢失更新包归属元数据。
-            for key in ("kb", "catalog_title", "target", "source"):
+            for key in ("kb", "catalog_title", "target", "source", "file_size", "size_bytes", "size"):
                 if key in result:
                     r[key] = result[key]
 
@@ -704,7 +717,7 @@ class VersionChecker(QObject):
                     str(resolved),
                     script_type,
                     timeout_ms=15000,
-                    download_mode=node.get("download_mode", "direct"),
+                    download_mode=node.get("download_mode", "direct"), context_id=node.get("id", ""),
                 )
                 if isinstance(data, dict) and data.get("success") and data.get("version"):
                     return str(data["version"]).strip()

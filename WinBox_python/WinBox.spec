@@ -220,7 +220,7 @@ updater_a = Analysis(
 updater_pyz = PYZ(updater_a.pure)
 updater_exe = EXE(
     updater_pyz, updater_a.scripts, updater_a.binaries, updater_a.datas,
-    name='WinBoxUpdater', console=False, upx=True, icon='icon.ico', version=VERSION_INFO,
+    name='WinBoxUpdateWorker', console=False, upx=True, icon='icon.ico', version=VERSION_INFO,
 )
 
 coll = COLLECT(

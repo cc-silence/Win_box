@@ -207,26 +207,34 @@ class QuickSettingsMainPage(QWidget):
         columns = self._columns_for_size(config)
         layout_key = (columns, self._icon_size, scale.global_scale, scale.font_family)
         if not force and self._rendered_layout_key == layout_key:
+            self._layout_refresh_pending = False
             return
+        reuse = (not force and self._rendered_layout_key is not None
+                 and self._rendered_layout_key[1:] == layout_key[1:])
+        reusable_widgets = []
+        items = self._rendered_items if reuse else tuple(self.manager.get_items())
 
         while self.grid_layout.count():
             layout_item = self.grid_layout.takeAt(0)
             widget = layout_item.widget()
             if widget:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+                if reuse:
+                    reusable_widgets.append(widget)
+                else:
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
 
         self.grid_layout.setHorizontalSpacing(scale.px(config["spacing"]))
         self.grid_layout.setVerticalSpacing(scale.px(config["spacing"]))
         row = 0
         col = 0
-        for item in self.manager.get_items():
+        for index, item in enumerate(items):
             if item.is_separator:
                 if col:
                     row += 1
                     col = 0
-                separator = QuickSettingsSeparator(item, self.grid_widget)
+                separator = reusable_widgets[index] if reuse else QuickSettingsSeparator(item, self.grid_widget)
                 margins = self.grid_layout.contentsMargins()
                 # 分隔符是页面分组边界，始终按完整视口宽度显示，不受快捷按钮列数影响。
                 separator.setFixedWidth(max(
@@ -237,12 +245,13 @@ class QuickSettingsMainPage(QWidget):
                 row += 1
                 continue
 
-            button = QuickSettingsButton(item, config, self.grid_widget)
+            button = reusable_widgets[index] if reuse else QuickSettingsButton(item, config, self.grid_widget)
             self.grid_layout.addWidget(button, row, col)
             col += 1
             if col >= columns:
                 row += 1
                 col = 0
+        self._rendered_items = items
         self._rendered_layout_key = layout_key
         self._layout_refresh_pending = False
 
@@ -257,7 +266,7 @@ class QuickSettingsMainPage(QWidget):
             return
         self._sidebar_resizing = active
         if not active:
-            self._refresh_grid(force=True)
+            self._refresh_grid()
 
     def eventFilter(self, watched, event):
         """viewport 尺寸变化后重新计算列数，避免首次显示时误判为单列。"""

@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from .download_size_cell import refresh_download_size
+
 from PySide6.QtCore import QPoint, Qt, QSize, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -169,6 +171,7 @@ def install_multi_file_cell(page, row_data, result):
         # 下拉面板不会重建表格单元格；选择变更后直接更新入口文字，用户关闭面板时即可
         # 看见当前已选数量，不必重新检测或重启软件才能确认选择是否生效。
         label.setText(multi_file_cell_text(items, indexes))
+        refresh_download_size(page, rd, result=result)
         page.table.setRowHeight(row, max(page.table.rowHeight(row), 54))
 
     name_label.mousePressEvent = show_popup
@@ -177,6 +180,7 @@ def install_multi_file_cell(page, row_data, result):
     layout.addWidget(name_label, 1)
     layout.addWidget(arrow_btn)
     page.table.setCellWidget(row, 3, container)
+    refresh_download_size(page, row_data, result=result)
     # 允许两行入口文案完整显示；固定最小行高避免主题、字体或选择数量变化时布局跳动。
     page.table.setRowHeight(row, max(page.table.rowHeight(row), 54))
     # Qt.Popup 没有父级引用时可能在 cell widget 重建后被提前回收，显式由容器持有。

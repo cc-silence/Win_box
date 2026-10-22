@@ -18,7 +18,7 @@ def source_inventory(build):
     """返回构建输入的路径、大小和纳秒时间，用于检测构建期间的修改。"""
     result = {}
     for name in ("main.py", "WinBox.spec", "requirements-build.txt", "icon.ico",
-                 "modules", "scripts", "native/router_terminal", *build.EDITABLE_RESOURCE_DIRS):
+                 "modules", "scripts", "native/router_terminal", "native/update_launcher", *build.EDITABLE_RESOURCE_DIRS):
         base = build.ROOT_DIR / name
         for path in ([base] if base.is_file() else base.rglob("*")):
             relative = path.relative_to(build.ROOT_DIR)
@@ -150,6 +150,8 @@ def run(build, argv=None):
     record()
     exit_code = 1
     try:
+        from scripts.build_native_updater import ensure_native_updater
+        phase("native_update_launcher", ensure_native_updater)
         inputs = phase("source_snapshot", lambda: source_inventory(build))
         state["source_inventory_digest"] = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
         phase("environment_cache", lambda: prepare_cache(build, inputs, args.clean))

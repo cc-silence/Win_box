@@ -31,7 +31,7 @@ def cleanup_stage(stage,remove_metadata=False):
         try:backup.rmdir()
         except OSError:pending=True
     if remove_metadata and not pending:
-        for name in ("WinBoxUpdater.exe","job.json","progress.json","result.json","ui-process.json","ui.log","use.lock"):
+        for name in ("WinBoxUpdater.exe","WinBoxUpdateWorker.exe","job.json","progress.json","result.json","ui-process.json","ui.log","use.lock"):
             try:(stage/name).unlink(missing_ok=True)
             except OSError:pending=True
         if not pending:

@@ -189,7 +189,8 @@ QPushButton#settingsSecondaryButton:hover {
 	border: 1px solid #4a5664;
 }
 
-QPushButton#settingsMergeButton {
+QPushButton#settingsMergeButton,
+QPushButton#settingsSecondaryButton[updateAvailable="true"]:enabled {
 	min-height: 28px;
 	padding: 0px 12px;
 	text-align: center;
@@ -198,18 +199,21 @@ QPushButton#settingsMergeButton {
 	color: #e4fff0;
 }
 
-QPushButton#settingsMergeButton:hover {
+QPushButton#settingsMergeButton:hover,
+QPushButton#settingsSecondaryButton[updateAvailable="true"]:enabled:hover {
 	background-color: #285a3e;
 	border: 1px solid #57e391;
 	color: #ffffff;
 }
 
-QPushButton#settingsMergeButton:pressed {
+QPushButton#settingsMergeButton:pressed,
+QPushButton#settingsSecondaryButton[updateAvailable="true"]:enabled:pressed {
 	background-color: #173622;
 	border: 1px solid #26a269;
 }
 
-QPushButton#settingsMergeButton:focus {
+QPushButton#settingsMergeButton:focus,
+QPushButton#settingsSecondaryButton[updateAvailable="true"]:enabled:focus {
 	border: 1px solid #57e391;
 }
 
@@ -278,34 +282,38 @@ QToolButton#settingsTreeActionButton:hover {
 }
 
 QFrame#settingsCollapsibleSection {
-	background-color: #1d2025;
-	border: 1px solid #2f3640;
-	border-radius: 5px;
+    background-color: transparent;
+    border: none;
 }
 
 QPushButton#settingsCollapseHeader {
-	min-height: 36px;
-	padding: 0px;
-	border: none;
-	border-radius: 5px;
-	background-color: #24282e;
-	color: #f1f3f5;
-	text-align: left;
-	font: 10pt "Microsoft YaHei", "Segoe UI Semibold";
+    min-height: 36px;
+    padding: 0px;
+    border: none;
+    border-radius: 4px;
+    background-color: transparent;
+    color: #f1f3f5;
+    text-align: left;
+    font: 10pt "Microsoft YaHei", "Segoe UI";
 }
 
 QPushButton#settingsCollapseHeader:hover {
-	background-color: #303742;
+    background-color: transparent;
+    border: none;
 }
 
 QPushButton#settingsCollapseHeader:checked {
-	background-color: #262b32;
+    background-color: transparent;
+}
+
+QPushButton#settingsCollapseHeader:focus {
+    background-color: transparent;
+    border: none;
 }
 
 QFrame#settingsCollapseContent {
-	background-color: #181b1f;
-	border: none;
-	border-top: 1px solid #2f3640;
+    background-color: transparent;
+    border: none;
 }
 
 QLabel#settingsCollapseArrow {
@@ -316,8 +324,9 @@ QLabel#settingsCollapseArrow {
 
 QLabel#settingsCollapseTitle {
 	color: rgb(245, 247, 252);
-	font: 10pt "Microsoft YaHei", "Segoe UI Semibold";
+	font: 12pt "Microsoft YaHei", "Segoe UI Semibold";
 	background-color: transparent;
+	font-weight: 600;
 }
 
 QLabel#settingsCollapseDescription {

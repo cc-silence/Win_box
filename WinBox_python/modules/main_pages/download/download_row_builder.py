@@ -98,6 +98,8 @@ class DownloadRowBuilder:
         self.set_row_text(row, 1, page._current_version_text(node), row_data)
         self.set_row_text(row, 2, "--", row_data)
         self.set_row_text(row, 3, "--", row_data)
+        if page.table.columnCount() > 7:
+            self.set_row_text(row, 7, "--", row_data)
         page._column_handler.install_arch_column(row, row_data)
         hidden_item = QTableWidgetItem()
         hidden_item.setForeground(QColor(0, 0, 0, 0))
@@ -226,9 +228,9 @@ class DownloadRowBuilder:
         # 版本列由 OverflowMarqueeLabel 独占文字绘制。底层 item 只承载行数据；如果这里
         # 同时保存可见文字，QTableWidget 会在 cellWidget 下方再次换行绘制，形成文字叠加。
         item = QTableWidgetItem("" if column in (1, 2) else display_text)
-        if column == 3 and display_text != "--":
+        if (column == 3 and display_text != "--") or column == 7:
             item.setToolTip(str(tooltip or display_text))
-        if column in (1, 2, 3, 4, 5):
+        if column in (1, 2, 3, 4, 5, 7):
             item.setTextAlignment(Qt.AlignCenter)
         self.set_row_item(row, column, item, row_data)
         if column in (1, 2):

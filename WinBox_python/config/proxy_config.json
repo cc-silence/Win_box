@@ -1,14 +1,10 @@
 {
-  "primary": {
-    "http_host": "127.0.0.1",
-    "http_port": "1081",
-    "socks_host": "127.0.0.1",
-    "socks_port": "1080"
-  },
-  "secondary": {
-    "http_host": "127.0.0.1",
-    "http_port": "1083",
-    "socks_host": "127.0.0.1",
-    "socks_port": "1082"
+  "http_host": "127.0.0.1",
+  "http_port": "1081",
+  "socks_host": "127.0.0.1",
+  "socks_port": "1080",
+  "_winbox": {
+    "last_write_ms": 1792453065969,
+    "schema_version": 1
   }
 }

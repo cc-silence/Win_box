@@ -92,6 +92,7 @@ class Aria2Downloader(QObject):
        activityChanged()                           - 任务或引擎忙闲状态变化
     """
 
+    networkProgress = Signal(str, str, str)  # software_id, message, level
     taskAdded = Signal(object)
     taskStatusChanged = Signal(object)
     taskCompleted = Signal(object)
@@ -114,6 +115,7 @@ class Aria2Downloader(QObject):
         self._task_commands = Aria2TaskCommandService(
             self.download_manager,
             self.engineError.emit,
+            self.networkProgress.emit,
         )
         # 轮询协调器独占 QThread 和 worker；下载器只接收结果并更新任务模型。
         self._poll_coordinator = Aria2PollCoordinator(POLL_INTERVAL_MS, self)
@@ -208,6 +210,7 @@ class Aria2Downloader(QObject):
         self._stop_poll_worker()
         self._rpc = None
         self._process_manager.stop()
+        self._task_commands.close_proxy_bridges()
 
     def download(self, url, software_id, software_name, filename=None,
                  save_dir=None, options=None, max_retries=3):
@@ -403,6 +406,7 @@ class Aria2Downloader(QObject):
                 self._queue_activity_changed()
                 return task.status == "active"
             self._task_commands.resume(self._rpc, task)
+            self._task_commands.report_network(task)
             task.status = "active"
             self._rebalance_task_download_limits()
             self._cancel_idle_shutdown()
@@ -687,6 +691,7 @@ class Aria2Downloader(QObject):
 
     def _on_process_crashed(self, message):
         """处理 aria2 进程崩溃。"""
+        self._task_commands.close_proxy_bridges()
         was_ready = self._rpc is not None
         if was_ready:
             # 运行中的进程崩溃与 RPC 轮询被拒绝本质相同：已提交任务不再可控，必须立即
@@ -702,6 +707,7 @@ class Aria2Downloader(QObject):
 
     def _on_process_stopped(self):
         """处理 aria2 进程正常停止。"""
+        self._task_commands.close_proxy_bridges()
         self._rpc = None
         self._stop_poll_worker()
 

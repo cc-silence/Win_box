@@ -38,6 +38,7 @@ def build_base_stylesheet(config_manager, light_theme=False, theme_name=None, sc
         base_stylesheet = replace_light_theme_qss_icons(base_stylesheet)
     base_stylesheet = f"{base_stylesheet}\n\n{combo_popup_stylesheet(is_light_theme(theme_name, light_theme))}\n{spin_box_stylesheet(is_light_theme(theme_name, light_theme))}"
 
+    base_stylesheet += "\n" + table_header_stylesheet(is_light_theme(theme_name, light_theme))
     if scale_manager is None:
         return base_stylesheet
     base_stylesheet = scale_manager.scale_stylesheet(base_stylesheet)
@@ -98,6 +99,20 @@ def fallback_settings_stylesheet(theme_name=None, light_theme=False, *, themes_d
     except Exception:
         return ""
     return _read_stylesheet_text(fallback_path)
+
+
+def table_header_stylesheet(light_theme):
+    """公共表头的明暗主题配色和细分隔线，供主页面及弹窗复用。"""
+    name = "table_header_light.qss" if light_theme else "table_header_dark.qss"
+    return _read_stylesheet_text(THEMES_DIR / name)
+
+
+def collapsible_section_stylesheet(light_theme):
+    """\u590d\u7528\u8bbe\u7f6e\u4e2d\u7684\u516c\u5171\u6298\u53e0\u6761\u6837\u5f0f\uff0c\u4e3b\u9875\u9762\u4e0d\u590d\u5236\u660e\u6697\u914d\u8272\u3002"""
+    text = fallback_settings_stylesheet(light_theme=light_theme)
+    return "\n".join(selectors + " {" + body + "}" for selectors, body in
+                      re.findall(r"([^{}]+)\{([^{}]*)\}", text)
+                      if "#settingsCollaps" in selectors)
 
 
 def spin_box_stylesheet(light_theme):

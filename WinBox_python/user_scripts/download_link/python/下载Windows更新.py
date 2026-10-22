@@ -23,13 +23,11 @@ import os
 import re
 import ssl
 import sys
-import subprocess
-import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
-from typing import BinaryIO, Dict, List, Tuple
+from typing import Dict, List, Tuple
 
 
 # ==================== 配置区 ====================
@@ -108,64 +106,10 @@ def is_certificate_error(error: urllib.error.URLError) -> bool:
     return "CERTIFICATE_VERIFY_FAILED" in str(error)
 
 
-def socks_proxy_for_request(request: urllib.request.Request) -> str:
-    """读取本次请求的 SOCKS 通道，遵守主程序注入的代理和直连规则。
-
-    参数是待发送请求；返回 SOCKS URL 或空字符串，不切换通道、不联网。
-    """
-    host = urllib.parse.urlsplit(request.full_url).hostname or ""
-    if urllib.request.proxy_bypass(host):
-        return ""
-    proxies = urllib.request.getproxies()
-    proxy = proxies.get(request.type) or proxies.get("all", "")
-    if urllib.parse.urlsplit(proxy).scheme.lower() in ("socks4", "socks4a", "socks5", "socks5h"):
-        return proxy
-    return ""
-
-
-def urlopen_via_socks(request: urllib.request.Request, proxy: str) -> BinaryIO:
-    """用内置 curl 经 SOCKS 发送 GET/POST，返回可读取并关闭的响应文件。
-
-    参数为请求和已选代理；保留请求头和表单字节，保持证书校验。
-    请求有超时和 8 MiB 页面上限，不回退直连；失败关闭临时文件并抛出 URLError。
-    """
-    curl = os.environ.get("WINBOX_CURL", "")
-    if not curl or not os.path.isfile(curl):
-        raise urllib.error.URLError("SOCKS 检测缺少 WinBox 内置 curl，请重新解压完整发布包。")
-    command = [
-        curl, "--disable", "--silent", "--show-error", "--fail", "--location",
-        "--max-redirs", "5", "--proto", "=http,https", "--proto-redir", "=http,https",
-        "--connect-timeout", str(REQUEST_TIMEOUT), "--max-time", str(REQUEST_TIMEOUT),
-        "--max-filesize", str(8 * 1024 * 1024), "--proxy", proxy, "--noproxy", "",
-    ]
-    for key, value in request.header_items():
-        command.extend(["--header", f"{key}: {value}"])
-    if request.data is not None:
-        command.extend(["--data-binary", "@-"])
-    command.extend(["--url", request.full_url])
-    response = tempfile.TemporaryFile()
-    try:
-        result = subprocess.run(
-            command, input=request.data, stdout=response, stderr=subprocess.PIPE,
-            timeout=REQUEST_TIMEOUT + 1,
-        )
-        if result.returncode:
-            detail = result.stderr.decode("utf-8", errors="replace").strip()
-            raise urllib.error.URLError(f"SOCKS curl 请求失败（{result.returncode}）：{detail}")
-        response.seek(0)
-        return response
-    except subprocess.TimeoutExpired as error:
-        response.close()
-        raise urllib.error.URLError("SOCKS curl 请求超时。") from error
-    except BaseException:
-        response.close()
-        raise
-
-
 def urlopen_with_fallback(
     request: urllib.request.Request,
     allow_failure: bool = False,
-) -> Tuple[http.client.HTTPResponse | BinaryIO, bool]:
+) -> Tuple[http.client.HTTPResponse, bool]:
     """发送请求，证书失败时降级重试。
 
     参数 request 是待发送请求；allow_failure 为 True 时，网络失败改为抛出
@@ -173,14 +117,6 @@ def urlopen_with_fallback(
     返回值是 ``(HTTPResponse, 是否使用不安全证书降级)``。
     副作用：会访问网络；allow_failure 为 False 时沿用旧行为，失败直接输出 JSON。
     """
-    proxy = socks_proxy_for_request(request)
-    if proxy:
-        try:
-            return urlopen_via_socks(request, proxy), False
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
-            if allow_failure:
-                raise NetworkRequestError(f"SOCKS 请求失败：{error}") from error
-            fail(f"SOCKS 请求失败：{error}")
     try:
         response = urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT)
         return response, False

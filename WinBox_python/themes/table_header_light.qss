@@ -1,0 +1,22 @@
+/* Shared table headers: clear text and fine column separators. */
+QTableView QHeaderView, QTreeView QHeaderView,
+QTableView QHeaderView > QWidget, QTreeView QHeaderView > QWidget {
+    background: transparent;
+    border: none;
+}
+QTableView QHeaderView::section:horizontal,
+QTreeView QHeaderView::section:horizontal {
+    background-color: #e3eaf2;
+    color: #263445;
+    border: none;
+    border-right: 1px solid #bdcad8;
+    border-bottom: 1px solid #cbd5e1;
+    border-radius: 0px;
+    padding: 7px 8px;
+    font-weight: 700;
+}
+QTableView QTableCornerButton::section {
+    background-color: #e3eaf2;
+    border: none;
+    border-bottom: 1px solid #cbd5e1;
+}

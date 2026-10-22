@@ -9,6 +9,7 @@
 """
 
 from pathlib import Path
+from .download_size_cell import refresh_download_size
 
 from .download_status import (
     STATUS_DIRECT_FAILED,
@@ -49,6 +50,7 @@ class DownloadTaskStatusCoordinator:
             f"task状态 | sid={task.software_id} task.status={task.status} "
             f"row_status={row_data.get('status')} prog={getattr(task, 'progress_percent', 0):.1f}"
         )
+        refresh_download_size(page, row_data, task=task)
         current_status = row_data.get("status")
         if task.status == "active":
             row_data["progress_percent"] = getattr(task, "progress_percent", float(task.progress))
@@ -78,6 +80,7 @@ class DownloadTaskStatusCoordinator:
         page = self.page
         row_data = page.row_by_id.get(task.software_id)
         if row_data:
+            refresh_download_size(page, row_data, task=task)
             from .download_debug import log as _debug_log
             _debug_log(
                 f"task完成 | sid={task.software_id} status={task.status} "
