@@ -20,7 +20,7 @@ export async function acquireWriterLease(send,bucket,now=()=>Date.now()) {
     if(value.schema!==1||!Number.isFinite(value.expiresAt)||value.expiresAt>now())throw new Error("Another publisher or cleanup is running");
     condition={IfMatch:current.ETag};
   }catch(error){if(error.name!=="NoSuchKey")throw error;}
-  const expiresAt=now()+30*60*1000;
+  const expiresAt=now()+60*60*1000;
   const payload=Buffer.from(JSON.stringify({schema:1,owner,expiresAt}));
   await send(new PutObjectCommand({Bucket:bucket,Key,Body:payload,ContentType:"application/json",...condition}));
   return async()=>{

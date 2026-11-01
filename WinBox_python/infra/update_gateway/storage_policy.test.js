@@ -123,7 +123,8 @@ test("writer lease excludes another publisher and releases only its own lock",as
 });
 test("expired owner never removes a successor lease",async()=>{
   const s=store();let now=Date.now();const original=await acquireWriterLease(s.send,'test',()=>now);
-  now+=31*60*1000;const successor=await acquireWriterLease(s.send,'test',()=>now);
+  now+=31*60*1000;await assert.rejects(()=>acquireWriterLease(s.send,'test',()=>now),/Another publisher/);
+  now+=30*60*1000;const successor=await acquireWriterLease(s.send,'test',()=>now);
   await original();assert(s.entries.has('maintenance/publisher.lock'));await successor();assert(!s.entries.has('maintenance/publisher.lock'));
 });
 

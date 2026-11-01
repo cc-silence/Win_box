@@ -338,7 +338,7 @@ def main(argv=None):
             job = prepare(args.descriptor, args.notes_file, previous, base_sha256)
             print("Prepared:", job)
             if args.command == "publish":
-                print(run_tool(["node", "r2_publish.mjs", "publish", str(job)], timeout=1680))
+                print(run_tool(["node", "r2_publish.mjs", "publish", str(job)], timeout=3000))
                 verify_public(job)
                 from scripts.local_build_storage import finalize_local_publication
                 try:
