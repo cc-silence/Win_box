@@ -31,7 +31,7 @@ def cleanup_stage(stage,remove_metadata=False):
         try:backup.rmdir()
         except OSError:pending=True
     if remove_metadata and not pending:
-        for name in ("WinBoxUpdater.exe","WinBoxUpdateWorker.exe","job.json","progress.json","result.json","ui-process.json","ui.log","use.lock"):
+        for name in ("WinBoxUpdater.exe","WinBoxUpdateWorker.exe","job.json","progress.json","result.json","ui-process.json","ui.log","use.lock","retirement.json"):
             try:(stage/name).unlink(missing_ok=True)
             except OSError:pending=True
         if not pending:
@@ -41,14 +41,16 @@ def cleanup_stage(stage,remove_metadata=False):
     return not pending
 
 
-def prune_completed(root):
+def prune_completed(root,cancel=lambda:False):
     """\u4fdd\u7559\u6700\u8fd1\u4e24\u6b21\u7684\u5143\u4fe1\u606f\uff0c\u5176\u4f59\u5728\u540e\u53f0\u56de\u6536\u3002"""
     cache=Path(root)/".winbox-update"
     if not cache.is_dir() or (cache/"active.json").exists():return
     folders=[]
     for stage in cache.iterdir():
+        if cancel():return
         if stage.is_dir() and not stage.is_symlink() and re.fullmatch("[a-f0-9]{64}",stage.name) and (stage/"journal.json").is_file():
             state=json.loads((stage/"journal.json").read_text(encoding="utf-8")).get("state")
             if state in {"complete","rolled_back"}:folders.append(stage)
     for index,stage in enumerate(sorted(folders,key=lambda p:p.stat().st_mtime,reverse=True)):
+        if cancel():return
         cleanup_stage(stage,remove_metadata=index>=2)

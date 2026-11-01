@@ -1,10 +1,13 @@
 import fs from "node:fs";
 import crypto from "node:crypto";
+import {fileURLToPath} from "node:url";
 import {S3Client, ListObjectsV2Command, HeadObjectCommand, PutObjectCommand, GetObjectCommand, DeleteObjectCommand} from "@aws-sdk/client-s3";
 import {NodeHttpHandler} from "@smithy/node-http-handler";
 import {HttpsProxyAgent} from "https-proxy-agent";
 
-import {checkCapacity,checkUpgrade,verifyEnvelope} from "./release_policy.mjs";
+import {checkCapacity,checkUpgrade,verifyEnvelope,sameImmutableObject} from "./release_policy.mjs";
+import {acquireWriterLease,maintainStorage,incomingCatalogRecord} from "./r2_maintenance.mjs";
+import {uploadArchive,verifyArchive} from "./archive_transfer.mjs";
 
 const required = ["CLOUDFLARE_ACCOUNT_ID", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"];
 if (required.some(name => !process.env[name])) throw new Error("R2 credentials are not configured");
@@ -38,6 +41,9 @@ async function list(name) {
     token = result.NextContinuationToken;
   } while (token);
   return objects;
+}
+function backupFolder() {
+  return fileURLToPath(new URL("../../build/app-update-cleanup/"+new Date().toISOString().replace(/[:.]/g,"-")+"-"+crypto.randomUUID()+"/",import.meta.url));
 }
 async function main() {
   const mode = process.argv[2];
@@ -77,20 +83,24 @@ async function main() {
     }
     console.log("Previous publication snapshot saved for signature verification");return;
   }
-  if (mode !== "publish") throw new Error("Expected check, status, snapshot or publish");
+  if(mode==="cleanup"||mode==="cleanup-plan") {
+    const result=await maintainStorage({send,bucket,list,publicKey:process.argv[3],objects:await list(bucket),
+      allEligible:true,dryRun:mode==="cleanup-plan",backupRoot:backupFolder()});
+    console.log(JSON.stringify(result.report));return;
+  }
+  if (mode !== "publish") throw new Error("Expected check, status, snapshot, publish, cleanup-plan or cleanup");
   const job = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
   // An account-wide manual usage check is still needed: R2 allowance is shared.
-  const objects = await list(bucket);
-  const current = objects.reduce((sum, item) => sum + Number(item.Size || 0), 0);
+  let objects = await list(bucket);
+  let current = objects.reduce((sum, item) => sum + Number(item.Size || 0), 0);
   const archive = job.archive ? fs.statSync(job.archive) : {size:job.size};
   if(job.archive) {
     const digest=crypto.createHash("sha256");
     for await(const chunk of fs.createReadStream(job.archive))digest.update(chunk);
     if(digest.digest("hex")!==job.sha256 || archive.size!==job.size)throw new Error("Archive changed since verification");
   }
-  const existing = objects.find(item => item.Key === job.key);
-  const additions=(job.objects||[]).reduce((total,item)=>total+(objects.some(o=>o.Key===item.key)?0:item.size),0);
-  checkCapacity(current, (existing ? 0 : archive.size)+additions);
+  let existing = objects.find(item => item.Key === job.key);
+  let additions=(job.objects||[]).reduce((total,item)=>total+(objects.some(o=>o.Key===item.key)?0:item.size),0);
   const manifests = Buffer.from(fs.readFileSync(job.manifest));
   if (manifests.length > 65536) throw new Error("Manifest exceeds safety limit");
   const incoming = verifyEnvelope(manifests, job.publicKey);
@@ -111,19 +121,29 @@ async function main() {
       throw new Error("Remote publication changed after catalog preparation; prepare again");
   }
   if (!previous && job.base_sha256)throw new Error("Publication baseline disappeared");
+  const maintenance=await maintainStorage({send,bucket,list,publicKey:job.publicKey,objects,
+    addedBytes:(existing?0:archive.size)+additions,incoming,incomingCatalog:incomingCatalogRecord(job,incoming),
+    incomingKeys:[job.key,...(job.objects||[]).map(item=>item.key)],backupRoot:backupFolder()});
+  objects=maintenance.inventory;current=objects.reduce((sum,item)=>sum+Number(item.Size||0),0);
+  existing=objects.find(item=>item.Key===job.key);
+  additions=(job.objects||[]).reduce((total,item)=>total+(objects.some(object=>object.Key===item.key)?0:item.size),0);
+  checkCapacity(current,(existing?0:archive.size)+additions);
+  if(maintenance.report.status==="cleaned")console.log(JSON.stringify({storageCleanup:maintenance.report}));
   let catalogProof=false;
   const uploadObject=async(item)=> {
     if(!/^(blobs\/[a-f0-9]{64}\.z|catalog\/[a-f0-9]{64}\.json)$/.test(item.key) || !item.key.includes(item.sha256))
       throw new Error("Invalid immutable object key");
-    const localHash=crypto.createHash("sha256");
-    for await(const chunk of fs.createReadStream(item.path))localHash.update(chunk);
+    const localHash=crypto.createHash("sha256"), localMd5=crypto.createHash("md5");
+    for await(const chunk of fs.createReadStream(item.path)){localHash.update(chunk);localMd5.update(chunk);}
     if(fs.statSync(item.path).size!==item.size || localHash.digest("hex")!==item.sha256)
       throw new Error("Local incremental object changed");
     if(item.key.startsWith("catalog/")) {
       if(item.sha256!==incoming.catalog_sha256 || item.size!==incoming.catalog_size)throw new Error("Unsigned catalog reference");
       catalogProof=true;
     }
-    if(!objects.some(o=>o.Key===item.key)) {
+    const stored=objects.find(object=>object.Key===item.key);
+    if(sameImmutableObject(item,stored,localMd5.digest("hex")))return;
+    if(!stored) {
       await send(new PutObjectCommand({Bucket:bucket,Key:item.key,Body:fs.createReadStream(item.path),ContentLength:item.size,
         ContentType:item.key.startsWith("catalog/")?"application/json":"application/octet-stream",
         IfNoneMatch:"*",Metadata:{sha256:item.sha256}}));
@@ -140,19 +160,12 @@ async function main() {
   if(incoming.catalog_url && !catalogProof)throw new Error("Catalog was not verified before publication");
   if (!existing) {
     if(!job.archive)throw new Error("Resource update requires the existing signed full package");
-    await send(new PutObjectCommand({Bucket: bucket, Key: job.key, Body: fs.createReadStream(job.archive),
-      ContentLength: archive.size, ContentType: "application/zip", IfNoneMatch: "*",
-      Metadata: {sha256: job.sha256}}));
+    await uploadArchive(send,bucket,job,console.log);
   }
   const head = await send(new HeadObjectCommand({Bucket: bucket, Key: job.key}));
   if (head.ContentLength !== job.size || head.Metadata?.sha256 !== job.sha256)
     throw new Error("Remote archive verification failed; active manifest unchanged");
-  const remote = await send(new GetObjectCommand({Bucket:bucket,Key:job.key}));
-  const remoteDigest = crypto.createHash("sha256");
-  let remoteBytes = 0;
-  for await (const chunk of remote.Body) { remoteDigest.update(chunk); remoteBytes += chunk.length; }
-  if (remoteDigest.digest("hex") !== job.sha256 || remoteBytes !== job.size)
-    throw new Error("Remote package SHA256 mismatch; active manifest unchanged");
+  await verifyArchive(send,bucket,job,console.log);
   // Keep the manifest last, with a condition so concurrent publishers cannot overwrite each other.
   await send(new PutObjectCommand({Bucket: bucket, Key: "channel/manifest.json", Body: manifests,
     ContentType: "application/json", CacheControl: "public, max-age=300",
@@ -168,9 +181,19 @@ async function main() {
       ContentType:"application/json",CacheControl:"no-store",
       ...(stableEtag ? {IfMatch:stableEtag} : {IfNoneMatch:"*"})}));
   }
-  console.log(JSON.stringify({status: "published", bytes: archive.size, storageBytes: current + (existing ? 0 : archive.size)}));
+  // 新频道确认提交后再执行数量保留，避免上传失败时提前删除现役版。
+  const retained=await maintainStorage({send,bucket,list,publicKey:job.publicKey,
+    objects:await list(bucket),allEligible:true,backupRoot:backupFolder()});
+  if(retained.report.status==="cleaned")console.log(JSON.stringify({storageRetention:retained.report}));
+  const finalBytes=retained.inventory.reduce((total,item)=>total+Number(item.Size||0),0);
+  console.log(JSON.stringify({status:"published",bytes:archive.size,storageBytes:finalBytes}));
 }
-try { await main(); } catch (error) {
+try {
+  if(["publish","cleanup"].includes(process.argv[2])) {
+    const release=await acquireWriterLease(send,bucket);
+    try {await main();}finally{await release();}
+  }else await main();
+} catch (error) {
   console.error(error.name + ": " + (error.message || "R2 publication failed"));
   process.exitCode = 1;
 } finally { client.destroy(); }

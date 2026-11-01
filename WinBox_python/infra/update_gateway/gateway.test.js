@@ -43,45 +43,10 @@ test("files support streaming, HEAD, ranges and immutable caching",async()=>{
  const full=await get(file,store);assert.equal(full.status,200);assert.equal(full.headers.get("Content-Range"),null);
 });
 test("invalid routes and write methods cannot access R2",async()=>{
- const store=env();for(const path of ["/","/channel/manifest.json","/manifest/","/files/private.pem"])assert.equal((await get(path,store)).status,404);
+ const store=env();for(const path of ["/","/channel/manifest.json","/manifest/","/files/private.pem","/offline/openwrt-common/manifest","/offline/openwrt-capture/manifest",
+    "/offline/openwrt-common/files/"+"a".repeat(64)+"/WinBox_OpenWrt_Common_Offline_fixture.zip"])assert.equal((await get(path,store)).status,404);
  assert.equal((await get("/manifest",store,{method:"PUT",body:"x"})).status,405);assert.equal(store.calls.length,0);
 });
 test("content-addressed objects remain read-only and immutable",async()=>{
  for(const [kind,suffix] of [["catalog",".json"],["blobs",".z"]]) {const store=env();const r=await get("/"+kind+"/"+"a".repeat(64)+suffix,store);assert.equal(r.status,200);assert.match(r.headers.get("Cache-Control"),/immutable/);}
-});
-
-test("offline common and capture manifests use independent read-only channels",async()=>{
- for(const kind of ["common","capture"]) {
-  const store=env();
-  const r=await get("/offline/openwrt-"+kind+"/manifest",store);
-  assert.equal(r.status,200);assert.equal(await r.text(),"payload");
-  assert.equal(r.headers.get("Cache-Control"),"no-store");
-  assert.equal(store.calls[0][0],"channel/openwrt-"+kind+".json");
-  const head=await get("/offline/openwrt-"+kind+"/manifest",store,{method:"HEAD"});
-  assert.equal(await head.text(),"");
-  store.UPDATES.get=async()=>null;
-  assert.equal((await get("/offline/openwrt-"+kind+"/manifest",store)).status,404);
-  store.UPDATES.get=async()=>object("x".repeat(65537));
-  assert.equal((await get("/offline/openwrt-"+kind+"/manifest",store)).status,503);
- }
-});
-test("two offline ZIP routes support HEAD, ranges and immutable caching",async()=>{
- for(const kind of ["common","capture"]) {
-  const title=kind[0].toUpperCase()+kind.slice(1);
-  const path="/offline/openwrt-"+kind+"/files/"+"a".repeat(64)+"/WinBox_OpenWrt_"+title+"_Offline_fixture.zip";
-  const store=env();const r=await get(path,store);
-  assert.equal(r.status,200);assert.equal(r.headers.get("Content-Type"),"application/zip");
-  assert.equal(await r.text(),"payload");assert.match(r.headers.get("Cache-Control"),/immutable/);
-  assert.equal(await (await get(path,store,{method:"HEAD"})).text(),"");
-  store.UPDATES.get=async()=>({...object("ay"),size:7,range:{offset:1,length:2}});
-  const range=await get(path,store,{headers:{Range:"bytes=1-2"}});
-  assert.equal(range.status,206);assert.equal(range.headers.get("Content-Range"),"bytes 1-2/7");
- }
-});
-test("offline cross-kind filenames, unknown channels and write access are rejected",async()=>{
- const store=env();const prefix="/offline/openwrt-common/files/"+"a".repeat(64)+"/";
- for(const path of [prefix+"WinBox_OpenWrt_Capture_Offline_x.zip","/offline/openwrt-other/manifest","/offline/openwrt-common/private.pem"])
-  assert.equal((await get(path,store)).status,404);
- for(const method of ["PUT","POST","DELETE"])assert.equal((await get("/offline/openwrt-common/manifest",store,{method})).status,405);
- assert.equal(store.calls.length,0);
 });

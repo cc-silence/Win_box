@@ -13,6 +13,8 @@ class AppUpdatePresenter(QObject):
     def __init__(self, current_version, runtime):
         super().__init__(runtime)
         self.runtime = runtime
+        from .app_update_log_export import UpdateLogExport
+        self.log_exporter = UpdateLogExport(self)
         self.checker = UpdateChecker(current_version, BASE_DIR / "config" / "app_update.json", self)
         self.checker.completed.connect(self._completed)
         self.checker.failed.connect(self._failed)
@@ -36,21 +38,26 @@ class AppUpdatePresenter(QObject):
         self.progress_text = ""
         self.download_completed = 0
         self.download_total = 0
+        from .auto_update_archive import AutoUpdateArchive
+        self.auto_archive = AutoUpdateArchive(self)
         QApplication.instance().installEventFilter(self)
 
     def eventFilter(self, watched, event):
         """\u5176\u4ed6\u5f39\u7a97\u5173\u95ed\u6216\u4e3b\u7a97\u53e3\u6062\u590d\u65f6\u5c55\u793a\u5f85\u63d0\u793a\u7684\u65b0\u7248\u672c\u3002"""
         if event.type() == QEvent.WindowActivate and watched is self.runtime.main_window:
-            self._present_if_visible()
+            if not self.auto_archive.show_completion():
+                self._present_if_visible()
         return False
 
     @property
     def active(self):
         return self.checker.active or self._worker is not None
 
-    def window_ready(self):
+    def window_ready(self, firewall_ready=True):
         """\u9632\u706b\u5899\u5c31\u7eea\u540e\u68c0\u67e5\uff0c\u4e0d\u4f7f\u7528\u5ef6\u65f6\u8865\u4e01\u6216\u91cd\u590d\u8f6e\u8be2\u3002"""
         if self.runtime._exiting:
+            return
+        if self.auto_archive.show_completion() or not firewall_ready:
             return
         if not self._automatic_started:
             import sys
@@ -64,7 +71,7 @@ class AppUpdatePresenter(QObject):
 
     def check_manually(self, owner=None, inline=False):
         """\u624b\u52a8\u68c0\u67e5\u4f7f\u7528\u540c\u4e00\u670d\u52a1\uff0c\u5e76\u660e\u786e\u53cd\u9988\u65e0\u65b0\u7248\u6216\u7f51\u7edc\u5931\u8d25\u3002"""
-        if self.runtime._exiting or self._worker is not None:
+        if self.runtime._exiting or self._worker is not None or self.auto_archive.active:
             return
         from modules.feature_policy import FeaturePolicy, CAPABILITY_NETWORK_DOWNLOAD
         self._manual_owner = owner
@@ -96,7 +103,7 @@ class AppUpdatePresenter(QObject):
 
     def set_test_code(self, value, owner=None):
         """\u5185\u6d4b\u7801\u8054\u7f51\u9a8c\u8bc1\u6210\u529f\u540e\u624d\u4fdd\u5b58\uff0c\u9000\u51fa\u5185\u6d4b\u7acb\u5373\u64a4\u9500\u672c\u5730\u51ed\u636e\u3002"""
-        if self.active:return
+        if self.active or self.auto_archive.active:return
         from modules.platform_services.app_update_access import normalize_code,save_code
         try:
             value=normalize_code(value)
@@ -206,10 +213,11 @@ class AppUpdatePresenter(QObject):
         if self._worker is not None:
             self._cancelled = True
             self._worker.cancel()
+        self.auto_archive.cancel()
 
     def install_update(self, owner):
         """只在用户确认且无其他任务时启动独立替换。"""
-        if self.active or self.state != "ready" or not self.plan:
+        if self.active or self.auto_archive.active or self.state != "ready" or not self.plan:
             return
         blockers = self.runtime.idle_blockers()
         if blockers:
@@ -303,7 +311,22 @@ class AppUpdatePresenter(QObject):
         download.setText("\u67e5\u770b\u66f4\u65b0")
         later = create_settings_button("\u7a0d\u540e\u518d\u8bf4", dialog, "secondary")
         later.clicked.connect(dialog.reject)
+        from modules.ui_scale_manager import UiScaleManager
+        automatic = create_settings_button("自动更新并压缩到桌面", dialog, "secondary")
+        automatic.setProperty("updateAvailable", True)
+        automatic.setProperty("archiveAction", True)
+        automatic.setEnabled(release.catalog is not None)
+        automatic.setToolTip("自动下载、安装、压缩并重新打开；桌面副本开启主机模式。")
+        UiScaleManager.for_widget(dialog).bind_metrics(automatic, min_height=46, min_width=250)
+        def start_automatic():
+            dialog.accept()
+            self.auto_archive.start()
+        automatic.clicked.connect(start_automatic)
+        dialog.button_layout.takeAt(0)
         dialog.button_layout.addWidget(download)
+        dialog.button_layout.addStretch(1)
+        dialog.button_layout.addWidget(automatic)
+        dialog.button_layout.addStretch(1)
         dialog.button_layout.addWidget(later)
         self.dialog = dialog
         self._open_dialog()

@@ -35,7 +35,24 @@ class AppUpdatePage(QWidget):
         self.check_button.clicked.connect(self._check);self.download_button.clicked.connect(self._download)
         self.cancel_button.clicked.connect(self._cancel)
         for button in (self.check_button,self.download_button,self.cancel_button):row.addWidget(button)
-        row.addStretch();layout.addLayout(row)
+        row.addStretch()
+        self.export_log_button=create_settings_button('\u5bfc\u51fa\u65e5\u5fd7',container,'secondary')
+        self.export_log_button.clicked.connect(lambda:self.presenter and self.presenter.log_exporter.start(self))
+        row.addWidget(self.export_log_button);layout.addLayout(row)
+        self.export_hint=create_hint_label('',container);layout.addWidget(self.export_hint)
+        if presenter is not None:presenter.log_exporter.changed.connect(self._refresh_export)
+        self._refresh_export()
+        self.package_link_area=QWidget(container)
+        package_layout=QVBoxLayout(self.package_link_area);package_layout.setContentsMargins(0,0,0,0)
+        package_layout.addWidget(create_hint_label("\u5b8c\u6574\u5305\u4e0b\u8f7d\u94fe\u63a5\uff1a\u8f6f\u4ef6\u5185\u4e0b\u8f7d\u5931\u8d25\u65f6\uff0c\u53ef\u590d\u5236\u5230\u6d4f\u89c8\u5668\u4e0b\u8f7d\u3002",self.package_link_area))
+        package_row=QHBoxLayout()
+        self.package_link=QLineEdit(self.package_link_area);self.package_link.setObjectName("settingsLineEdit")
+        self.package_link.setReadOnly(True)
+        self.package_link.setAccessibleName("\u5b8c\u6574\u5305\u4e0b\u8f7d\u94fe\u63a5")
+        self.copy_package_link_button=create_settings_button("\u590d\u5236\u94fe\u63a5",self.package_link_area,"secondary")
+        self.copy_package_link_button.clicked.connect(self._copy_package_link)
+        package_row.addWidget(self.package_link,1);package_row.addWidget(self.copy_package_link_button)
+        package_layout.addLayout(package_row);layout.addWidget(self.package_link_area)
         self.view_mode=CommonComboBox(container)
         self.view_mode.addItems(["\u672c\u6b21\u5168\u90e8\u66f4\u65b0\u8bf4\u660e","\u6240\u6709\u5386\u53f2\u7248\u672c"])
         self.view_mode.currentIndexChanged.connect(self.refresh);layout.addWidget(self.view_mode)
@@ -60,6 +77,12 @@ class AppUpdatePage(QWidget):
         self.access_hint=create_hint_label("",container);layout.addWidget(self.access_hint)
         if presenter is not None:presenter.stateChanged.connect(self.refresh)
         self.refresh()
+
+    def _refresh_export(self):
+        exporter=self.presenter.log_exporter if self.presenter else None
+        self.export_log_button.setEnabled(exporter is not None and not exporter.active)
+        self.export_hint.setText(exporter.message if exporter else '')
+        self.export_hint.setVisible(bool(exporter and exporter.message))
 
     def _leave_testing(self):
         self.test_code_input.clear()
@@ -93,9 +116,23 @@ class AppUpdatePage(QWidget):
     def _cancel(self):
         if self.presenter is not None:self.presenter.cancel_transfer()
 
+    def _copy_package_link(self):
+        """\u590d\u5236\u5df2\u9a8c\u7b7e\u7684\u5b8c\u6574\u5305\u5730\u5740\uff0c\u4e0d\u53d1\u8d77\u65b0\u7684\u8054\u7f51\u8bf7\u6c42\u3002"""
+        release=self.presenter.release if self.presenter else None
+        if release is not None:
+            QApplication.clipboard().setText(release.url)
+            self.copy_package_link_button.setText("\u5df2\u590d\u5236")
+
     def refresh(self):
         """\u9875\u9762\u91cd\u5f00\u6216\u5207\u6362\u5386\u53f2\u89c6\u56fe\u53ea\u8bfb\u5185\u5b58\uff0c\u4e0d\u91cd\u590d\u8054\u7f51\u3002"""
         p=self.presenter;release=p.release if p else None;plan=p.plan if p else None;busy=bool(p and p.active)
+        self.package_link_area.setVisible(release is not None)
+        package_url=release.url if release else ""
+        if self.package_link.text()!=package_url:
+            self.package_link.setText(package_url)
+            self.package_link.setCursorPosition(0)
+            self.copy_package_link_button.setText("\u590d\u5236\u94fe\u63a5")
+        self.copy_package_link_button.setEnabled(release is not None)
         self.test_code_button.setEnabled(p is not None and not busy)
         self.test_code_input.setEnabled(not busy)
         self.leave_test_button.setEnabled(p is not None and not busy and bool(p.checker.test_code))

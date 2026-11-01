@@ -48,8 +48,17 @@ def parse_catalog(data, release):
                 raise ValueError("Invalid file size")
         total+=entry["size"]
     if total>4*1024**3: raise ValueError("Target exceeds installation size limit")
-    retired=catalog.get("retired",[])
-    if not isinstance(retired,list) or len(retired)>12000: raise ValueError("Invalid removed inventory")
+    retired=[]
+    for name in ('retired','retired_candidates'):
+        values=catalog.get(name,[])
+        if not isinstance(values,list) or len(values)>12000: raise ValueError("Invalid removed inventory")
+        retired.extend(values)
+    if len(retired)>12000: raise ValueError("Invalid removed inventory")
+    hashes=catalog.get('retired_hashes',{})
+    if not isinstance(hashes,dict) or len(hashes)>12000: raise ValueError("Invalid retired fingerprints")
+    for path,fingerprint in hashes.items():
+        if managed_path(path) not in retired: raise ValueError("Unlisted retired fingerprint")
+        digest(fingerprint)
     for path in retired:
         if managed_path(path).casefold() in seen: raise ValueError("Active file is marked removed")
     history=catalog.get("history")

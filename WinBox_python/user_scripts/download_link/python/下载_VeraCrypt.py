@@ -1,36 +1,23 @@
-"""获取 VeraCrypt 最新版本和 Windows 安装包下载链接。
-
-这个脚本只负责向 WinBox 输出下载信息 JSON，不直接下载文件。
-WinBox 后续会把 JSON 中的 URL 交给下载引擎处理。
-VeraCrypt 不在 GitHub 发布，而是在 launchpad.net 托管。
-从官网下载页解析最新版本号，拼接 launchpad.net 直链。
-"""
+"""从 VeraCrypt 官网当前列出的 Windows EXE 安装链接获取版本和下载信息。"""
 
 from __future__ import annotations
 
-import http.client
 import json
 import os
+import subprocess
+from pathlib import Path
 import re
-import ssl
-import urllib.error
-import urllib.request
-from typing import Dict, Tuple
+from typing import Dict
+from html.parser import HTMLParser
+import urllib.parse
 
 
 # ==================== 用户常改配置区 ====================
 SOFTWARE_NAME = "VeraCrypt"
-DOWNLOAD_PAGE = "https://www.veracrypt.fr/en/Downloads.html"
-# Windows EXE 安装包 URL 模板，{version} 占位符在运行时替换。
-# 文件名含空格，需要用 %20 编码。
-DOWNLOAD_URL_TEMPLATE = (
-    "https://launchpad.net/veracrypt/trunk/{version}/+download/"
-    "VeraCrypt%20Setup%20{version}.exe"
-)
+DOWNLOAD_PAGE = "https://veracrypt.io/en/Downloads.html"
 USER_AGENT = "WinBox/1.0 (+https://github.com/) Python urllib"
 REQUEST_TIMEOUT = 25
-# 有些 Windows Python 环境证书链不完整，只在证书校验失败时降级重试。
-ALLOW_INSECURE_SSL_FALLBACK = True
+MAX_PAGE_BYTES = 1024 * 1024
 
 
 def output_json(payload: Dict[str, object], exit_code: int = 0) -> None:
@@ -64,97 +51,106 @@ def fail(message: str, **extra: object) -> None:
     output_json(payload, 1)
 
 
-def is_certificate_error(error: urllib.error.URLError) -> bool:
-    """判断 urllib 错误是否属于本机证书链校验失败。"""
-    return "CERTIFICATE_VERIFY_FAILED" in str(error)
+class _InstallerLinks(HTMLParser):
+    """收集官网链接，不依赖页面标题或最大版本号。"""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == "a":
+            href = dict(attrs).get("href")
+            if href:
+                self.links.append(href)
 
 
-def urlopen_with_fallback(
-    request: urllib.request.Request,
-) -> Tuple[http.client.HTTPResponse, bool]:
-    """发送网络请求，在证书校验失败时自动降级重试。
-
-    参数：
-        request: urllib 请求对象。
-    返回值：
-        (response, insecure_ssl)。insecure_ssl 为 True 表示本机证书链失败后降级重试成功。
-    副作用：
-        会访问网络；失败时直接输出 JSON 并退出脚本。
-    """
-    try:
-        response = urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT)
-        return response, False
-    except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", errors="replace") if error.fp else ""
-        fail(f"下载页面请求失败：HTTP {error.code} | {body[:200]}", source=DOWNLOAD_PAGE)
-    except urllib.error.URLError as error:
-        if ALLOW_INSECURE_SSL_FALLBACK and is_certificate_error(error):
-            context = ssl._create_unverified_context()
-            try:
-                response = urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT, context=context)
-                return response, True
-            except urllib.error.HTTPError as fallback_error:
-                body = fallback_error.read().decode("utf-8", errors="replace") if fallback_error.fp else ""
-                fail(
-                    f"下载页面请求失败(证书降级后)：HTTP {fallback_error.code} | {body[:200]}",
-                    source=DOWNLOAD_PAGE,
-                )
-            except urllib.error.URLError as fallback_error:
-                fail(f"下载页面请求失败：{fallback_error}", source=DOWNLOAD_PAGE)
+def parse_windows_installer(page: str) -> Dict[str, str]:
+    """只接受官网列出的安装版 EXE；版本不唯一时拒绝猜测。"""
+    parser = _InstallerLinks()
+    parser.feed(page)
+    parser.close()
+    candidates = set()
+    for href in parser.links:
+        try:
+            parsed = urllib.parse.urlsplit(urllib.parse.urljoin(DOWNLOAD_PAGE, href))
+        except ValueError:
+            continue
+        if (parsed.scheme.lower() != "https" or parsed.netloc.lower() not in {"github.com", "launchpad.net"}
+                or parsed.query or parsed.fragment):
+            continue
+        filename = urllib.parse.unquote(parsed.path.rsplit("/", 1)[-1])
+        match = re.fullmatch(r"VeraCrypt[ .]Setup[ .]([0-9]+(?:\.[0-9]+){1,3})\.exe", filename, re.IGNORECASE)
+        if not match:
+            continue
+        version = match.group(1)
+        path = urllib.parse.unquote(parsed.path)
+        if parsed.netloc.lower() == "github.com":
+            expected = f"/veracrypt/VeraCrypt/releases/download/VeraCrypt_{version}/{filename}"
         else:
-            fail(f"下载页面请求失败：{error}", source=DOWNLOAD_PAGE)
+            expected = f"/veracrypt/trunk/{version}/+download/{filename}"
+        if path.casefold() != expected.casefold():
+            continue
+        canonical = urllib.parse.urlunsplit(("https", parsed.netloc.lower(),
+            urllib.parse.quote(path, safe="/+"), "", ""))
+        candidates.add((version, canonical))
+    if not candidates:
+        raise ValueError("官网未找到可验证的 Windows EXE 安装链接，请检查官网下载页。")
+    if len({version for version, _url in candidates}) != 1:
+        raise ValueError("官网列出了多个 Windows EXE 安装版本，无法唯一确定，请核对官网下载页。")
+    version, url = min(candidates, key=lambda item: (urllib.parse.urlsplit(item[1]).netloc != "github.com", item[1]))
+    return {"version": version, "url": url, "filename": f"VeraCrypt_Setup_{version}.exe"}
 
 
-def fetch_page_version() -> Tuple[str, bool]:
-    """从 VeraCrypt 官网下载页获取最新版本号。
-
-    官网 Downloads.html 的标题格式为：
-        Latest Stable Release - 1.26.29 (Tuesday June 9th, 2026)
-    从标题中用正则提取版本号。
-    返回值：(version, insecure_ssl)
-    """
-    request = urllib.request.Request(DOWNLOAD_PAGE, headers={"User-Agent": USER_AGENT})
-    response, insecure_ssl = urlopen_with_fallback(request)
+def fetch_windows_release() -> Dict[str, str]:
+    """通过 WinBox 自带 curl 读官网，继承代理并保持证书校验。"""
+    curl = os.environ.get("WINBOX_CURL", "")
+    if not curl or not Path(curl).is_file():
+        fail("未找到 WinBox 自带 curl，请通过 WinBox 运行检测并检查 bin/curl/curl.exe。", source=DOWNLOAD_PAGE)
+    marker = "\n__WINBOX_EFFECTIVE_URL__="
     try:
-        html = response.read().decode("utf-8", errors="replace")
-    finally:
-        response.close()
-
-    # 匹配标题中的版本号，例如 "Latest Stable Release - 1.26.29"
-    match = re.search(r"Latest\s+Stable\s+Release\s*-\s*(\d+(?:\.\d+)+)", html, re.IGNORECASE)
-    if not match:
-        fail(
-            "无法从下载页面提取版本号，页面标题格式可能已改变。",
-            source=DOWNLOAD_PAGE,
+        result = subprocess.run(
+            [curl, "--disable", "--silent", "--show-error", "--fail", "--location",
+             "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5",
+             "--max-time", str(REQUEST_TIMEOUT), "--max-filesize", str(MAX_PAGE_BYTES),
+             "--user-agent", USER_AGENT, "--write-out", marker + "%{url_effective}", DOWNLOAD_PAGE],
+            capture_output=True, timeout=REQUEST_TIMEOUT + 5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    version = match.group(1).strip()
-    if not version:
-        fail("提取到的版本号为空。", source=DOWNLOAD_PAGE)
-    return version, insecure_ssl
+        if result.returncode:
+            reason = result.stderr.decode("utf-8", errors="replace").strip()[:400]
+            raise ValueError(f"curl 请求失败（退出码 {result.returncode}）：{reason}")
+        page, found, final_url = result.stdout.decode("utf-8-sig").rpartition(marker)
+        if not found or not page.strip():
+            raise ValueError("官网返回了空页面或缺少最终地址。")
+        final = urllib.parse.urlsplit(final_url.strip())
+        if (final.scheme.lower() != "https" or final.netloc.lower() not in
+                {"veracrypt.io", "www.veracrypt.io", "veracrypt.fr", "www.veracrypt.fr"}):
+            raise ValueError("官网跳转到了未识别的地址，停止解析。")
+        if len(page.encode("utf-8")) > MAX_PAGE_BYTES:
+            raise ValueError("官网页面超过大小限制，停止解析。")
+        return parse_windows_installer(page)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+        fail(f"读取 VeraCrypt 官网失败：{error}", source=DOWNLOAD_PAGE)
 
 
 def main() -> None:
     """脚本入口。
 
-    解析 VeraCrypt 官网最新版本号，拼接 Windows EXE 安装包下载链接，
+    解析 VeraCrypt 官网当前 Windows EXE 安装链接，
     输出 JSON 给 WinBox 下载引擎。
     """
-    version, insecure_ssl = fetch_page_version()
-    download_url = DOWNLOAD_URL_TEMPLATE.format(version=version)
-    filename = f"VeraCrypt_Setup_{version}.exe"
-    notes = "VeraCrypt 官网 launchpad.net 直链，Windows EXE 安装包（自动适配 x64/x86）。"
-    if insecure_ssl:
-        notes += " 本机 Python 证书链校验失败，本次已按脚本配置降级重试。"
+    info = fetch_windows_release()
     output_json(
         {
             "success": True,
             "name": SOFTWARE_NAME,
-            "version": version,
-            "url": download_url,
-            "filename": filename,
+            "version": info["version"],
+            "url": info["url"],
+            "filename": info["filename"],
             "architecture": "universal",
             "source": DOWNLOAD_PAGE,
-            "notes": notes,
+            "notes": "VeraCrypt 官网当前列出的 Windows EXE 安装包；适用架构以官网为准。",
         }
     )
 

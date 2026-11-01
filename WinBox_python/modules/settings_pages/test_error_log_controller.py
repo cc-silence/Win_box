@@ -16,7 +16,7 @@ from modules.test_ui_scaling import test_application
 from modules.ui_scale_manager import UiScaleManager
 from modules.error_logs import ErrorLogStore, ErrorFileHandler
 from modules.log_services import LogExportService
-from modules.error_log_bridge import connect_capture_errors, connect_download_errors, connect_update_errors
+from modules.error_log_bridge import connect_download_errors, connect_update_errors
 
 
 class Window(QWidget):
@@ -144,20 +144,14 @@ class BridgeTests(unittest.TestCase):
             handler = ErrorFileHandler(store)
             logging.getLogger().addHandler(handler)
             try:
-                capture, signals, terminal, download, update = [Messages() for _ in range(5)]
-                capture.router_signals, capture.router_terminal = signals, terminal
-                connect_capture_errors(capture)
+                download, update = [Messages() for _ in range(2)]
                 connect_download_errors(download)
                 connect_update_errors(update)
-                capture.messageGenerated.emit("successful progress", "success")
-                signals.messageGenerated.emit("install failure", "error")
-                capture.settingsMessageGenerated.emit("login failure", "error")
-                terminal.failureDetail.emit("terminal failure")
                 download.taskFailed.emit(SimpleNamespace(software_name="demo", error_message="download failure"))
                 update.finished.emit("id", True, "successful update", "", [])
                 update.finished.emit("id", False, "update failure", "", [])
                 text = "\n".join(p.read_text("utf-8") for p, _ in store.files())
-                for message in ("install failure", "login failure", "terminal failure", "download failure", "update failure"):
+                for message in ("download failure", "update failure"):
                     self.assertIn(message, text)
                 self.assertNotIn("successful", text)
             finally:

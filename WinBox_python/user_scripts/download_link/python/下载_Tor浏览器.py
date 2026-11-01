@@ -87,18 +87,29 @@ def parse_release_metadata(
     """校验官方 JSON，并取出版本、完整链接和文件名。"""
 
     version = data.get("version")
+    version = version.strip() if isinstance(version, str) else version
     binary_url = data.get("binary")
-    if not isinstance(version, str) or not re.fullmatch(r"\d+(?:\.\d+){2,3}", version):
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):
         fail("Tor 官方版本接口中的 version 字段无效。", source=source_url)
     if not isinstance(binary_url, str):
         fail("Tor 官方版本接口中缺少 binary 下载地址。", source=source_url)
 
-    parsed_url = urllib.parse.urlparse(binary_url)
+    try:
+        parsed_url = urllib.parse.urlsplit(binary_url)
+    except ValueError:
+        fail("Tor 官方版本接口返回了无效的 Windows 下载地址。", source=source_url)
+    platform = {"x64": "x86_64", "x86": "i686"}.get(architecture)
+    expected_filename = f"tor-browser-windows-{platform}-portable-{version}.exe"
     filename = urllib.parse.unquote(parsed_url.path.rsplit("/", 1)[-1])
     if (
         parsed_url.scheme.lower() != "https"
         or parsed_url.hostname != TRUSTED_DOWNLOAD_HOST
-        or not filename.lower().endswith(".exe")
+        or parsed_url.netloc.lower() != TRUSTED_DOWNLOAD_HOST
+        or parsed_url.query or parsed_url.fragment
+        or re.search(r"[\x00-\x20\x7f]", binary_url)
+        or platform is None
+        or filename != expected_filename
+        or urllib.parse.unquote(parsed_url.path) != f"/torbrowser/{version}/{expected_filename}"
     ):
         fail(
             "Tor 官方版本接口返回了无效的 Windows 下载地址。",

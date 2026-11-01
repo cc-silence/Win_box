@@ -1,6 +1,5 @@
 """Window-owned display privacy. Raw task data never changes."""
 import re
-from pathlib import PureWindowsPath
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QLabel, QProgressBar
 MASKED_TEXT = "\u2022" * 6
@@ -78,19 +77,6 @@ class DisplayPrivacy(QObject):
         self._dirty = False
         self._overflow = False
 
-    def register_snapshot(self, snapshot):
-        """\u63a5\u6536\u73b0\u6709\u5feb\u7167\u7684\u6807\u8bc6\u548c\u4ea7\u7269\u540d\uff0c\u65e0\u78c1\u76d8\u6216\u7f51\u7edc\u64cd\u4f5c\u3002"""
-        values = []
-        for entry in getattr(snapshot, 'access_points', ()):
-            values.extend((entry.ssid, entry.bssid, entry.ssid.encode('utf-8').hex() if entry.ssid else ''))
-        for entry in getattr(getattr(snapshot, 'inventory', None), 'rows', ()):
-            values.extend((getattr(entry, 'ssid', ''), getattr(entry, 'bssid', '')))
-        for entry in getattr(snapshot, 'artifacts', ()):
-            values.extend((getattr(entry, 'ssid', ''), getattr(entry, 'bssid', '')))
-            path = getattr(entry, 'local_path', '') or getattr(entry, 'path', '')
-            if path:
-                values.append(PureWindowsPath(str(path)).name)
-        self.register_values(values)
 
     def snapshot(self, *, mask_mac=True):
         """\u51bb\u7ed3\u7eaf\u6570\u636e\u8131\u654f\u5668\uff0c\u540e\u53f0\u4e0d\u8bbf\u95ee QObject\u3002"""

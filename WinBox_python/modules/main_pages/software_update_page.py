@@ -277,12 +277,15 @@ class SoftwareUpdatePage(QFrame):
             )
 
     def _append_unverified_windows_package_warnings(self):
-        """提示因缺少 Catalog 确认单而暂不显示的 Windows 月度补丁。
+        """\u5206\u522b\u63d0\u793a\u5916\u90e8\u8865\u4e01\u5019\u9009\u548c\u786e\u8ba4\u5355\u65e0\u6548\u7684\u62e6\u622a\u539f\u56e0\u3002"""
 
-        Windows 24H2/25H2 可能共用同一 KB 文件，扫描器不能只根据文件名推断适用
-        版本。提示用户在下载页重新检测并点击下载，已有同名文件会补写确认单而不
-        重复下载，避免安全过滤变成无提示的“检测不到”。
-        """
+        for external in getattr(self.scanner, "external_windows_packages", []):
+            self._append_info(
+                f"{external.get('name', 'Windows')}\uff1a\u53d1\u73b0\u5916\u90e8\u4e0b\u8f7d\u7684\u6708\u5ea6\u8865\u4e01 {external['package'].name}\uff0c"
+                "\u5df2\u52a0\u5165\u66f4\u65b0\u5217\u8868\uff1b\u5b89\u88c5\u524d\u4f1a\u6821\u9a8c\u7248\u672c\u3001\u67b6\u6784\u548c\u6587\u4ef6\u5b8c\u6574\u6027\uff0c"
+                "\u5e76\u7531 Windows \u5b89\u88c5\u5668\u68c0\u67e5\u9002\u7528\u6027\u3002",
+                level="info",
+            )
 
         for skipped in getattr(self.scanner, "skipped_unverified_windows_packages", []):
             package = skipped.get("package")

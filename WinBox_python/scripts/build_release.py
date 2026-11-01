@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -57,11 +58,6 @@ EDITABLE_RESOURCE_DIRS = ["images", "config", "themes", "bin", "user_scripts"]
 # 发布包必须存在的关键文件。新增强依赖资源时同步加到这里。
 REQUIRED_PATHS = [
     PACKAGE_DIR / "WinBox.exe",
-    PACKAGE_DIR / "bin" / "openwrt_signal" / "catalog.json",
-    PACKAGE_DIR / "bin" / "router_terminal" / "winbox_terminal.dll",
-    PACKAGE_DIR / "bin" / "router_terminal" / "build-manifest.json",
-    PACKAGE_DIR / "bin" / "router_terminal" / "kodoterm-LICENSE.txt",
-    PACKAGE_DIR / "bin" / "router_terminal" / "libvterm-LICENSE.txt",
     RESOURCES_DIR / "WinBoxScriptHost.exe",
     RESOURCES_DIR / "WinBoxUpdater.exe",
     RESOURCES_DIR / "WinBoxUpdateWorker.exe",
@@ -72,13 +68,8 @@ REQUIRED_PATHS = [
     PACKAGE_DIR / "config" / "app_update.json",
     PACKAGE_DIR / "config" / "download.ini",
     PACKAGE_DIR / "config" / "software_items.json",
-    PACKAGE_DIR / "config" / "capture" / "openwrt_settings.json",
-    PACKAGE_DIR / "config" / "capture" / "openwrt_state.json",
-    PACKAGE_DIR / "config" / "capture" / "openwrt_ui.json",
     PACKAGE_DIR / "themes" / "dark.qss",
     PACKAGE_DIR / "themes" / "light.qss",
-    PACKAGE_DIR / "themes" / "page_partials" / "packet_capture_dark.qss",
-    PACKAGE_DIR / "themes" / "page_partials" / "packet_capture_light.qss",
     PACKAGE_DIR / "themes" / "settings_partials" / "settings_dark.qss",
     PACKAGE_DIR / "themes" / "settings_partials" / "settings_light.qss",
     PACKAGE_DIR / "bin" / "aria2" / "aria2c.exe",
@@ -261,9 +252,6 @@ def make_package_paths_portable() -> None:
         return normalized
 
     config_paths = sorted((PACKAGE_DIR / "config").glob("*.json"))
-    capture_dir = PACKAGE_DIR / "config" / "capture"
-    if capture_dir.is_dir():
-        config_paths += sorted(capture_dir.glob("*.json"))
     if not config_paths:
         raise BuildError(f"发布包缺少 JSON 配置目录：{PACKAGE_DIR / 'config'}")
     for config_path in config_paths:
@@ -279,24 +267,6 @@ def make_package_paths_portable() -> None:
     log(f"converted {converted} package config paths to {{APP_DIR}}")
 
 
-def _seed_package_capture_configs() -> None:
-    """发布包缺失抓包跑包配置文件时按代码默认值生成，保证 REQUIRED 可校验。"""
-
-    from modules.config_services.capture_settings_manager import CaptureSettingsManager
-    capture_dir = PACKAGE_DIR / "config" / "capture"
-    capture_dir.mkdir(parents=True, exist_ok=True)
-    seed = CaptureSettingsManager(capture_dir / ".seed.json")
-    payload = seed.normalize({"openwrt": {}})
-    openwrt_settings, openwrt_ui = CaptureSettingsManager._split_openwrt_section(payload["openwrt"])
-    defaults = {
-        "openwrt_settings": openwrt_settings,
-        "openwrt_state": {"verified_bssids": {}},
-        "openwrt_ui": openwrt_ui,
-    }
-    for name, content in defaults.items():
-        path = capture_dir / f"{name}.json"
-        if not path.is_file():
-            path.write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def clean_package_runtime_state() -> None:
@@ -315,38 +285,6 @@ def clean_package_runtime_state() -> None:
     )
     first_launch_marker = PACKAGE_DIR / "config" / ".first_launch_done"
     first_launch_marker.unlink(missing_ok=True)
-    # 作废的老单文件不得随包发布（源码树里留着不管，只清发布副本）。
-    for orphan in ("capture_settings.json", "capture_settings.crack-state.json"):
-        (PACKAGE_DIR / "config" / orphan).unlink(missing_ok=True)
-    # 仅删除发布副本的恢复记录和未提交快照，防止启动时恢复开发机历史。
-    capture_dir = PACKAGE_DIR / "config" / "capture"
-    if capture_dir.is_dir():
-        for path in capture_dir.iterdir():
-            if path.name.startswith("crack_") \
-                    or path.suffix == ".tmp" or path.name.endswith(".recovery.json"):
-                path.unlink()
-    _seed_package_capture_configs()
-    (capture_dir / "openwrt_state.json").write_text(
-        json.dumps({"verified_bssids": {}}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-    # 路由器地址可以作为普通默认值发布，但开发机的认证方式、私钥、记住密码和主机指纹
-    # 属于本机身份状态，绝不能带给新用户。
-    settings_path = capture_dir / "openwrt_settings.json"
-    if settings_path.is_file():
-        settings = json.loads(settings_path.read_text(encoding="utf-8"))
-        if isinstance(settings, dict):
-            settings["auth_method"] = "password"
-            settings["private_key_path"] = ""
-            settings["remember_password"] = False
-            settings["trusted_host_fingerprints"] = {}
-            for key in ("password", "private_key", "passphrase"):
-                settings.pop(key, None)
-        settings_path.write_text(
-            json.dumps(settings, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
     scripts_dir = PACKAGE_DIR / "user_scripts"
     # 仅规范发布副本的 BAT 行尾，保留原始编码和源码工作树。
     for script in scripts_dir.rglob("*.bat"):
@@ -411,36 +349,15 @@ def parse_json_object(text: str) -> dict:
     raise BuildError("脚本输出不是有效 JSON。")
 
 
-def verify_capture_history(config_dir: Path | zipfile.Path) -> None:
-    """只读校验发布目录或 ZIP 的配置，历史非空或格式无效时抛出 BuildError。"""
 
-    def read_json(path):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise BuildError(f"Cannot read release history config: {path}: {exc}") from exc
-        if not isinstance(data, dict):
-            raise BuildError(f"Invalid release history config: {path}")
-        return data
 
-    capture_dir = config_dir / "capture"
-    # 作废的老单文件不得进包。
-    for name in ("capture_settings.json", "capture_settings.crack-state.json"):
-        if (config_dir / name).exists():
-            raise BuildError(f"Release contains legacy capture config: {name}")
-    # 未提交快照和临时文件不得进包（只用 name 判断，兼容 ZIP 路径）。
-    for path in capture_dir.iterdir():
-        name = path.name
-        if name.startswith("crack_") \
-                or name.endswith(".tmp") or name.endswith(".recovery.json"):
-            raise BuildError(f"Release contains runtime snapshot: {path}")
-    # 状态必须为空。
-    if read_json(capture_dir / "openwrt_state.json").get("verified_bssids", {}) != {}:
-        raise BuildError("Release contains runtime history: openwrt_state.verified_bssids")
-    openwrt_settings = read_json(capture_dir / "openwrt_settings.json")
-    for key in ("password", "private_key", "passphrase"):
-        if key in openwrt_settings:
-            raise BuildError(f"Release contains credential key: openwrt_settings.{key}")
+def verify_release_default_config(config_root=None) -> None:
+    """确认发布目录或 ZIP 仅包含固定默认配置。"""
+    from scripts.release_config import verify_release_config
+    try:
+        verify_release_config(config_root if config_root is not None else PACKAGE_DIR / "config", ROOT_DIR)
+    except (OSError, ValueError) as exc:
+        raise BuildError(str(exc)) from exc
 
 
 def verify_required_paths() -> None:
@@ -451,11 +368,6 @@ def verify_required_paths() -> None:
     """
 
     verify_no_removed_resources(p.relative_to(PACKAGE_DIR) for p in PACKAGE_DIR.rglob("*"))
-    from scripts.native_terminal_assets import verify_native_terminal
-    verify_native_terminal(PACKAGE_DIR, ROOT_DIR)
-    from scripts.signal_bundle_assets import verify_signal_bundle_assets
-    signal_bundle = verify_signal_bundle_assets(PACKAGE_DIR, ROOT_DIR)
-    log(f"signal bundle verified: {signal_bundle}")
     log("verify required files")
     missing = [path for path in REQUIRED_PATHS if not path.exists()]
     if missing:
@@ -495,13 +407,11 @@ def verify_required_paths() -> None:
     state = json.loads(state_path.read_text(encoding="utf-8"))
     if state.get("paused") or state.get("active"):
         raise BuildError("发布包包含构建机的下载任务状态。")
-    verify_capture_history(PACKAGE_DIR / "config")
     if (PACKAGE_DIR / "config" / ".first_launch_done").exists():
         raise BuildError("发布包包含首次运行提示标记，新用户将不会收到桌面快捷方式确认。")
     if any((PACKAGE_DIR / "user_scripts").rglob("*.pyc")):
         raise BuildError("发布包 user_scripts 中仍包含 Python 缓存文件。")
 
-    verify_openwrt_package_repository()
 
     invalid_bat = []
     for bat_path in (PACKAGE_DIR / "user_scripts").rglob("*.bat"):
@@ -559,68 +469,6 @@ def verify_required_paths() -> None:
         raise BuildError(f"发布包 BAT 编码、代码页或行尾不符合约定：\n{lines}")
 
 
-def verify_openwrt_package_repository() -> None:
-    """验证发布包内所有 OpenWrt manifest 和 IPK 哈希。
-
-    未附带离线仓库时允许发布，由运行时提示缺少匹配套装；一旦存在 manifest，任何文件缺失、路径
-    越界、大小或 SHA256 不符都使构建失败，避免发布损坏或混架构离线包。
-    """
-
-    root = PACKAGE_DIR / "bin" / "openwrt_packages"
-    if not root.exists():
-        log("OpenWrt offline repository not bundled; device-specific packages are not included")
-        return
-    if not root.is_dir():
-        raise BuildError(f"OpenWrt 离线依赖路径不是目录：{root}")
-    manifests = list(root.rglob("manifest.json"))
-    if not manifests:
-        raise BuildError(
-            "发布包尚未包含任何 OpenWrt 离线依赖套装。请先登录测试路由器取得精确 profile，"
-            "再运行 scripts/openwrt_packages/fetch_openwrt_packages.py。"
-        )
-    required_roots = {"aircrack-ng", "hcxdumptool", "reaver", "openssh-sftp-server"}
-    for manifest_path in manifests:
-        try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise BuildError(f"OpenWrt 离线清单无法读取：{manifest_path}\n{exc}") from exc
-        profile = data.get("device_profile")
-        packages = data.get("packages")
-        if data.get("package_system") != "opkg" or not isinstance(profile, dict) or not isinstance(packages, list):
-            raise BuildError(f"OpenWrt 离线清单结构无效：{manifest_path}")
-        package_names = {str(package.get("name", "")) for package in packages if isinstance(package, dict)}
-        if not packages or not required_roots.issubset(package_names):
-            missing = "、".join(sorted(required_roots - package_names))
-            raise BuildError(f"OpenWrt 离线清单缺少根包：{manifest_path}\n{missing}")
-        for package in packages:
-            relative = Path(str(package.get("relative_path", "")))
-            if relative.is_absolute() or relative.anchor or ".." in relative.parts:
-                raise BuildError(f"OpenWrt 离线包路径不安全：{manifest_path} -> {relative}")
-            package_path = (manifest_path.parent / relative).resolve()
-            manifest_root = manifest_path.parent.resolve()
-            if manifest_root not in package_path.parents:
-                raise BuildError(f"OpenWrt 离线包路径越界：{manifest_path} -> {relative}")
-            if not package_path.is_file():
-                raise BuildError(f"OpenWrt 离线包缺失：{package_path}")
-            expected_size = int(package.get("size", 0) or 0)
-            if expected_size <= 0 or package_path.stat().st_size != expected_size:
-                raise BuildError(f"OpenWrt 离线包大小不一致：{package_path}")
-            expected_hash = str(package.get("sha256", "")).lower()
-            if len(expected_hash) != 64:
-                raise BuildError(f"OpenWrt 离线包缺少有效 SHA256：{package_path}")
-            digest = hashlib.sha256()
-            with package_path.open("rb") as file:
-                for block in iter(lambda: file.read(1024 * 1024), b""):
-                    digest.update(block)
-            if digest.hexdigest().lower() != expected_hash:
-                raise BuildError(f"OpenWrt 离线包 SHA256 不一致：{package_path}")
-        unresolved = data.get("unresolved_requirements", [])
-        invalid_unresolved = [
-            item for item in unresolved
-            if not isinstance(item, dict) or item.get("reason") != "device-provided"
-        ]
-        if invalid_unresolved:
-            raise BuildError(f"OpenWrt 离线套装依赖闭包不完整：{manifest_path}")
 
 
 def verify_gui_smoke_test(full=False) -> None:
@@ -639,20 +487,22 @@ def verify_gui_smoke_test(full=False) -> None:
     )
     if not any(path.is_file() for path in plugin_candidates):
         raise BuildError("发布包缺少 Qt Windows 平台插件 qwindows.dll。")
-    result = subprocess.run(
-        [
-            str(PACKAGE_DIR / "WinBox.exe"),
-            "--smoke-test",
-            *(["--smoke-test-settings", "--smoke-test-capture"] if full else []),
-        ],
-        cwd=str(PACKAGE_DIR),
-        capture_output=True,
-        text=True,
-        timeout=60,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-    )
+    with tempfile.TemporaryDirectory(prefix="winbox-build-user-config-") as user_config:
+        result = subprocess.run(
+            [
+                str(PACKAGE_DIR / "WinBox.exe"),
+                "--smoke-test",
+                *(["--smoke-test-settings"] if full else []),
+            ],
+            cwd=str(PACKAGE_DIR),
+            env=dict(os.environ, WINBOX_USER_CONFIG_DIR=user_config),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+        )
     if result.returncode:
         detail = (result.stderr or result.stdout or "").strip()
         raise BuildError(f"发布包 GUI 冒烟测试失败（退出码：{result.returncode}）：\n{detail}")
@@ -671,26 +521,6 @@ def verify_no_removed_resources(paths) -> None:
 
 
 
-def verify_packaged_ssh_dependencies() -> None:
-    """验证最终 WinBox.exe 收集了 OpenWrt SSH 所需的二进制和 Python 模块。
-
-    返回值无。副作用：启动打包版无界面 SSH 依赖自检入口，不连接网络、不读取密码。
-    """
-
-    log("verify packaged OpenWrt SSH dependencies")
-    result = subprocess.run(
-        [str(PACKAGE_DIR / "WinBox.exe"), "--smoke-test-ssh-dependencies"],
-        cwd=str(PACKAGE_DIR),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-    )
-    if result.returncode:
-        detail = (result.stderr or result.stdout or "").strip()
-        raise BuildError(f"发布包缺少 OpenWrt SSH 依赖：\n{detail}")
 
 
 def verify_local_gpo_hidden_entry() -> None:
@@ -1082,7 +912,7 @@ def verify_zip(zip_path: Path) -> None:
                     missing.append(required.name)
             if missing:
                 raise BuildError(f"交付 ZIP 缺少关键文件：{', '.join(sorted(set(missing)))}")
-            verify_capture_history(zipfile.Path(archive, f"{APP_NAME}/config/"))
+            verify_release_default_config(zipfile.Path(archive, f"{APP_NAME}/config/"))
     except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
         raise BuildError(f"交付 ZIP 无法读取：{zip_path}\n{exc}") from exc
     log(f"zip ok: {zip_path.name}")

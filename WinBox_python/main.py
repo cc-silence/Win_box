@@ -7,10 +7,10 @@ if __name__ == "__main__":
     freeze_support()
 
 # 应用版本号（唯一真相源）：改这里一处，界面底部标签和打包后 exe 文件属性版本一起变。
-APP_VERSION = "2.1.3_alpha"
+APP_VERSION = "2.2.0"
 from pathlib import Path
 if (__name__ == "__main__" and getattr(sys, "frozen", False)
-        and not any(arg in sys.argv for arg in ("--smoke-test", "--smoke-test-ssh-dependencies", "--winbox-run-python-script"))
+        and not any(arg in sys.argv for arg in ("--smoke-test", "--winbox-run-python-script"))
         and (Path(sys.executable).parent / ".winbox-update/active.json").is_file()):
     from modules.platform_services.app_update_install import recover_interrupted_update
     if recover_interrupted_update(Path(sys.executable).parent):
@@ -19,7 +19,6 @@ if (__name__ == "__main__" and getattr(sys, "frozen", False)
 from scripts.python_script_host import SCRIPT_HOST_ARG, run_python_script_from_cli
 
 BACKGROUND_ARG = "--background"
-SSH_DEPENDENCY_SMOKE_ARG = "--smoke-test-ssh-dependencies"
 LOCAL_GPO_FIREWALL_ARG = "--local-gpo-firewall"
 KILL_PROCESSES_ARG = "--kill-processes"
 FIREWALL_SESSION_ARG = "--firewall-session"
@@ -32,19 +31,6 @@ if SCRIPT_HOST_ARG in sys.argv:
     # 这样用户电脑不需要安装 Python，也不会把 WinBox.exe 当解释器再次打开 GUI。
     raise SystemExit(run_python_script_from_cli(sys.argv))
 
-if SSH_DEPENDENCY_SMOKE_ARG in sys.argv:
-    # 发布构建只验证 SSH 依赖可以导入，不创建 Qt、不联网、不读取任何路由器配置。
-    try:
-        import bcrypt  # noqa: F401
-        import cffi  # noqa: F401
-        import cryptography  # noqa: F401
-        import invoke  # noqa: F401
-        import nacl  # noqa: F401
-        import paramiko  # noqa: F401
-    except Exception as exc:
-        print(f"OpenWrt SSH dependency import failed: {exc}", file=sys.stderr)
-        raise SystemExit(1)
-    raise SystemExit(0)
 
 if '--cleanup-volume-worker' in sys.argv:
     from modules.platform_services.volume_cleanup_worker import run_worker
@@ -161,9 +147,6 @@ class MainWindow(QMainWindow):
         self.settings_window = None
         self.settings_page = None
         self.quick_settings_page = None
-        self.packet_capture_page = None
-        # 抓包服务在首次进入抓包页时才创建；后台模式或从未使用抓包的会话不加载该业务域。
-        self.capture_service = None
         self._settings_page_idle_releasable = False
         self._theme_switching = False
         self.scale_manager = UiScaleManager(self.currentUiScale(), self.currentFontFamily(), self.currentFontSize())
@@ -218,7 +201,6 @@ class MainWindow(QMainWindow):
         self._sidebar_icon_specs = {
             "btn_software_download": (":/icons/images/icons/cil-cloud-download.png", 16),
             "btn_software_update": (":/icons/images/icons/cil-reload.png", 16),
-            "btn_packet_capture": (str(BASE_DIR / "images" / "icons" / "cil-wifi-signal-4.png"), 18),
             "btn_new": (":/icons/images/icons/cil-code.png", 18),
             "quickCommandBtn": (str(BASE_DIR / "images" / "icons" / "lucide-zap.svg"), 18),
             "settingBtn": (":/icons/images/icons/icon_settings.png", 18),
@@ -235,7 +217,6 @@ class MainWindow(QMainWindow):
             self.setupSoftwareDownloadPage()
         self._setup_quick_launcher_shell()
         self.setupQuickLauncherButton()
-        self.setupPacketCaptureButton()
         from modules.desktop_shell.cleanup_feature import CleanupFeature
         self.cleanup_feature = CleanupFeature(self)
         self.setupMainMenuText()
@@ -252,7 +233,6 @@ class MainWindow(QMainWindow):
         # 左侧菜单
         widgets.btn_software_download.clicked.connect(self.buttonClick)
         widgets.btn_software_update.clicked.connect(self.buttonClick)
-        self.packet_capture_btn.clicked.connect(self.buttonClick)
         widgets.btn_new.clicked.connect(self.buttonClick)
 
         widgets.settingBtn.clicked.connect(self.buttonClick)
@@ -308,7 +288,10 @@ class MainWindow(QMainWindow):
         if btnName == "btn_software_download" and not self.feature_policy.allows(CAPABILITY_NETWORK_DOWNLOAD):
             return
 
-        if btnName in {"btn_software_download", "btn_software_update", "btn_packet_capture", "btn_new"}:
+        if btnName in {"btn_software_download", "btn_software_update", "btn_new"}:
+            from modules.settings_pages.settings_leave_guard import confirm_main_window_leave
+            if not confirm_main_window_leave(self):
+                return
             if self.settings_page is not None:
                 self.settings_page.clear_category_selection()
             # settingBtn 位于 bottomMenu，不在 UIFunctions.resetStyle() 遍历的 topMenu 内；
@@ -317,7 +300,8 @@ class MainWindow(QMainWindow):
 
         # 显示首页
         if btnName == "btn_software_download":
-            self._prepare_page_switch(widgets.home)
+            if not self._prepare_page_switch(widgets.home):
+                return
             UIFunctions.fade_switch_stack(widgets.stackedWidget, widgets.home)
             # 主题切换期间隐藏页面不会立即重建；切换到前台后在这里补齐样式。
             self.applyPageTheme()
@@ -330,26 +314,20 @@ class MainWindow(QMainWindow):
         if btnName == "btn_software_update":
             if self.software_update_page is None:
                 self.setupSoftwareUpdatePage()
-            self._prepare_page_switch(widgets.software_update_page)
+            if not self._prepare_page_switch(widgets.software_update_page):
+                return
             UIFunctions.fade_switch_stack(widgets.stackedWidget, widgets.software_update_page)
             # 更新页是延迟创建的，必须在加入当前堆栈后应用实际运行主题。
             self.applyPageTheme()
             self._update_sidebar_selection(widgets.btn_software_update)
 
-        # 抓包页是运行时加入 stackedWidget 的独立堆栈页面，不修改生成的 ui_main.py。
-        if btnName == "btn_packet_capture":
-            if self.packet_capture_page is None:
-                self.setupPacketCapturePage()
-            self._prepare_page_switch(self.packet_capture_page)
-            UIFunctions.fade_switch_stack(widgets.stackedWidget, self.packet_capture_page)
-            self.applyPageTheme()
-            self._update_sidebar_selection(self.packet_capture_btn)
 
         # 显示新页面
         if btnName == "btn_new":
             if self.quick_settings_page is None:
                 self.setupQuickSettingsPage()
-            self._prepare_page_switch(self.quick_settings_page)
+            if not self._prepare_page_switch(self.quick_settings_page):
+                return
             UIFunctions.fade_switch_stack(widgets.stackedWidget, self.quick_settings_page)
             # 常用脚本页同样延迟创建，不能沿用构造期的默认暗色样式。
             self.applyPageTheme()
@@ -470,13 +448,16 @@ class MainWindow(QMainWindow):
 
     def _apply_host_mode_change(self):
         """在不重启程序的前提下应用主机模式，并重建受影响页面。"""
+        if self.runtime is not None:
+            self.runtime.config = self.config_manager.load()
         self._apply_host_mode_navigation()
         if self.feature_policy.host_mode:
             self._release_software_download_page()
             self._release_network_download_services()
             self.setupSoftwareUpdatePage()
             self.software_update_page.set_host_mode(True)
-            self._prepare_page_switch(widgets.software_update_page)
+            if not self._prepare_page_switch(widgets.software_update_page):
+                return
             UIFunctions.fade_switch_stack(widgets.stackedWidget, widgets.software_update_page)
             self._update_sidebar_selection(widgets.btn_software_update)
         else:
@@ -484,7 +465,8 @@ class MainWindow(QMainWindow):
             self.setupSoftwareDownloadPage()
             if self.software_update_page is not None:
                 self.software_update_page.set_host_mode(False)
-            self._prepare_page_switch(widgets.home)
+            if not self._prepare_page_switch(widgets.home):
+                return
             UIFunctions.fade_switch_stack(widgets.stackedWidget, widgets.home)
             self._update_sidebar_selection(widgets.btn_software_download)
         self._rebuild_settings_page_for_feature_policy()
@@ -512,7 +494,8 @@ class MainWindow(QMainWindow):
         self.settings_window = None
         if was_current:
             self.setupSettingsPage()
-            self._prepare_page_switch(self.settings_page)
+            if not self._prepare_page_switch(self.settings_page):
+                return
             UIFunctions.fade_switch_stack(widgets.stackedWidget, self.settings_page)
             self._update_sidebar_selection(widgets.settingBtn)
 
@@ -571,7 +554,8 @@ class MainWindow(QMainWindow):
             self.settings_page._sync_frame_style()
         # 设置页也可能由下载页内部按钮打开，入口不一定经过 settingBtn.clicked。
         # 统一通过堆栈页刷新侧栏，避免只清理 topMenu 而遗留 bottomMenu 的选中态。
-        self._prepare_page_switch(self.settings_page)
+        if not self._prepare_page_switch(self.settings_page):
+            return
         UIFunctions.fade_switch_stack(widgets.stackedWidget, self.settings_page)
         self._update_sidebar_selection(widgets.settingBtn)
         if page_name == "download" and hasattr(self.settings_window, "show_download_page"):
@@ -594,7 +578,8 @@ class MainWindow(QMainWindow):
             else:
                 target = widgets.home
         self._settings_page_idle_releasable = True
-        self._prepare_page_switch(target)
+        if not self._prepare_page_switch(target):
+            return
         UIFunctions.fade_switch_stack(widgets.stackedWidget, target)
         # 已经完成返回，后续离开该页面时不应再因旧设置会话而永久禁止回收。
         self._settings_return_page = None
@@ -602,7 +587,6 @@ class MainWindow(QMainWindow):
         return_button = {
             widgets.home: widgets.btn_software_download,
             getattr(self, "software_update_page", None): widgets.btn_software_update,
-            getattr(self, "packet_capture_page", None): getattr(self, "packet_capture_btn", None),
             getattr(self, "quick_settings_page", None): widgets.btn_new,
             self.cleanup_feature.page: self.cleanup_feature.button,
         }.get(
@@ -637,8 +621,6 @@ class MainWindow(QMainWindow):
             return "settings"
         if page is self.quick_settings_page:
             return "quick_settings"
-        if page is self.packet_capture_page:
-            return "packet_capture"
         if page is getattr(widgets, "software_update_page", None):
             return "software_update"
         return ""
@@ -647,10 +629,14 @@ class MainWindow(QMainWindow):
         """在切换堆栈页前更新可释放页面的活跃/空闲计时状态。
 
         参数：target 是即将显示的堆栈页面。
-        返回值：无。
+        返回值：True 表示允许切换，False 表示用户取消或保存失败。
         副作用：离开的可释放页面开始 15 分钟计时，进入的页面停止对应计时。
         """
         current = widgets.stackedWidget.currentWidget()
+        if current is not target and target is not self.settings_page:
+            from modules.settings_pages.settings_leave_guard import confirm_main_window_leave
+            if not confirm_main_window_leave(self):
+                return False
         if current is not target:
             previous_key = self._page_idle_key_for_widget(current)
             if previous_key:
@@ -658,6 +644,7 @@ class MainWindow(QMainWindow):
         target_key = self._page_idle_key_for_widget(target)
         if target_key:
             self._page_idle_reclaimer.activate(target_key)
+        return True
 
     def _can_release_idle_page(self, key):
         """确认指定缓存页离开前台且没有未保存内容或后台任务。"""
@@ -685,13 +672,6 @@ class MainWindow(QMainWindow):
                 self.quick_settings_page is not None
                 and current is not self.quick_settings_page
                 and self._settings_return_page is not self.quick_settings_page
-            )
-        if key == "packet_capture":
-            return bool(
-                self.packet_capture_page is not None
-                and current is not self.packet_capture_page
-                and self._settings_return_page is not self.packet_capture_page
-                and not self.packet_capture_page.has_background_activity()
             )
         return False
 
@@ -741,14 +721,6 @@ class MainWindow(QMainWindow):
             page.deleteLater()
             self.quick_settings_page = None
             return
-        if key == "packet_capture":
-            page = self.packet_capture_page
-            page.dispose()
-            widgets.stackedWidget.removeWidget(page)
-            page.hide()
-            page.setParent(None)
-            page.deleteLater()
-            self.packet_capture_page = None
 
     def _show_settings_feedback(self, text, kind):
         """显示设置操作的真实结果反馈。
@@ -906,9 +878,6 @@ class MainWindow(QMainWindow):
         if self.quick_settings_page is not None:
             self.quick_settings_page.scale_manager = self.scale_manager
             self.quick_settings_page.apply_scale()
-        if self.packet_capture_page is not None:
-            self.packet_capture_page.scale_manager = self.scale_manager
-            self.packet_capture_page.apply_scale()
         # 快捷命令是独立顶层窗口，不继承主窗口的 QSS；字体或缩放变更后需要单独重套样式。
         if self.runtime:
             self.runtime.apply_quick_launcher_theme(self.current_theme_name)
@@ -1092,31 +1061,6 @@ class MainWindow(QMainWindow):
         widgets.stackedWidget.addWidget(self.quick_settings_page)
         self.quick_settings_page.hide()
 
-    def setupPacketCapturePage(self):
-        """首次进入时创建并加入主窗口堆栈中的抓包页面。
-
-        返回值：无。副作用：按需创建常驻抓包服务和 PacketCapturePage，读取独立抓包配置。
-        调用限制：可重复调用但只创建一次；禁止在这里执行 SSH 或实际抓包。
-        """
-        if self.packet_capture_page is not None:
-            return
-        if self.capture_service is None:
-            if self.runtime is not None:
-                self.capture_service = self.runtime.capture_service
-            else:
-                from modules.capture_services.capture_service import CaptureService
-                self.capture_service = CaptureService(self)
-                self.capture_service.openwrtSnapshotChanged.connect(self.display_privacy.register_snapshot)
-                self.capture_service.router_signals.snapshotChanged.connect(self.display_privacy.register_snapshot)
-        from modules.main_pages.packet_capture_page import PacketCapturePage
-        self.packet_capture_page = PacketCapturePage(
-            self.capture_service,
-            widgets.pagesContainer,
-            scale_manager=self.scale_manager,
-            light_theme=is_light_theme(self.current_theme_name),
-        )
-        widgets.stackedWidget.addWidget(self.packet_capture_page)
-        self.packet_capture_page.hide()
 
     def refreshSoftwareDownloadPage(self):
         """在设置保存完成后异步刷新软件下载列表。
@@ -1220,19 +1164,6 @@ class MainWindow(QMainWindow):
         self._style_quick_command_button()
         widgets.verticalLayout_9.insertWidget(0, self.quick_command_btn)
 
-    def setupPacketCaptureButton(self):
-        """在左侧主菜单运行时添加“抓包”按钮，并由统一侧栏系统绘制图标和文字。"""
-        self.packet_capture_btn = QPushButton(widgets.topMenu)
-        self.packet_capture_btn.setObjectName("btn_packet_capture")
-        self.packet_capture_btn.setMinimumSize(0, 45)
-        self.packet_capture_btn.setCursor(Qt.PointingHandCursor)
-        self.packet_capture_btn.setProperty("_menuText", "路由器管理")
-        self.packet_capture_btn.setText("路由器管理")
-        self.packet_capture_btn.setIcon(QIcon())
-        self.packet_capture_btn.setStyleSheet("")
-        self.ui.btn_packet_capture = self.packet_capture_btn
-        # 放在软件更新之后、常用脚本之前，保持网络相关功能相邻。
-        widgets.verticalLayout_8.insertWidget(2, self.packet_capture_btn)
 
     def _style_quick_command_button(self):
         """清理快捷命令按钮的模板样式，图标由 refreshSidebarIcons() 统一设置。"""
@@ -1307,7 +1238,6 @@ class MainWindow(QMainWindow):
         texts = {
             "btn_software_download": "软件下载",
             "btn_software_update": "软件更新",
-            "btn_packet_capture": "路由器管理",
             "btn_new": "常用脚本",
             "quickCommandBtn": "快捷命令",
             "settingBtn": "设置",
@@ -1515,8 +1445,6 @@ class MainWindow(QMainWindow):
             self.software_update_page.set_light_theme(light, force=force)
         if self.quick_settings_page is not None and (force or current_page is self.quick_settings_page):
             self.quick_settings_page.set_light_theme(light, force=force)
-        if self.packet_capture_page is not None and (force or current_page is self.packet_capture_page):
-            self.packet_capture_page.set_light_theme(light, force=force)
 
     def _refresh_theme_widgets(self):
         """只刷新独立下拉弹出视图；普通控件由原生 QSS 变更更新。"""
@@ -1566,7 +1494,6 @@ class MainWindow(QMainWindow):
         active_button = {
             widgets.home: widgets.btn_software_download,
             widgets.software_update_page: widgets.btn_software_update,
-            self.packet_capture_page: getattr(self, "packet_capture_btn", None),
             self.quick_settings_page: widgets.btn_new,
             self.cleanup_feature.page: self.cleanup_feature.button,
             self.settings_page: widgets.settingBtn,
@@ -1658,6 +1585,11 @@ class MainWindow(QMainWindow):
         返回值：无。
         副作用：可能通过 RPC shutdown 或进程 kill 结束 aria2c.exe。
         """
+        if not self._runtime_disposing:
+            from modules.settings_pages.settings_leave_guard import confirm_main_window_leave
+            if not confirm_main_window_leave(self):
+                event.ignore()
+                return
         if not self.runtime and self.cleanup_feature.active:
             event.ignore()
             self.cleanup_feature.shutdown(self.close)
@@ -1817,8 +1749,6 @@ class MainWindow(QMainWindow):
             blockers.append("软件更新任务仍在运行")
         if pending_downloads:
             blockers.append("下载等待队列仍有任务")
-        if self.runtime is None and self.capture_service is not None and self.capture_service.is_busy:
-            blockers.append("抓包任务或环境检测仍在运行")
         return blockers
 
     def prepare_for_runtime_dispose(self):
@@ -1831,8 +1761,6 @@ class MainWindow(QMainWindow):
         self.cleanup_feature.dispose()
         self._page_idle_reclaimer.stop_all()
         self._stop_window_control_hotkeys()
-        if self.packet_capture_page is not None:
-            self.packet_capture_page.dispose()
         if self.settings_window is not None: self.settings_window.hide()
         self.hide()
         global widgets
@@ -1843,8 +1771,6 @@ class MainWindow(QMainWindow):
         self.settings_page = None
         self.settings_window = None
         self.quick_settings_page = None
-        self.packet_capture_page = None
-        self.packet_capture_btn = None
         self.ui = None
 
     # 鼠标点击事件

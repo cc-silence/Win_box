@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import {STORAGE_BUDGET,STORAGE_RESERVE} from "./storage_budget.mjs";
 export function versionKey(version) {
   const m = /^(\d+(?:\.\d+){1,3})(?:[_-](dev|alpha|beta|rc)(?:[._-]?(\d+))?)?$/.exec(version);
   if (!m || version.length > 64) throw new Error("Invalid WinBox version");
@@ -25,7 +26,7 @@ export function verifyEnvelope(buffer,publicKey) {
 export function checkCapacity(current,added) {
   if(!Number.isSafeInteger(current)||!Number.isSafeInteger(added)||current<0||added<0)
     throw new Error("Invalid storage inventory");
-  if(current+added+65536>1024**3)throw new Error("WinBox storage budget (1 GiB) exceeded");
+  if(current+added+STORAGE_RESERVE>STORAGE_BUDGET)throw new Error("WinBox storage budget (1 GB) exceeded");
 }
 export function checkUpgrade(previous,next) {
   const comparison=compareVersions(next.version,previous.version);
@@ -35,4 +36,13 @@ export function checkUpgrade(previous,next) {
     throw new Error("Resource batch already published with different content");
   if(comparison===0 && previous.sha256!==next.sha256)
     throw new Error("Version already published with different bytes; increment APP_VERSION");
+}
+
+// Reuse single-PUT immutable objects only when size and content ETag both match.
+// Unknown or multipart ETags always require the full SHA256 read-back path.
+export function sameImmutableObject(item, remote, md5) {
+  if (!remote || !/^[a-f0-9]{32}$/.test(md5) || !/^[a-f0-9]{64}$/.test(item.sha256)) return false;
+  if (item.key !== 'blobs/'+item.sha256+'.z' && item.key !== 'catalog/'+item.sha256+'.json') return false;
+  return remote.Key === item.key && Number.isSafeInteger(item.size) && item.size >= 0 &&
+    remote.Size === item.size && remote.ETag === '\"'+md5+'\"';
 }

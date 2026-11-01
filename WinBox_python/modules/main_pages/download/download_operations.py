@@ -352,6 +352,7 @@ class DownloadOperationsCoordinator:
                     write_catalog_metadata(target_path, check_result)
                 row_data["progress_percent"] = 100.0
                 page._set_status(row_data, STATUS_EXISTING_FILE)
+                page._signature_controller.start(row_data, [target_path])
                 page._append_info(f"{name}：检测到已经有下载好的文件，跳过重复下载 -> {target_path}", level="success")
                 return
 
@@ -523,6 +524,9 @@ class DownloadOperationsCoordinator:
                         return
                 row_data["progress_percent"] = 100.0
                 page._set_status(row_data, STATUS_DONE)
+                page._signature_controller.start(
+                    row_data, [download_dir / item["filename"] for item in downloads]
+                )
                 page._append_info(
                     f"{name}：全部 {len(downloads)} 个文件下载完成。",
                     level="success",

@@ -31,7 +31,9 @@ def prepare(root,payload,previous,base_sha,scripts,notes,key,public):
     if not changed:return None
     timestamp=datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds")
     catalog=dict(previous,files=sorted(files.values(),key=lambda item:item["path"]),resource_revision=revision)
-    catalog["retired"]=[path for path in previous.get("retired",[]) if path not in files]
+    catalog['retired']=[]
+    catalog['retired_candidates']=sorted((set(previous.get('retired',[]))|set(previous.get('retired_candidates',[])))-files.keys())
+    catalog['retired_hashes']={path:sha for path,sha in previous.get('retired_hashes',{}).items() if path in catalog['retired_candidates']}
     from scripts.app_update_notes import clean_history
     catalog["history"]=clean_history(previous["history"])+[{"version":payload["version"],"resource_revision":revision,"notes":notes,"published_at":timestamp}]
     data=canonical(catalog);sha=hashlib.sha256(data).hexdigest();catalog_path=folder/(sha+".json");catalog_path.write_bytes(data)
@@ -68,4 +70,9 @@ def publish(scripts,notes_file):
         return 0
     print(owner.run_tool(["node","r2_publish.mjs","publish",str(job)],timeout=1200))
     owner.verify_public(job)
+    from scripts.local_build_storage import finalize_local_publication
+    try:
+        print("Local temporary payload bytes reclaimed:", finalize_local_publication(owner.ROOT, job))
+    except (OSError, ValueError) as error:
+        print("Local temporary cleanup deferred:", type(error).__name__)
     return 0

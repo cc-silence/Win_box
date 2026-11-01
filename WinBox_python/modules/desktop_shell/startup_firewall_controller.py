@@ -5,7 +5,6 @@
 """
 
 import threading
-import time
 
 from PySide6.QtCore import QObject, Signal
 
@@ -31,7 +30,6 @@ class StartupFirewallController(QObject):
         self._lock = threading.Lock()
         self._active = False
         self._completed = False
-        self._ready = threading.Event()
         self._error = ""
 
     @property
@@ -50,26 +48,11 @@ class StartupFirewallController(QObject):
             if self._active or self._completed:
                 return False
             self._active = True
-            self._ready.clear()
             self._error = ""
         self.activity_changed.emit()
         threading.Thread(target=self._run_audit, daemon=True, name="WinBoxStartupFirewallAudit").start()
         return True
 
-    def wait_ready(self, cancel_event, timeout=180):
-        """后台登录等待审计完成，支持取消和超时。"""
-        self.start()
-        deadline = time.monotonic() + timeout
-        while True:
-            if cancel_event is not None and cancel_event.is_set():
-                raise InterruptedError("登录已取消")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("防火墙检查超时，尚未连接路由器；请检查管理员授权窗口后重试。")
-            if self._ready.wait(min(remaining, 0.1)):
-                break
-        if self._error:
-            raise OSError(self._error)
 
     def _run_audit(self):
         """执行平台审计并把结果转换为主线程可消费的信号。
@@ -96,6 +79,5 @@ class StartupFirewallController(QObject):
                 self._active = False
                 # UAC 取消或平台失败时允许同一进程后续再次尝试。
                 self._completed = completed
-                self._ready.set()
             self.finished.emit(completed, self._error)
             self.activity_changed.emit()

@@ -21,6 +21,7 @@ from modules.platform_services.system_architecture import (
 from modules.update_services.update_settings_manager import UpdateSettingsManager
 from modules.update_services.windows_update_package_metadata import (
     is_windows_monthly_update,
+    external_windows_package_candidate,
     read_catalog_metadata,
     target_for_software_name,
 )
@@ -58,6 +59,7 @@ class UpdatePackageScanner:
         self.update_settings_manager = update_settings_manager or UpdateSettingsManager()
         self.skipped_incomplete_downloads = []
         self.skipped_unverified_windows_packages = []
+        self.external_windows_packages = []
 
     def download_root(self):
         """返回统一下载/离线更新根目录。"""
@@ -96,6 +98,7 @@ class UpdatePackageScanner:
         records = []
         self.skipped_incomplete_downloads = []
         self.skipped_unverified_windows_packages = []
+        self.external_windows_packages = []
         for node in self.enabled_software_items():
             name = node.get("name", "")
             safe_name, renamed = safe_software_dir_name(name)
@@ -153,6 +156,7 @@ class UpdatePackageScanner:
         system_arch = current_system_architecture()
         result = {}
         self.skipped_unverified_windows_packages = []
+        self.external_windows_packages = []
         for software_id, node, directory in software_directories:
             if not software_id or not isinstance(node, dict):
                 continue
@@ -171,11 +175,10 @@ class UpdatePackageScanner:
         return result
 
     def _filter_windows_update_packages(self, node, packages):
-        """仅让已绑定 Catalog 元数据的 Windows 月度更新包进入更新流程。
+        """\u7b5b\u9009\u6708\u5ea6\u8865\u4e01\uff1a\u63a5\u53d7 Catalog \u786e\u8ba4\u5305\u6216\u6807\u51c6\u547d\u540d\u7684\u5916\u90e8 MSU\u3002
 
-        普通软件包不受影响。月度更新目录中的旧包、手动复制包或跨版本包没有
-        对应清单时会被排除，防止仅靠文件名和修改时间把错误补丁送入 DISM。
-        """
+        \u5916\u90e8\u5305\u4ec5\u4f5c\u4e3a\u5019\u9009\u663e\u793a\uff0c\u4e0d\u4f2a\u9020\u786e\u8ba4\u5355\uff1b\u5b89\u88c5\u524d\u518d\u68c0\u67e5\u5b8c\u6574\u6027\u548c\u672c\u673a\u7248\u672c\u3002
+        \u5df2\u6709\u786e\u8ba4\u5355\u635f\u574f\u6216\u76ee\u6807\u4e0d\u7b26\u65f6\u4ecd\u62d2\u7edd\uff0c\u4e0d\u964d\u7ea7\u4e3a\u5916\u90e8\u5305\u7ed5\u8fc7\u6821\u9a8c\u3002"""
         if not is_windows_monthly_update(node):
             return packages
         expected_target = target_for_software_name(node.get("name", ""))
@@ -185,6 +188,10 @@ class UpdatePackageScanner:
         for package in packages:
             if read_catalog_metadata(package, expected_target) is not None:
                 verified.append(package)
+                continue
+            if external_windows_package_candidate(package):
+                verified.append(package)
+                self.external_windows_packages.append({"name": node.get("name", ""), "package": package})
                 continue
             self.skipped_unverified_windows_packages.append({
                 "name": str(node.get("name", "Windows 月度更新") or "Windows 月度更新"),

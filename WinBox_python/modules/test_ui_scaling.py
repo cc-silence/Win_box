@@ -127,31 +127,20 @@ class PageGeometryTests(unittest.TestCase):
         cls.app = test_application()
 
     def test_page_geometry(self):
-        from PySide6.QtWidgets import QVBoxLayout, QCheckBox, QTabWidget
+        from PySide6.QtWidgets import QVBoxLayout, QCheckBox
         from modules.common_widgets.grouped_launcher_grid import GroupedLauncherGrid, GroupedLauncherTile
-        from modules.main_pages.packet_capture.vertical_tab_bar import VerticalTextTabBar
-        from modules.main_pages.packet_capture.openwrt.access_point_table import AccessPointTable
         from modules.main_pages.base_page_styles import light_base_page_stylesheet, dark_base_page_stylesheet, inject_font_points, font_points
         from modules.dialog_theme import combo_popup_stylesheet
         root = QWidget()
         layout = QVBoxLayout(root)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
-        tabs = QTabWidget(root)
-        tabs.setTabPosition(QTabWidget.West)
-        tabs.setObjectName("captureModeTabs")
-        tabs.setTabBar(VerticalTextTabBar(tabs))
-        tabs.addTab(QWidget(), "路由器抓包")
-        tabs.addTab(QWidget(), "设置")
-        table = AccessPointTable(root)
-        changes = []
-        table.columnWidthsChanged.connect(changes.append)
         check = QCheckBox("任务完成后打开结果目录", root)
         check.setChecked(True)
         grid = GroupedLauncherGrid(root)
         grid.set_nodes([{"id": str(i), "kind": "item", "name": text} for i, text in enumerate(
             ("更改计算机名称", "清理虚拟机磁盘空间", "Cloudflares 一键优选 IP"))])
-        for widget in (tabs, table, check, grid):
+        for widget in (check, grid):
             layout.addWidget(widget)
         UiScaleManager().register_layout_tree(root)
         root.resize(1450, 850)
@@ -164,17 +153,9 @@ class PageGeometryTests(unittest.TestCase):
                 scale.apply_application_font(self.app)
                 scale.apply_bound_metrics(root)
                 base = light_base_page_stylesheet("", scale) if light else dark_base_page_stylesheet(scale)
-                path = Path(__file__).resolve().parents[1] / "themes" / "page_partials" / ("packet_capture_light.qss" if light else "packet_capture_dark.qss")
-                root.setStyleSheet(base + inject_font_points(path.read_text(encoding="utf-8"), *font_points(scale), scale) + scale.scale_stylesheet(combo_popup_stylesheet(light)))
-                tabs.tabBar().refresh_scale()
-                table.refresh_scale()
+                root.setStyleSheet(base + scale.scale_stylesheet(combo_popup_stylesheet(light)))
                 grid.refresh_scale()
                 self.app.processEvents()
-                for index in range(tabs.count()):
-                    bar = tabs.tabBar()
-                    self.assertGreaterEqual(bar.tabRect(index).height(), len(bar.tabText(index)) * bar.fontMetrics().height())
-                header = table.horizontalHeader()
-                self.assertGreaterEqual(header.height(), header.fontMetrics().height() + scale.px(8))
                 self.assertEqual(layout.spacing(), scale.px(8))
                 option = QStyleOptionButton()
                 check.initStyleOption(option)
@@ -188,7 +169,6 @@ class PageGeometryTests(unittest.TestCase):
                 root.grab()
                 if light and level == 175 and os.environ.get("WINBOX_GEOMETRY_SCREENSHOT"):
                     root.grab().save(os.environ["WINBOX_GEOMETRY_SCREENSHOT"])
-        self.assertEqual(changes, [])
         root.close()
         root.deleteLater()
 
@@ -264,22 +244,6 @@ class PageGeometryTests(unittest.TestCase):
             page.deleteLater()
             owner.deleteLater()
 
-    def test_header_widths_keep_logical_units(self):
-        from modules.main_pages.packet_capture.openwrt.access_point_table import AccessPointTable
-        root = QWidget()
-        UiScaleManager(175).publish(root)
-        table = AccessPointTable(root)
-        table.refresh_scale()
-        table.setColumnWidth(2, 350)
-        saved = table.column_widths()
-        self.assertEqual(saved[2], 200)
-        restored = AccessPointTable(root)
-        restored.set_column_widths(saved)
-        restored.refresh_scale()
-        self.assertEqual(restored.columnWidth(2), 350)
-        restored.set_column_widths(saved)
-        self.assertEqual(restored.columnWidth(2), 350)
-        root.deleteLater()
 
 
 class SettingsScaleTests(unittest.TestCase):

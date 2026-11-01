@@ -123,30 +123,8 @@ class JsonPairTests(unittest.TestCase):
                 self.pair.write_json({"v": 1})
 
 
-class StorageHintTests(unittest.TestCase):
-    """storage_hint：拆分模式报双目录，老单文件模式报实际路径。"""
 
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="storage-hint-"))
-        self.addCleanup(lambda: shutil.rmtree(self.root, ignore_errors=True))
 
-    def test_split_mode_reports_both_dirs(self):
-        from modules.config_services import capture_settings_manager as manager_module
-        from modules.config_services.capture_settings_manager import CaptureSettingsManager
-        env = patch.dict(os.environ, {"WINBOX_USER_CONFIG_DIR": str(self.root / "appdata")})
-        env.start()
-        self.addCleanup(env.stop)
-        mirror_patch = patch.object(manager_module, "CAPTURE_MIRROR_DIR", self.root / "mirror")
-        mirror_patch.start()
-        self.addCleanup(mirror_patch.stop)
-        hint = CaptureSettingsManager().storage_hint()
-        self.assertIn(str(self.root / "appdata" / "capture"), hint)
-        self.assertIn(str(self.root / "mirror"), hint)
-
-    def test_legacy_mode_reports_real_path(self):
-        from modules.config_services.capture_settings_manager import CaptureSettingsManager
-        target = self.root / "manual.json"
-        self.assertEqual(CaptureSettingsManager(target).storage_hint(), str(target))
 
 
 if __name__ == "__main__":

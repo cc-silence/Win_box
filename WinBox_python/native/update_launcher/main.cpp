@@ -71,6 +71,8 @@ struct Window {
     }
 };
 static std::wstring phase(const std::string &name) {
+    if(name=="archiving")return L"\u6b63\u5728\u538b\u7f29\u5230\u684c\u9762\u2026";
+    if(name=="archive_checking")return L"\u6b63\u5728\u6821\u9a8c\u538b\u7f29\u5305\u2026";
     if(name=="waiting")return L"\u6b63\u5728\u7b49\u5f85 WinBox \u9000\u51fa\u2026";
     if(name=="checking")return L"\u6b63\u5728\u6838\u5bf9\u66f4\u65b0\u2026";
     if(name=="backup")return L"\u6b63\u5728\u5907\u4efd\u7a0b\u5e8f\u548c\u7528\u6237\u914d\u7f6e\u2026";

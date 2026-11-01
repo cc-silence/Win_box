@@ -79,7 +79,19 @@ def artifacts(archive, folder, payload, previous=None):
             entries.append(entry); objects[blob_sha]={"path":str(target),"key":"blobs/"+blob_sha+".z","sha256":blob_sha,"size":target.stat().st_size}
     if not entries: raise ValueError("Archive has no managed program files")
     current={e["path"] for e in entries}
-    retired=(set(previous.get("retired",[]))|{e["path"] for e in previous.get("files",[])})-current
+    retired=(set(previous.get("retired",[]))|set(previous.get('retired_candidates',[]))|{e["path"] for e in previous.get("files",[])})-current
+    seed_path=Path(__file__).with_name('retired_official_files.json')
+    seed=json.loads(seed_path.read_text(encoding='utf-8'))
+    if seed.get('schema')!=1 or not isinstance(seed.get('files'),dict):raise ValueError('Invalid historical retirement inventory')
+    from modules.app_update_services.catalog import digest
+    digest(seed['source_archive_sha256'])
+    retired_hashes={}
+    for path,sha in seed['files'].items():
+        managed_path(path);digest(sha)
+        if path in retired:retired_hashes[path]=sha
+    retired_hashes.update(previous.get('retired_hashes',{}))
+    retired_hashes.update({e['path']:e['sha256'] for e in previous.get('files',[]) if e['path'] in retired})
+    retired_hashes={path:sha for path,sha in retired_hashes.items() if path in retired}
     from scripts.app_update_notes import clean_history
     history=clean_history(previous.get("history",[]))
     record={k:payload[k] for k in ("version","notes","published_at")}
@@ -95,7 +107,7 @@ def artifacts(archive, folder, payload, previous=None):
         if not any(m["version"]==payload["version"] and m["file"]==name for m in migrations):
             migrations.append({"version":payload["version"],"file":name,"defaults":values})
     catalog={"schema":1,"version":payload["version"],"resource_revision":payload.get("resource_revision",0),"files":sorted(entries,key=lambda e:e["path"]),
-             "retired":sorted(retired),"history":history,"migrations":migrations}
+             "retired":[],"retired_candidates":sorted(retired),"retired_hashes":retired_hashes,"history":history,"migrations":migrations}
     data=canonical(catalog)
     if len(data)>MAX_CATALOG_BYTES: raise ValueError("Release catalog exceeds history limit")
     sha=hashlib.sha256(data).hexdigest(); path=folder/(sha+".json"); path.write_bytes(data)

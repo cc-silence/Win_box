@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "enabled": true,
+  "manifest_url": "https://winbox-updates.winbox-update-gateway.workers.dev/manifest",
+  "network_mode": "auto"
+}

@@ -2,7 +2,7 @@
 
 import gc
 
-from PySide6.QtCore import QObject, QTimer, Qt
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmapCache
 from PySide6.QtWidgets import QApplication
 
@@ -53,6 +53,8 @@ class QuickLauncherFeature(ResidentFeature):
 
 class ResidentRuntime(QObject):
     """管理常驻功能、后台服务和可释放的 MainWindow。"""
+    activityChanged = Signal()
+
     def __init__(self, main_window_factory, parent=None):
         super().__init__(parent)
         self._main_window_factory = main_window_factory
@@ -65,8 +67,6 @@ class ResidentRuntime(QObject):
         # 下载和版本检测只服务完整主界面；纯快捷命令后台模式不应为它们加载对象和缓存。
         self._download_service = None
         self._version_checker = None
-        # 抓包页面可以被待机释放，但抓包会话必须继续存在，因此服务由运行时按需持有。
-        self._capture_service = None
         from modules.display_privacy import DisplayPrivacy
         self.display_privacy = DisplayPrivacy(self)
         self._log_export_service = None
@@ -74,7 +74,6 @@ class ResidentRuntime(QObject):
         self.cache_maintenance = CacheMaintenance(self)
         self.cache_maintenance.activityChanged.connect(self._cache_activity_changed)
         self._cache_startup_started = False
-        self._cache_exit_started = False
         # 防火墙审计属于进程级后台任务，不应由会被待机释放的 MainWindow 持有。
         self._startup_firewall_controller = StartupFirewallController(self)
         self._startup_firewall_controller.activity_changed.connect(self.notify_activity_changed)
@@ -104,21 +103,6 @@ class ResidentRuntime(QObject):
             self._version_checker = VersionChecker(self.config_manager, self)
             self._version_checker.activityChanged.connect(self.notify_activity_changed)
         return self._version_checker
-    @property
-    def capture_service(self):
-        """按需创建抓包常驻服务，页面销毁或托盘隐藏不会结束抓包会话。"""
-        if self._capture_service is None:
-            from modules.capture_services.capture_service import CaptureService
-            self._capture_service = CaptureService(self)
-            from modules.error_log_bridge import connect_capture_errors
-            connect_capture_errors(self._capture_service)
-            self._capture_service.network_ready = self._startup_firewall_controller.wait_ready
-            self._capture_service.activityChanged.connect(self.notify_activity_changed)
-            self._capture_service.openwrtSnapshotChanged.connect(self.display_privacy.register_snapshot)
-            self._capture_service.router_signals.snapshotChanged.connect(self.display_privacy.register_snapshot)
-            self.display_privacy.register_snapshot(self._capture_service.openwrt_snapshot)
-            self.display_privacy.register_snapshot(self._capture_service.router_signals.snapshot)
-        return self._capture_service
     @property
     def log_export_service(self):
         if self._log_export_service is None:
@@ -259,6 +243,7 @@ class ResidentRuntime(QObject):
         # 用户主动选择托盘时独立常驻，不依赖快捷命令功能是否开启。
         self.notify_activity_finished()
     def notify_activity_finished(self):
+        self.activityChanged.emit()
         if not self._memory_optimization_enabled():
             self._timer.stop()
             return
@@ -268,11 +253,7 @@ class ResidentRuntime(QObject):
         if self.main_window.isVisible():
             self._timer.stop()
             return
-        capture_busy = bool(self._capture_service is not None and
-                            (self._capture_service.is_busy or self._capture_service.router_terminal.active))
-        if not self.has_features() and not capture_busy and not getattr(self, "_tray_resident_requested", False):
-            # 抓包是唯一临时后台活动时，任务结束后应恢复“无常驻功能则退出”的约定，
-            # 不能留下用户无法从任务状态理解的空托盘进程。
+        if not self.has_features() and not getattr(self, "_tray_resident_requested", False):
             self.exit_application()
             return
         blockers = self.idle_blockers()
@@ -312,7 +293,7 @@ class ResidentRuntime(QObject):
     def is_busy(self):
         return bool(self.idle_blockers())
 
-    def idle_blockers(self):
+    def idle_blockers(self, include_app_update=True):
         """返回当前阻止主窗口页面释放的后台活动说明。
 
         返回值：字符串列表；空列表表示当前没有阻塞项。
@@ -334,14 +315,11 @@ class ResidentRuntime(QObject):
         if self._version_checker is not None and self._version_checker.is_busy:
             blockers.append("版本检测仍在运行")
         updates = getattr(self, "app_updates", None)
-        if updates is not None and (updates.active or updates.dialog is not None):
+        if include_app_update and updates is not None and (updates.active or updates.dialog is not None
+                or bool(getattr(getattr(updates, "auto_archive", None), "active", False))):
             blockers.append("\u6b63\u5728\u68c0\u67e5 WinBox \u66f4\u65b0\u6216\u663e\u793a\u66f4\u65b0\u63d0\u793a")
         if self._startup_firewall_controller.active:
             blockers.append("启动防火墙审计仍在运行")
-        if self._capture_service is not None and self._capture_service.is_busy:
-            blockers.append("抓包任务或环境检测仍在运行")
-        if self._capture_service is not None and self._capture_service.router_terminal.active:
-            blockers.append("路由器终端会话仍在运行")
         if self.main_window is not None:
             detailed = getattr(self.main_window, "memory_cleanup_blockers", None)
             if callable(detailed):
@@ -376,6 +354,9 @@ class ResidentRuntime(QObject):
 
     def exit_application(self):
         if self._exiting: return
+        from modules.settings_pages.settings_leave_guard import confirm_main_window_leave
+        if not confirm_main_window_leave(self.main_window):
+            return
         self._exiting = True; self._timer.stop()
         if getattr(self, "app_updates", None) is not None:
             self.app_updates.stop()
@@ -387,13 +368,10 @@ class ResidentRuntime(QObject):
             self._log_export_service.cancel()
         if self._download_service is not None:
             self._download_service.stop()
-        if self._capture_service is not None:
-            self._capture_service.activityChanged.connect(self._finish_exit)
-            self._capture_service.shutdown()
         self._finish_exit()
 
     def _finish_exit(self):
-        """抓包任务完成取消清理后再结束事件循环。"""
+        """后台任务收尾后结束事件循环。"""
         if getattr(self, "app_updates", None) is not None and self.app_updates.active:
             self._app_update_exit_waiting = True
             return
@@ -403,15 +381,6 @@ class ResidentRuntime(QObject):
         if self._log_export_service is not None and self._log_export_service.active:
             return
         if self.cache_maintenance.active:
-            return
-        if self._capture_service is not None and self._capture_service.is_busy:
-            return
-        if not self._cache_exit_started:
-            from modules.capture_services.local_cache_cleanup import capture_cache_roots, cleanup_capture_caches
-            self._cache_exit_started = True
-            roots = capture_cache_roots()
-            self.cache_maintenance.start(lambda cancel: cleanup_capture_caches(
-                roots, cancel, self.cache_maintenance.warning.emit))
             return
         self.tray_controller.close()
         if self.main_window: self.main_window.prepare_for_runtime_dispose(); self.main_window.deleteLater(); self.main_window = None

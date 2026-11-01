@@ -89,37 +89,38 @@ class PublisherTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"content hash"):
             compress_stream(io.BytesIO(b"same bytes"),folder)
 
-    def test_public_verification_uses_signed_manifest_and_explicit_route(self):
+    def test_public_verification_uses_signed_storage_and_anonymous_download(self):
+        import hashlib
         from modules.network_policy import NetworkChannel, CHANNEL_DIRECT
-        job = publish.prepare(self.descriptor, self.notes)
-        metadata = json.loads(job.read_text(encoding="utf-8"))
-        response = MagicMock()
-        response.status_code = 200
-        catalog_object = next(item for item in metadata["objects"] if item["key"].startswith("catalog/"))
-        response.iter_content.side_effect = [[Path(metadata["manifest"]).read_bytes()], [Path(catalog_object["path"]).read_bytes()]]
-        session = MagicMock()
-        session.__enter__.return_value = session
-        session.get.return_value.__enter__.return_value = response
-        with patch("requests.Session", return_value=session), patch("modules.network_policy.allowed_channels",
-                return_value=[NetworkChannel(CHANNEL_DIRECT, "fixture")]):
+        job=publish.prepare(self.descriptor,self.notes);metadata=json.loads(job.read_text(encoding='utf-8'))
+        raw=Path(metadata['manifest']).read_bytes();payload=json.loads(raw)['payload']
+        catalog=next(item for item in metadata['objects'] if item['key'].startswith('catalog/'))
+        head=MagicMock(status_code=200,headers={'Content-Length':str(metadata['size'])})
+        ranged=MagicMock(status_code=206,headers={'Content-Range':'bytes 0-63/'+str(metadata['size'])})
+        ranged.iter_content.return_value=[b'PK'+b'x'*62]
+        response=MagicMock(status_code=200);response.iter_content.return_value=[Path(catalog['path']).read_bytes()]
+        session=MagicMock();session.__enter__.return_value=session
+        session.head.return_value.__enter__.return_value=head
+        session.get.side_effect=[MagicMock(__enter__=MagicMock(return_value=ranged)),MagicMock(__enter__=MagicMock(return_value=response))]
+        with patch.object(publish,'read_previous',return_value=(payload,None,hashlib.sha256(raw).hexdigest())), \
+             patch('requests.Session',return_value=session), \
+             patch('modules.platform_services.app_update_access.read_code',side_effect=AssertionError('Testing credential must not be read')), \
+             patch('modules.network_policy.allowed_channels',return_value=[NetworkChannel(CHANNEL_DIRECT,'fixture')]):
             publish.verify_public(job)
         self.assertFalse(session.trust_env)
-        self.assertFalse(session.get.call_args.kwargs["allow_redirects"])
-        self.assertNotIn("verify", session.get.call_args.kwargs)
+        for call in session.get.call_args_list:
+            self.assertNotIn('X-WinBox-Test-Code',call.kwargs.get('headers',{}))
+            self.assertFalse(call.kwargs['allow_redirects'])
 
-    def test_public_verification_rejects_oversize_or_unsigned_response(self):
+    def test_public_verification_rejects_a_different_signed_storage_release(self):
         from modules.network_policy import NetworkChannel, CHANNEL_DIRECT
-        job = publish.prepare(self.descriptor, self.notes)
-        response = MagicMock()
-        response.status_code = 200
-        response.iter_content.return_value = [b"x" * 65537]
-        session = MagicMock()
-        session.__enter__.return_value = session
-        session.get.return_value.__enter__.return_value = response
-        with patch("requests.Session", return_value=session), patch("modules.network_policy.allowed_channels",
-                return_value=[NetworkChannel(CHANNEL_DIRECT, "fixture")]):
-            with self.assertRaisesRegex(ValueError, "size limit"):
+        job=publish.prepare(self.descriptor,self.notes)
+        with patch.object(publish,'read_previous',return_value=({},None,'0'*64)), \
+             patch('requests.Session') as sessions, \
+             patch('modules.network_policy.allowed_channels',return_value=[NetworkChannel(CHANNEL_DIRECT,'fixture')]):
+            with self.assertRaisesRegex(ValueError,'differs'):
                 publish.verify_public(job)
+            sessions.assert_not_called()
 
     def test_changed_archive_or_failed_report_cannot_publish(self):
         self.archive.write_bytes(b"tampered")

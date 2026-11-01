@@ -135,6 +135,7 @@ class DownloadTaskStatusCoordinator:
                     page._check_results.get(task.software_id, {}),
                 )
             page._set_status(row_data, STATUS_DONE)
+            page._signature_controller.start(row_data, [Path(task.save_dir) / task.filename])
             page._append_info(f"{name}：下载完成 -> {task.save_dir}", level="success")
             page._append_info("软件下载页面只负责下载，不会自动安装。后续请在更新页面执行更新。", level="warning")
         page.state_manager.remove(task.software_id)
@@ -191,6 +192,8 @@ class DownloadTaskStatusCoordinator:
                 if target_path and target_path.exists():
                     row_data["progress_percent"] = 100.0
                     page._set_status(row_data, STATUS_EXISTING_FILE)
+                    if not target_path.with_suffix(target_path.suffix + ".aria2").exists():
+                        page._signature_controller.start(row_data, [target_path])
                     page._append_info(
                         f"{task.software_name}：检测到已经有下载好的文件，跳过重复下载 -> {target_path}",
                         level="success",

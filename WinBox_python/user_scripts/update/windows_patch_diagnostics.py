@@ -54,3 +54,44 @@ def is_legacy_cab_msu(msu_path: Path) -> bool:
             return package_file.read(4) == b"MSCF"
     except OSError:
         return False
+
+def validate_external_package(path, expected, current_build, architecture, cancelled=lambda: False):
+    """\u6821\u9a8c\u5916\u90e8 MSU \u7684\u547d\u540d\u3001\u5b8c\u6574\u6027\u548c\u5f53\u524d\u7cfb\u7edf\uff0c\u6700\u7ec8\u9002\u7528\u6027\u4ea4\u7ed9 Windows\u3002"""
+    import hashlib
+    import re
+    match = re.fullmatch(
+        r"windows(?:10|11)\.0-(kb\d{6,8})-(x64|x86)(?:_([a-f0-9]{40}|[a-f0-9]{64}))?\.msu",
+        path.name, re.IGNORECASE)
+    if not match:
+        return False, "\u5916\u90e8\u8865\u4e01\u547d\u540d\u65e0\u6cd5\u8bc6\u522b\uff0c\u8bf7\u4fdd\u7559\u5fae\u8f6f\u539f\u59cb MSU \u6587\u4ef6\u540d"
+    if str(current_build) != expected["build"] or match[2].lower() != architecture:
+        return False, "\u5f53\u524d\u7cfb\u7edf\u7248\u672c\u3001\u66f4\u65b0\u9879\u6216\u8865\u4e01\u67b6\u6784\u4e0d\u5339\u914d"
+    try:
+        before = path.stat()
+        if path.with_name(path.name + ".aria2").exists():
+            return False, "\u5916\u90e8\u8865\u4e01\u5c1a\u672a\u4e0b\u8f7d\u5b8c\u6210"
+        fingerprint = match[3]
+        digest = hashlib.new("sha1" if fingerprint and len(fingerprint) == 40 else "sha256")
+        with path.open("rb") as stream:
+            header = stream.read(8)
+            if not (header.startswith(b"MSCF") or header == b"MSWIM\0\0\0"):
+                return False, "\u5916\u90e8\u8865\u4e01\u4e0d\u662f\u53ef\u8bc6\u522b\u7684 MSU \u6587\u4ef6"
+            if fingerprint:
+                digest.update(header)
+                while True:
+                    if cancelled():
+                        return False, "\u8865\u4e01\u6821\u9a8c\u5df2\u53d6\u6d88"
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+        if fingerprint and digest.hexdigest().casefold() != fingerprint.casefold():
+            return False, "\u5916\u90e8\u8865\u4e01\u5185\u5bb9\u4e0e\u6587\u4ef6\u540d\u6307\u7eb9\u4e0d\u7b26\uff0c\u53ef\u80fd\u4e0b\u8f7d\u4e0d\u5b8c\u6574\u6216\u5df2\u88ab\u4fee\u6539"
+        after = path.stat()
+        identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        if identity(before) != identity(after):
+            return False, "\u8865\u4e01\u5728\u6821\u9a8c\u671f\u95f4\u53d1\u751f\u53d8\u5316\uff0c\u8bf7\u91cd\u8bd5"
+    except OSError as error:
+        return False, f"\u65e0\u6cd5\u8bfb\u53d6\u5916\u90e8\u8865\u4e01\uff1a{error}"
+    return True, (f"\u5916\u90e8\u8865\u4e01 {match[1].upper()}\uff1a\u672c\u673a\u7248\u672c\u4e0e\u67b6\u6784\u68c0\u67e5\u901a\u8fc7\uff1b"
+                  "\u6700\u7ec8\u9002\u7528\u6027\u7531 Windows \u5b89\u88c5\u5668\u6821\u9a8c")

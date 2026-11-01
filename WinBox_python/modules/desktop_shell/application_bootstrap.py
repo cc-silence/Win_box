@@ -21,7 +21,6 @@ from modules.interaction_guards import install_interaction_guards
 
 
 SMOKE_TEST_ARG = "--smoke-test"
-SMOKE_TEST_CAPTURE_ARG = "--smoke-test-capture"
 SMOKE_TEST_SETTINGS_ARG = "--smoke-test-settings"
 
 
@@ -128,7 +127,7 @@ def run_desktop_application(main_window_factory, argv=None, background=False, ap
         runtime.app_updates.activityChanged.connect(lambda: runtime._finish_exit() if runtime._exiting and getattr(runtime, "_app_update_exit_waiting", False) else None)
         app.aboutToQuit.connect(runtime.app_updates.stop)
         runtime._startup_firewall_controller.finished.connect(
-            lambda success, error: runtime.app_updates.window_ready() if success else None)
+            lambda success, error: runtime.app_updates.window_ready(firewall_ready=success))
     runtime.start(background=background)
     return app.exec()
 
@@ -141,16 +140,10 @@ def _run_smoke_test(app, main_window_factory, argv):
     副作用：创建并立即释放主窗口及可选设置页，不写入用户配置。
     """
 
-    from modules.terminal_widgets.smoke_test import run_terminal_smoke
-    run_terminal_smoke(app)
     smoke_window = main_window_factory(None)
     if SMOKE_TEST_SETTINGS_ARG in argv:
         smoke_window.setupSettingsPage()
-    if SMOKE_TEST_CAPTURE_ARG in argv:
-        smoke_window.setupPacketCapturePage()
     app.processEvents()
     valid = smoke_window.ui is not None and not smoke_window.windowIcon().isNull()
-    if SMOKE_TEST_CAPTURE_ARG in argv:
-        valid = valid and smoke_window.packet_capture_page is not None
     smoke_window.close()
     return 0 if valid else 1

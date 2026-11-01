@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QTimer, Signal, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest, QNetworkReply
 from .manifest import MAX_MANIFEST_BYTES, https_url, verify_manifest, version_key
 from .trust import PUBLIC_KEY
+from .diagnostics import record, endpoint_host, exception_chain, begin_operation, route_identity
 
 
 class UpdateChecker(QObject):
@@ -60,6 +61,8 @@ class UpdateChecker(QObject):
         if self.active:
             self._manual = self._manual or manual
             return False
+        begin_operation('check',self.current_version)
+        record('check_started',manual=manual)
         self._manual = manual
         self._stopped = False
         self._stage = "manifest"
@@ -93,6 +96,8 @@ class UpdateChecker(QObject):
         """\u5728\u4e00\u4e2a\u603b\u8d85\u65f6\u5185\u6309\u516c\u5171\u7f51\u7edc\u7b56\u7565\u5c1d\u8bd5\u901a\u9053\u3002"""
         from urllib.parse import unquote, urlsplit
         channel = self._channels.pop(0)
+        self._diagnostic_route=channel.name
+        record('check_route',route=channel.name,route_id=route_identity(channel.proxy_url))
         if channel.proxy_url:
             try:
                 parsed = urlsplit(channel.proxy_url)
@@ -112,6 +117,7 @@ class UpdateChecker(QObject):
         self._request()
 
     def _request(self):
+        record('check_request',stage=self._stage,host=endpoint_host(self._url),deadline_s=self.TIMEOUT_MS/1000)
         request = QNetworkRequest(QUrl(self._url))
         request.setRawHeader(b"User-Agent", ("WinBox/" + self.current_version).encode("ascii"))
         request.setRawHeader(b"Accept", b"application/json")
@@ -144,6 +150,7 @@ class UpdateChecker(QObject):
         self._reply = None
         status = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
         error = reply.error()
+        record('check_response',stage=self._stage,status=status,qt_error=int(error),received=len(self._data))
         reply.deleteLater()
         if self._stopped:
             return
@@ -177,7 +184,8 @@ class UpdateChecker(QObject):
                         self.manifest_data = b""
                         self._finish()
                         return
-            except Exception:
+            except Exception as exc:
+                record('check_validation_failed',stage=self._stage,error_type=type(exc).__name__,chain=exception_chain(exc))
                 self._finish(error="\u66f4\u65b0\u4fe1\u606f\u6821\u9a8c\u5931\u8d25\uff0c\u5df2\u505c\u6b62\u4f7f\u7528\u5176\u4e0b\u8f7d\u5730\u5740\u3002")
             else:
                 if self._stage == "manifest" and release.catalog_url:
@@ -214,6 +222,7 @@ class UpdateChecker(QObject):
         self.activityChanged.emit()
 
     def _finish(self, release=None, error=""):
+        record('check_failed' if error else 'check_completed',stage=self._stage,error=error,version=release.version if release else '')
         manual = self._manual
         self._release()
         if error:

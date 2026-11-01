@@ -36,6 +36,7 @@ from PyInstaller.utils.win32.versioninfo import (
 SPEC_DIR = Path(SPECPATH)
 sys.path.insert(0, str(SPEC_DIR))
 from scripts.release_resources import filter_resource_toc
+from scripts.release_config import release_config_datas
 _tree = ast.parse((SPEC_DIR / "main.py").read_text(encoding="utf-8"))
 APP_VERSION = next(
     node.value.value
@@ -85,12 +86,11 @@ VERSION_INFO = VSVersionInfo(
 
 datas = [
     ('images', 'images'),
-    ('config', 'config'),
     ('themes', 'themes'),
     ('bin', 'bin'),
     ('user_scripts', 'user_scripts'),
     ('icon.ico', '.'),
-]
+] + release_config_datas(SPEC_DIR)
 
 excludes = [
     'tkinter',
@@ -132,15 +132,11 @@ script_host_hiddenimports = sorted(
 gui_a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[(str(SPEC_DIR / 'bin/router_terminal/winbox_terminal.dll'), 'bin/router_terminal')],
+    binaries=[],
     datas=datas,
     hiddenimports=[
         'py7zr',
-        'paramiko',
         'cryptography',
-        'bcrypt',
-        'nacl',
-        'invoke',
         'cffi',
     ],
     hookspath=[],
@@ -150,8 +146,7 @@ gui_a = Analysis(
     noarchive=False,
     optimize=0,
 )
-gui_a.datas = [entry for entry in filter_resource_toc(gui_a.datas)
-               if entry[0].replace('\\', '/') != 'bin/router_terminal/winbox_terminal.dll']
+gui_a.datas = filter_resource_toc(gui_a.datas)
 gui_a.binaries = filter_resource_toc(gui_a.binaries)
 gui_pyz = PYZ(gui_a.pure)
 gui_exe = EXE(

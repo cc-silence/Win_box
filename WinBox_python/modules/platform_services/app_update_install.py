@@ -51,7 +51,7 @@ def prepare_helper(root, stage):
             shutil.copy2(source,target)
 
 
-def launch_helper(root,stage,recover=False,appearance=None):
+def launch_helper(root,stage,recover=False,appearance=None,desktop_archive=None):
     """\u5c06\u5355\u6587\u4ef6\u66f4\u65b0\u5668\u590d\u5236\u5230\u6682\u5b58\u76ee\u5f55\uff0c\u907f\u514d\u9501\u4f4f\u73b0\u5f79\u7a0b\u5e8f\u3002"""
     root=Path(root).resolve(); stage=Path(stage).resolve()
     if not getattr(sys,"frozen",False) or Path(sys.executable).resolve()!=root/"WinBox.exe":
@@ -60,8 +60,16 @@ def launch_helper(root,stage,recover=False,appearance=None):
     source=root/"resources/WinBoxUpdater.exe"; target=stage/"WinBoxUpdater.exe"
     if not recover: prepare_helper(root,stage)
     if not target.is_file(): raise FileNotFoundError("Independent update helper is missing")
-    job=stage/"job.json"; atomic_json(job,{"parent_pid":os.getpid(),"recover":recover,"show_progress":True,"appearance":appearance or {}})
+    record={"parent_pid":os.getpid(),"recover":recover,"show_progress":True,"appearance":appearance or {}}
+    if desktop_archive is not None:
+        desktop=Path(desktop_archive)
+        if recover or not desktop.is_absolute() or not desktop.is_dir():
+            raise ValueError("Invalid desktop archive destination")
+        record["desktop_archive"]=str(desktop.resolve())
+    job=stage/"job.json"; atomic_json(job,record)
     env=os.environ.copy(); env["PYINSTALLER_RESET_ENVIRONMENT"]="1"
+    from modules.config_services.config_store import user_config_dir
+    env["WINBOX_USER_CONFIG_DIR"]=str(user_config_dir(root))
     args=[str(target),str(job)]
     if (stage/"WinBoxUpdateWorker.exe").is_file():
         look=appearance or {};args.extend([look.get("theme","dark.qss"),str(look.get("scale",100))])

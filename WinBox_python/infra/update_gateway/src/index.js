@@ -4,15 +4,6 @@ export default {
     const url = new URL(request.url);
     if (!["GET", "HEAD"].includes(request.method))
       return new Response("Method not allowed", {status: 405, headers: {Allow: "GET, HEAD"}});
-    const offlineManifest = /^\/offline\/(openwrt-(?:common|capture))\/manifest$/.exec(url.pathname);
-    if (offlineManifest) {
-      const object = await env.UPDATES.get("channel/" + offlineManifest[1] + ".json");
-      const headers = {"Cache-Control":"no-store", "X-Content-Type-Options":"nosniff", "Content-Type":"application/json; charset=utf-8"};
-      if (!object) return new Response("Not found", {status:404, headers});
-      if (object.size > 65536) return new Response("Invalid offline manifest", {status:503, headers});
-      const body = await object.text();
-      return new Response(request.method === "HEAD" ? null : body, {headers});
-    }
     if (url.pathname === "/manifest") {
       const code=request.headers.get("X-WinBox-Test-Code") || "";
       if (code) {
@@ -35,18 +26,12 @@ export default {
       return new Response(request.method==="HEAD" ? null : text,{status:200,headers});
     }
     let key;
-    if (/^\/offline\/openwrt-common\/files\/[a-f0-9]{64}\/WinBox_OpenWrt_Common_Offline_[0-9A-Za-z_-]+\.zip$/.test(url.pathname))
-      key = url.pathname.slice(1);
-    else if (/^\/offline\/openwrt-capture\/files\/[a-f0-9]{64}\/WinBox_OpenWrt_Capture_Offline_[0-9A-Za-z_-]+\.zip$/.test(url.pathname))
-      key = url.pathname.slice(1);
-    else if (/^\/offline\/openwrt-(?:common|capture)\/manifests\/[a-f0-9]{64}\.json$/.test(url.pathname))
-      key = url.pathname.slice(1);
-    else if (/^\/files\/[a-f0-9]{64}\/WinBox_v[0-9A-Za-z._-]+\.zip$/.test(url.pathname))
+    if (/^\/files\/[a-f0-9]{64}\/WinBox_v[0-9A-Za-z._-]+\.zip$/.test(url.pathname))
       key = url.pathname.slice(1);
     else if (/^\/(blobs\/[a-f0-9]{64}\.z|catalog\/[a-f0-9]{64}\.json)$/.test(url.pathname))
       key = url.pathname.slice(1);
     else return new Response("Not found", {status: 404});
-    const isFile = key.startsWith("files/") || /^offline\/openwrt-(?:common|capture)\/files\//.test(key);
+    const isFile = key.startsWith("files/");
     const ranged = isFile && request.method === "GET" && request.headers.has("Range");
     const options = ranged ? {range: request.headers} : {};
     const object = request.method === "HEAD"

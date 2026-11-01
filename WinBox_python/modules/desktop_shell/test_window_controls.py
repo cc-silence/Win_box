@@ -32,8 +32,8 @@ class Shell(MainWindow):
         config = ConfigParser()
         config.read_dict(ConfigManager.DEFAULTS)
         self.config_manager = SimpleNamespace(load=lambda: config)
-        r = SimpleNamespace(main_window=self, _exiting=False, _tray_resident_requested=False,
-            tray_controller=SimpleNamespace(available=True), _capture_service=None,
+        r = SimpleNamespace(main_window=self, _exiting=False, _tray_resident_requested=False, activityChanged=Mock(),
+            tray_controller=SimpleNamespace(available=True),
             _timer=Mock(), has_features=lambda: False, _memory_optimization_enabled=lambda: True,
             _startup_firewall_presenter=SimpleNamespace(show_for=Mock(), done=True),
             idle_blockers=lambda: [], _standby_cleanup_milliseconds=lambda: 30000, exit_application=Mock())

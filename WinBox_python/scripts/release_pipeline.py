@@ -18,7 +18,8 @@ def source_inventory(build):
     """返回构建输入的路径、大小和纳秒时间，用于检测构建期间的修改。"""
     result = {}
     for name in ("main.py", "WinBox.spec", "requirements-build.txt", "icon.ico",
-                 "modules", "scripts", "native/router_terminal", "native/update_launcher", *build.EDITABLE_RESOURCE_DIRS):
+                 "modules", "scripts", "native/update_launcher", "release_defaults",
+                 *(name for name in build.EDITABLE_RESOURCE_DIRS if name != "config")):
         base = build.ROOT_DIR / name
         for path in ([base] if base.is_file() else base.rglob("*")):
             relative = path.relative_to(build.ROOT_DIR)
@@ -101,7 +102,7 @@ def run(build, argv=None):
     """执行可观测发布流水线，返回退出码；阶段状态和完成标志写入独立 JSON。"""
     parser = argparse.ArgumentParser(description="Build, sanitize, smoke-test and CRC-verify a complete WinBox ZIP.")
     parser.add_argument("--clean", action="store_true", help="Discard PyInstaller analysis and binary caches.")
-    parser.add_argument("--verify-full", action="store_true", help="Also check settings/capture pages, LocalGPO self-test and sample scripts (network access).")
+    parser.add_argument("--verify-full", action="store_true", help="Also check settings pages, LocalGPO self-test and sample scripts (network access).")
     parser.add_argument("--compresslevel", type=int, choices=range(1, 10), default=9,
                         help="ZIP compression level (1-9).")
     args = parser.parse_args(argv)
@@ -186,12 +187,11 @@ def run(build, argv=None):
             phase(action.__name__, action)
         state["frozen_modules"] = phase("frozen_source_identity", lambda: verify_frozen_sources(build))
         phase("gui_smoke", lambda: build.verify_gui_smoke_test(args.verify_full))
-        phase("ssh_smoke", build.verify_packaged_ssh_dependencies)
         phase("script_host", lambda: build.verify_script_host(args.verify_full))
         if args.verify_full:
             phase("local_gpo_self_test", build.verify_local_gpo_hidden_entry)
         # 验证放在烟测后，防止启动迁移意外污染最终交付配置。
-        for action in (build.verify_required_paths, build.verify_config_script_references,
+        for action in (build.verify_release_default_config, build.verify_required_paths, build.verify_config_script_references,
                        build.verify_config_resource_references, build.verify_network_bat_curl_usage):
             phase(action.__name__, action)
         if phase("source_recheck", lambda: source_inventory(build)) != inputs:

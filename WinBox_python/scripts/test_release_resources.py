@@ -10,14 +10,15 @@ from scripts.release_resources import filter_resource_toc, is_removed_crack_reso
 
 class ReleaseResourceTests(unittest.TestCase):
     def test_toc_excludes_entire_engine_scripts_and_cracking_configs(self):
-        forbidden = ["bin/hashcat", "bin/hashcat/hashcat.exe", "resources/BIN/HASHCAT/OpenCL/kernel.cl",
+        forbidden = ["config/capture/openwrt_settings.json", "config/capture_settings.json",
+                     "bin/router_terminal/winbox_terminal.dll", "bin/openwrt_signal/catalog.json","bin/hashcat", "bin/hashcat/hashcat.exe", "resources/BIN/HASHCAT/OpenCL/kernel.cl",
                      "WinBox/bin/hashcat/modules/module_22000.dll", "config/capture/crack_ui.json",
                      "config/capture_settings.crack-state.json",
                      "user_scripts/download_link/python/\u4e0b\u8f7d_hashcat.py",
                      "user_scripts/download_link/python/__pycache__/\u4e0b\u8f7d_hashcat.cpython-310.pyc",
                      "user_scripts/update/hashcat_\u66f4\u65b0.bat"]
         retained = ["bin/crack_password.txt", "bin/other/hashcat.exe", "bin/hashcat-other/tool",
-                    "config/capture/openwrt_settings.json", "config/capture_settings.json",
+
                     "user_scripts/update/other.bat", "captures/target.22000", "captures/target.hccapx"]
         self.assertTrue(all(is_removed_crack_resource(p) for p in forbidden))
         self.assertTrue(all(not is_removed_crack_resource(p) for p in retained))

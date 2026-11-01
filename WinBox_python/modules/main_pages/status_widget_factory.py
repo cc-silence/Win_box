@@ -153,6 +153,11 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
     layout.setContentsMargins(4, 4, 4, 4)
     layout.setSpacing(4)
     mini_sz = mini_button_scale(scale_manager)
+    signature = row_data.get("_download_signature")
+    if status in (STATUS_DONE, STATUS_EXISTING_FILE) and signature:
+        label = status_label(signature["text"], signature["theme"], container, mini_sz)
+        label.setToolTip(signature["detail"])
+        layout.addWidget(label, 1)
 
     if status == STATUS_DOWNLOADING:
         progress = QProgressBar(container)
@@ -199,7 +204,8 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         return container
 
     if status == STATUS_EXISTING_FILE:
-        layout.addWidget(status_label("已存在文件", status, container, mini_sz))
+        if not row_data.get("_download_signature"):
+            layout.addWidget(status_label("已存在文件", status, container, mini_sz))
         open_dir_btn = SweepButton("打开下载目录", table)
         open_dir_btn.setObjectName("downloadStatusActionButton")
         open_dir_btn.setCursor(Qt.PointingHandCursor)

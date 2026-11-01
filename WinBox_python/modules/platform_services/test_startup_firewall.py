@@ -4,7 +4,6 @@ os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 import sys
 import unittest
 from pathlib import Path
-from threading import Event
 from unittest.mock import Mock, patch
 from PySide6.QtCore import QObject, Signal, Qt
 from PySide6.QtWidgets import QApplication, QWidget
@@ -108,19 +107,6 @@ class FastAuditTests(unittest.TestCase):
 class StartupUiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
-    def test_login_waits_for_audit_and_reuses_completion(self):
-        c=StartupFirewallController()
-        with patch('modules.desktop_shell.startup_firewall_controller.ensure_startup_firewall_rules',return_value=['ok']) as ensure:
-            c.wait_ready(Event(),2);c.wait_ready(Event(),2)
-            self.assertEqual(ensure.call_count,1)
-    def test_audit_failure_prevents_network_start(self):
-        c=StartupFirewallController()
-        with patch('modules.desktop_shell.startup_firewall_controller.ensure_startup_firewall_rules',return_value=['添加失败']):
-            with self.assertRaises(OSError):c.wait_ready(Event(),2)
-    def test_wait_is_cancellable_and_bounded(self):
-        c=StartupFirewallController();c.start=Mock();event=Event();event.set()
-        with self.assertRaises(InterruptedError):c.wait_ready(event)
-        with self.assertRaises(TimeoutError):c.wait_ready(Event(),.01)
     def test_modal_window_cannot_be_dismissed_during_check(self):
         class Fake(QObject):
             finished=Signal(bool,str)

@@ -77,8 +77,8 @@ class SoftwareItemDialogVisibilityController:
         set_layout_visible(dialog.process_names_row, process_enabled)
 
         signature_enabled = dialog.verify_signature_check.isChecked()
-        dialog.signature_publisher_input.setEnabled(signature_enabled)
-        set_layout_visible(dialog.signature_publisher_row, signature_enabled)
+        dialog.signature_publisher_input.setEnabled(False)
+        set_layout_visible(dialog.signature_publisher_row, False)
 
         backup_enabled = dialog.backup_enabled_check.isChecked()
         dialog.config_keep_paths_input.setEnabled(backup_enabled)

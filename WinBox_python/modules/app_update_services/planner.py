@@ -85,11 +85,14 @@ def make_plan(root,catalog,cancel=lambda:False,cache=None):
                       (item["path"] not in old and item["path"].split("/")[0] in {"user_scripts","images","themes"})):
             conflicts.append(item["path"]); continue
         changes.append(dict(item,before=local))
-    for relative in catalog.get("retired",[]):
+    for relative in dict.fromkeys(catalog.get("retired",[])+catalog.get("retired_candidates",[])):
+        expected=old.get(relative) or catalog.get('retired_hashes',{}).get(relative)
+        if expected is None:
+            continue
         target=safe_target(root,relative)
         if target.is_file():
             local=cache.digest(target,cancel) if cache else sha256_file(target,cancel)
-            if old.get(relative)!=local: conflicts.append(relative)
+            if expected!=local: conflicts.append(relative)
             else: removed.append({"path":relative,"before":local})
     return {"files":changes,"removed":removed,"conflicts":conflicts,"unchanged":unchanged,
             "download_bytes":sum(item["blob_size"] for item in changes),"version":catalog["version"]}

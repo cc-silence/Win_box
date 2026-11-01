@@ -157,6 +157,45 @@ def prepare(descriptor_path, notes_file, previous=None, base_sha256=None):
 
 
 
+def verify_preview_public(job,channels):
+    """\u5185\u6d4b\u7248\u4ece\u5b58\u50a8\u7aef\u9a8c\u7b7e\uff0c\u533f\u540d\u6838\u5bf9\u516c\u5f00\u76ee\u5f55\u548c\u5b8c\u6574\u5305\uff0c\u4e0d\u8bfb\u53d6\u5ba2\u6237\u7aef\u5185\u6d4b\u7801\u3002"""
+    import requests,hashlib
+    from modules.app_update_services.trust import PUBLIC_KEY
+    from modules.app_update_services.catalog import parse_catalog
+    raw=Path(job['manifest']).read_bytes()
+    release=verify_manifest(raw,PUBLIC_KEY)
+    remote,_,fingerprint=read_previous()
+    if remote!=json.loads(raw)['payload'] or fingerprint!=hashlib.sha256(raw).hexdigest():
+        raise ValueError('Signed storage channel differs from the prepared publication')
+    if (release.sha256,release.size)!=(job['sha256'],job['size']):raise ValueError('Package identity differs from the signed release')
+    last=None
+    for channel in channels:
+        try:
+            with requests.Session() as session:
+                session.trust_env=False
+                proxies={'http':channel.proxy_url,'https':channel.proxy_url} if channel.proxy_url else {}
+                with session.head(release.url,proxies=proxies,timeout=(5,15),allow_redirects=False) as response:
+                    if response.status_code!=200 or int(response.headers.get('Content-Length',-1))!=release.size:
+                        raise ValueError('Anonymous package HEAD verification failed')
+                with session.get(release.url,headers={'Range':'bytes=0-63'},proxies=proxies,timeout=(5,20),stream=True,allow_redirects=False) as response:
+                    if response.status_code!=206 or response.headers.get('Content-Range')!='bytes 0-63/'+str(release.size):raise ValueError('Anonymous package range verification failed')
+                    block=b''.join(response.iter_content(64))
+                    if len(block)!=64 or block[:2]!=b'PK':raise ValueError('Invalid anonymous ZIP response')
+                if release.catalog_url:
+                    with session.get(release.catalog_url,proxies=proxies,timeout=(5,20),stream=True,allow_redirects=False) as response:
+                        if response.status_code!=200:raise ValueError('Anonymous catalog verification failed')
+                        data=bytearray()
+                        for block in response.iter_content(8192):
+                            data.extend(block)
+                            if len(data)>release.catalog_size:raise ValueError('Public catalog exceeds signed size')
+                    parse_catalog(data,release)
+            print('Signed storage manifest, anonymous catalog and ZIP download verified')
+            return
+        except requests.exceptions.SSLError as exc:raise ValueError('Public verification TLS validation failed') from exc
+        except requests.RequestException as exc:last=type(exc).__name__
+    raise ValueError('Anonymous public verification failed: '+str(last))
+
+
 def verify_public(job_path):
     """\u53d1\u5e03\u540e\u4ece\u5ba2\u6237\u7aef\u5730\u5740\u56de\u8bfb\u5e76\u9a8c\u7b7e\uff0c\u786e\u8ba4\u7528\u6237\u53ef\u83b7\u53d6\u8fd9\u4e00\u7248\u3002"""
     import requests
@@ -176,9 +215,7 @@ def verify_public(job_path):
     headers={"Cache-Control":"no-cache"}
     expected=json.loads(Path(job["manifest"]).read_bytes())["payload"]
     if version_key(expected["version"])[1] < 4:
-        from modules.platform_services.app_update_access import read_code
-        code=read_code(publisher=True)
-        if code:headers["X-WinBox-Test-Code"]=code
+        return verify_preview_public(job,channels)
     last_error = None
     for channel in channels:
         try:
@@ -303,6 +340,11 @@ def main(argv=None):
             if args.command == "publish":
                 print(run_tool(["node", "r2_publish.mjs", "publish", str(job)], timeout=1200))
                 verify_public(job)
+                from scripts.local_build_storage import finalize_local_publication
+                try:
+                    print("Local temporary payload bytes reclaimed:", finalize_local_publication(ROOT, job))
+                except (OSError, ValueError) as error:
+                    print("Local temporary cleanup deferred:", type(error).__name__, file=sys.stderr)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         print("WinBox publication failed: " + str(exc), file=sys.stderr)
         return 1

@@ -2,6 +2,7 @@
 
 import json
 import marshal
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -97,13 +98,12 @@ class ReleasePipelineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             package = root / "WinBox"
-            (package / "config").mkdir(parents=True)
+            shutil.copytree(build.ROOT_DIR / "release_defaults/config", package / "config")
             required = package / "WinBox.exe"
             required.write_bytes(b"fixture")
             with patch.object(build, "DIST_DIR", root), patch.object(build, "PACKAGE_DIR", package), \
                     patch.object(build, "REQUIRED_PATHS", [required]):
                 build.clean_package_runtime_state()
-                (package / "config" / "capture").mkdir(parents=True, exist_ok=True)
                 archive = build.make_zip()
                 self.assertTrue(archive.name.startswith(f"WinBox_v{build.read_app_version()}_"))
                 build.verify_zip(archive)

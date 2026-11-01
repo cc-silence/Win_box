@@ -13,6 +13,9 @@
 import os
 import json
 import subprocess
+import time
+import uuid
+from modules.network_diagnostics import capture_attempt, record_event, probe_failed_proxy
 from dataclasses import replace
 from pathlib import Path
 
@@ -159,8 +162,11 @@ class ScriptRunner(QObject):
         last_output = ""
         for index, channel in enumerate(channels):
             self.networkProgress.emit(context_id, attempt_message("检测", channel), "info")
+            attempt_id = uuid.uuid4().hex[:12]
+            started = time.monotonic()
+            capture_attempt(channel, Path(path).name, attempt_id)
             try:
-                with ProxyBridgePool() as bridges:
+                with ProxyBridgePool(context_id=attempt_id) as bridges:
                     direct_endpoint = bridges.direct_proxy() if channel.name == 'direct' else ''
                     effective = replace(channel, proxy_url=bridges.http_proxy(channel.proxy_url))
                     channel_env = env_for_channel(effective, direct_endpoint=direct_endpoint)
@@ -176,9 +182,15 @@ class ScriptRunner(QObject):
 
             except (OSError, ValueError, RuntimeError) as error:
                 success, output = False, f"{channel.label}连接失败：{error}"
+            passed = self._script_run_succeeded(success, output)
+            record_event("attempt_result", attempt_id=attempt_id, script=Path(path).name,
+                         channel=channel.name, success=passed,
+                         elapsed_ms=round((time.monotonic()-started)*1000))
+            if not passed and channel.proxy_url:
+                probe_failed_proxy(channel.proxy_url, attempt_id)
             diagnostic["routes"].append((channel.label, channel.proxy_url, output))
             last_output = output
-            if self._script_run_succeeded(success, output):
+            if passed:
                 return success, output
 
             if index + 1 < len(channels):

@@ -1,4 +1,4 @@
-"""Close-button task guard: mocked services, no real downloads or capture."""
+"""Close-button task guard: mocked services, no real downloads or update."""
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from types import SimpleNamespace
@@ -85,7 +85,7 @@ class CloseTaskGuardTests(unittest.TestCase):
                 self.window._save_close_button_action.assert_not_called()
 
     def test_tray_choice_does_not_stop_services_or_change_setting(self):
-        self.window.runtime.idle_blockers.return_value = ["download", "update", "capture"]
+        self.window.runtime.idle_blockers.return_value = ["download", "update", "update"]
         with self.prompt("tray"):
             self.window.closeEvent(QCloseEvent())
         self.window.runtime.request_hide_main_window.assert_called_once_with(self.window)
@@ -94,7 +94,7 @@ class CloseTaskGuardTests(unittest.TestCase):
         self.window._save_close_button_action.assert_not_called()
 
     def test_dismiss_prompt_cancels_window_close(self):
-        self.window.runtime.idle_blockers.return_value = ["capture"]
+        self.window.runtime.idle_blockers.return_value = ["update"]
         with self.prompt(None):
             event = QCloseEvent()
             self.window.closeEvent(event)
@@ -116,7 +116,7 @@ class CloseTaskGuardTests(unittest.TestCase):
         self.window.runtime.request_hide_main_window.assert_called_once()
 
     def test_prompt_lists_all_tasks_and_only_two_action_buttons(self):
-        labels = ["download 3", "update", "capture", "download 3"]
+        labels = ["download 3", "update", "update", "download 3"]
         self.window.runtime.idle_blockers.return_value = labels
         def check(dialog):
             from PySide6.QtWidgets import QTextEdit
@@ -131,7 +131,7 @@ class CloseTaskGuardTests(unittest.TestCase):
             self.assertEqual(confirm_task_close(self.window, "exit"), "tray")
 
     def test_disposal_and_already_exiting_do_not_prompt(self):
-        self.window.runtime.idle_blockers.return_value = ["capture"]
+        self.window.runtime.idle_blockers.return_value = ["update"]
         self.window.runtime._exiting = True
         with patch("modules.desktop_shell.close_task_guard.ConfirmDialog") as dialog:
             self.assertEqual(confirm_task_close(self.window, "exit"), "exit")
@@ -146,10 +146,10 @@ class CloseTaskGuardTests(unittest.TestCase):
             _log_export_service=None, cache_maintenance=SimpleNamespace(active=False),
             _download_service=SimpleNamespace(main_window_blocking_tasks=[], is_starting=False),
             _version_checker=None, _startup_firewall_controller=SimpleNamespace(active=False),
-            _capture_service=None, main_window=None, _features=[])
+             main_window=None, _features=[])
         self.assertEqual(ResidentRuntime.idle_blockers(runtime), [])
         runtime._download_service.main_window_blocking_tasks = [object(), object()]
-        runtime._capture_service = SimpleNamespace(is_busy=True, router_terminal=SimpleNamespace(active=False))
+        runtime._version_checker = SimpleNamespace(is_busy=True)
         runtime.main_window = SimpleNamespace(memory_cleanup_blockers=lambda: ["update"])
         labels = ResidentRuntime.idle_blockers(runtime)
         self.assertEqual(len(labels), 3)
@@ -157,7 +157,7 @@ class CloseTaskGuardTests(unittest.TestCase):
         self.assertIn("update", labels)
 
     def test_prompt_failure_releases_reentry_flag(self):
-        self.window.runtime.idle_blockers.return_value = ["capture"]
+        self.window.runtime.idle_blockers.return_value = ["update"]
         with patch("modules.desktop_shell.close_task_guard.ConfirmDialog", side_effect=RuntimeError("fixture")):
             with self.assertRaises(RuntimeError):
                 confirm_task_close(self.window, "exit")

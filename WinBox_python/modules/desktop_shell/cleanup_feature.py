@@ -41,9 +41,10 @@ class CleanupFeature:
             self.page.controller.activityChanged.connect(self._activity_changed)
             self.page.controller.finished.connect(self._finished)
             window.ui.stackedWidget.addWidget(self.page)
+        if not window._prepare_page_switch(self.page):
+            return
         if window.settings_page:
             window.settings_page.clear_category_selection()
-        window._prepare_page_switch(self.page)
         from modules.ui_functions import UIFunctions
         UIFunctions.fade_switch_stack(window.ui.stackedWidget, self.page)
         self.refresh_theme()

@@ -2,19 +2,6 @@
 from modules.error_logs import record_message
 
 
-def connect_capture_errors(service):
-    """在服务创建时连接一次；只记错误，不记终端内容。"""
-    from PySide6.QtCore import Qt
-    for signal, source in (
-        (service.messageGenerated, "capture"),
-        (service.settingsMessageGenerated, "router_login"),
-        (service.windowsMessageGenerated, "windows_capture"),
-        (service.router_signals.messageGenerated, "router_signals"),
-    ):
-        signal.connect(lambda text, level, origin=source: record_message(text, level, origin),
-                       Qt.DirectConnection)
-    service.router_terminal.failureDetail.connect(
-        lambda text: record_message(text, source="router_terminal"), Qt.DirectConnection)
 
 
 def connect_download_errors(service):

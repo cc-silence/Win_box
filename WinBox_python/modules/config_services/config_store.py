@@ -41,7 +41,7 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def user_config_dir() -> Path:
+def user_config_dir(root=None) -> Path:
     """返回用户级配置目录 %LOCALAPPDATA%\WinBox\config。
 
     测试可通过环境变量 WINBOX_USER_CONFIG_DIR 重定向到临时目录，
@@ -51,6 +51,10 @@ def user_config_dir() -> Path:
     if override:
         return Path(override)
     base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    from .portable_profile import profile_id
+    identity = profile_id(root)
+    if identity:
+        return Path(base) / "WinBox" / "profiles" / identity / "config"
     return Path(base) / "WinBox" / "config"
 
 

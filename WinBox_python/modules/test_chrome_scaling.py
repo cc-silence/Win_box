@@ -45,7 +45,7 @@ class ChromeScalingTests(unittest.TestCase):
                     and any(isinstance(target, ast.Attribute) and target.attr == "_sidebar_icon_specs"
                             for target in node.targets))
         window._sidebar_icon_specs = eval(compile(ast.Expression(spec), "sidebar-spec", "eval"), vars(main))
-        for name in ("setupQuickLauncherButton", "_style_quick_command_button", "setupPacketCaptureButton",
+        for name in ("setupQuickLauncherButton", "_style_quick_command_button",
                      "setupMainMenuText", "_setup_sidebar_text_labels", "_set_sidebar_compact",
                      "_set_sidebar_selected_button", "refreshSidebarIcons", "setupThemeToggleButton",
                      "updateThemeToggleButton", "_init_proxy_toggle", "_apply_proxy_toggle_style",
@@ -55,10 +55,10 @@ class ChromeScalingTests(unittest.TestCase):
         window.scale_manager = UiScaleManager()
         window.current_theme_name = "light.qss"
         window.feature_policy = SimpleNamespace(host_mode=False)
-        window.packet_capture_page = window.quick_settings_page = window.settings_page = None
+        window.cleanup_feature = SimpleNamespace(page=None, button=None)
+        window.quick_settings_page = window.settings_page = None
         with patch.object(main, "widgets", window.ui):
             window.setupQuickLauncherButton()
-            window.setupPacketCaptureButton()
             window.setupMainMenuText()
             window._setup_sidebar_text_labels()
             window._set_sidebar_compact(True)
@@ -102,7 +102,7 @@ class ChromeScalingTests(unittest.TestCase):
                         self.assertLessEqual(abs(label.geometry().center().x() - button.rect().center().x()), 1)
                         pixmap = label.pixmap()
                         self.assertAlmostEqual(pixmap.width() / pixmap.devicePixelRatio(), label.width(), delta=1)
-                    for name in ("btn_software_download", "btn_software_update", "btn_packet_capture", "btn_new", "quickCommandBtn", "settingBtn"):
+                    for name in ("btn_software_download", "btn_software_update", "btn_new", "quickCommandBtn", "settingBtn"):
                         button = getattr(window.ui, name)
                         window._set_sidebar_selected_button(button)
                         self.app.processEvents()

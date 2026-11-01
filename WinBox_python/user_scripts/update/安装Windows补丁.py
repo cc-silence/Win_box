@@ -50,6 +50,7 @@ from windows_patch_diagnostics import (
     command_output_summary,
     display_exit_code,
     is_legacy_cab_msu,
+    validate_external_package,
 )
 
 
@@ -341,15 +342,11 @@ def detect_architecture() -> str:
 
 
 def validate_package_release(download_path: Path, software_name: str) -> tuple[bool, str]:
-    """严格核验下载包、Catalog 清单与当前系统是否属于同一更新目标。
+    """\u5b89\u88c5\u524d\u6821\u9a8c\u8865\u4e01\u76ee\u6807\u3001\u5f53\u524d\u7cfb\u7edf\u7248\u672c\u548c\u67b6\u6784\u3002
 
-    参数：download_path 是补丁包，software_name 是 WinBox 更新项名称。
-    返回：(是否可继续安装, 原因)。此函数只读取 JSON/系统版本，不修改服务或系统。
-
-    不能直接用 DISM /Get-PackageInfo 读取 MSU，因为微软文档只支持 CAB 或解压后的
-    CAB 目录。这里使用下载完成时写入的 Catalog 清单作为包来源证明，并通过当前
-    Windows Build 确认用户没有在错误系统上执行另一发布版本的更新项。
-    """
+    \u6709 Catalog \u786e\u8ba4\u5355\u65f6\u4e25\u683c\u4ea4\u53c9\u6838\u5bf9\uff1b\u5916\u90e8\u4e0b\u8f7d\u7684 MSU \u6ca1\u6709\u786e\u8ba4\u5355\u65f6\uff0c
+    \u6838\u5bf9\u539f\u59cb\u547d\u540d\u3001\u5bb9\u5668\u548c\u6587\u4ef6\u540d\u6307\u7eb9\uff0c\u6700\u7ec8\u4ea4\u7ed9 Windows \u6821\u9a8c\u9002\u7528\u6027\u3002
+    \u6b64\u51fd\u6570\u53ea\u8bfb\u6587\u4ef6\u548c\u7cfb\u7edf\u7248\u672c\uff0c\u4e0d\u64cd\u4f5c\u670d\u52a1\u6216\u6267\u884c\u5b89\u88c5\u3002"""
     normalized_name = re.sub(r"\s+", "", software_name or "")
     expected = next(
         (
@@ -364,6 +361,13 @@ def validate_package_release(download_path: Path, software_name: str) -> tuple[b
     metadata_path = download_path.with_name(download_path.name + ".winbox-update.json")
     try:
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        try:
+            current_build = str(sys.getwindowsversion().build)
+        except AttributeError:
+            return False, "Unable to read Windows build"
+        return validate_external_package(download_path, expected, current_build, detect_architecture(),
+                                         cancelled=lambda: CANCEL_PATH.exists())
     except (OSError, json.JSONDecodeError) as exc:
         return False, (
             f"缺少或损坏 Catalog 包校验清单：{metadata_path.name}（{exc}）。"

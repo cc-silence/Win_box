@@ -1045,3 +1045,8 @@ QToolButton#quickSettingsButton:pressed {
     background-color: #1d2025;
     border: 1px solid #0078d4;
 }
+
+QPushButton#settingsSecondaryButton[archiveAction="true"] {
+    font-size: 14px;
+    font-weight: 600;
+}

@@ -136,6 +136,35 @@ class UpdatePageTests(unittest.TestCase):
         self.assertTrue(self.page.download_button.isEnabled())
         self.assertTrue(self.page.status_label.text())
 
+    def test_host_mode_transition_updates_runtime_before_rebuilding_pages(self):
+        import ast
+        from types import SimpleNamespace
+        source = Path(__file__).resolve().parents[2] / "main.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        window = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "MainWindow")
+        method = next(node for node in window.body if isinstance(node, ast.FunctionDef) and node.name == "_apply_host_mode_change")
+        namespace = {}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"), namespace)
+        class RebuildReached(Exception):
+            pass
+        def stop_rebuild():
+            raise RebuildReached()
+        for host_mode in ("false", "true", "false"):
+            saved = ConfigParser()
+            saved.read_dict({"ui": {"host_mode": host_mode}})
+            fake = SimpleNamespace(runtime=self.runtime,
+                config_manager=SimpleNamespace(load=lambda: saved),
+                _apply_host_mode_navigation=stop_rebuild)
+            with self.assertRaises(RebuildReached):
+                namespace["_apply_host_mode_change"](fake)
+            self.assertIs(self.runtime.config, saved)
+            with patch.object(self.presenter.checker, "check") as check:
+                self.presenter.check_manually(self.page, inline=True)
+                if host_mode == "false":
+                    check.assert_called_once_with(manual=True)
+                else:
+                    check.assert_not_called()
+
     def test_view_lifetime_does_not_cancel_runtime_check(self):
         from shiboken6 import isValid
         with patch.object(self.presenter.checker, "cancel") as cancel:

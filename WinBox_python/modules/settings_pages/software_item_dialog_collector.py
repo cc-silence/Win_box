@@ -71,7 +71,7 @@ class SoftwareItemDialogConfigCollector:
             "shortcut_name": dialog.shortcut_name_input.text().strip(),
             "cleanup_archive": actions_visible and dialog.cleanup_archive_check.isChecked(),
             "verify_signature": actions_visible and dialog.verify_signature_check.isChecked(),
-            "signature_publisher": dialog.signature_publisher_input.text().strip(),
+            "signature_publisher": "",
             "rename_enabled": actions_visible and dialog.rename_enabled_check.isChecked(),
             "rename_rules": dialog.rename_rule_editor.get_rules() if (actions_visible and dialog.rename_enabled_check.isChecked()) else [],
         }

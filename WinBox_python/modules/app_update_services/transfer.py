@@ -6,6 +6,7 @@ import threading
 import time
 import zlib
 from pathlib import Path
+from .diagnostics import record, begin_operation, exception_chain, endpoint_host, route_identity
 from urllib.parse import urlsplit
 from PySide6.QtCore import QThread, Signal
 from .planner import make_plan, preview_plan, sha256_file
@@ -55,9 +56,12 @@ class UpdateTransfer(QThread):
         self.cancel_event.set()
 
     def run(self):
+        begin_operation('download' if self.download else 'plan',self.catalog.get('version',''))
+        record('transfer_started',stage='download' if self.download else 'plan')
         try:
             if not self.download: self.preview.emit(preview_plan(self.root,self.catalog))
             plan=make_plan(self.root,self.catalog,self.cancel_event.is_set,cache=self.cache)
+            record('plan_completed',conflict_count=len(plan['conflicts']),removed_count=len(plan['removed']),conflicts=json.dumps(plan['conflicts'][:16],ensure_ascii=True))
             if self.download:
                 self.preview.emit(plan)
                 if plan["conflicts"]: raise ValueError("Local edited files conflict; review the update plan first")
@@ -66,6 +70,7 @@ class UpdateTransfer(QThread):
         except InterruptedError:
             pass
         except Exception as exc:
+            record('transfer_failed',error_type=type(exc).__name__,chain=exception_chain(exc))
             if not self.cancel_event.is_set(): self.failed.emit(str(exc))
 
     def _download(self,plan):
@@ -105,9 +110,11 @@ class UpdateTransfer(QThread):
                         proxy_url = bridges.http_proxy(channel.proxy_url)
                         proxies={"http":proxy_url,"https":proxy_url} if proxy_url else {}
                         part=compressed.with_suffix(".part"); received=0; start=time.monotonic()
+                        record('download_request',host=endpoint_host(base),route=channel.name,route_id=route_identity(channel.proxy_url),blob=entry['blob_sha256'],expected=entry['blob_size'])
                         try:
                             with session.get(base+"/blobs/"+entry["blob_sha256"]+".z",proxies=proxies,
                                              timeout=(5,5),stream=True,allow_redirects=False) as response:
+                                record('download_response',status=response.status_code,blob=entry['blob_sha256'])
                                 if response.status_code!=200: raise ValueError("Update download HTTP "+str(response.status_code))
                                 with part.open("wb") as stream:
                                     for block in response.iter_content(65536):
@@ -121,7 +128,9 @@ class UpdateTransfer(QThread):
                                             self.progress.emit(done+received,total,entry["path"])
                             part.replace(compressed); last=None; break
                         except requests.exceptions.SSLError: raise
-                        except requests.RequestException as exc: last=exc
+                        except requests.RequestException as exc:
+                            record('download_route_failed',route=channel.name,received=received,error_type=type(exc).__name__,chain=exception_chain(exc))
+                            last=exc
                         finally: part.unlink(missing_ok=True)
                     if last is not None: raise last
                 unpack_blob(compressed,target,entry,self.cancel_event.is_set)

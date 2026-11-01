@@ -50,21 +50,6 @@ USER_BAT_SCRIPT_DIR = USER_SCRIPTS_DIR / "bat"
 # themes 目录只放 QSS 主题文件；设置窗口会自动扫描这里的 .qss 文件。
 THEMES_DIR = BASE_DIR / "themes"
 
-# 抓包跑包的可恢复工作数据统一放在软件根目录，避免 C 盘冻结导致丢失。
-# 打包后为 EXE 同级 WinBox数据，源码运行时为 WinBox_python/WinBox数据。
-WORK_DATA_DIR = BASE_DIR / "WinBox数据"
-CAPTURE_WORK_DIR = WORK_DATA_DIR / "capture-work"
-
-
-def ensure_work_data_dirs():
-    """创建软件根工作目录；不可写时抛出带路径和原因的错误。"""
-    for path in (WORK_DATA_DIR, CAPTURE_WORK_DIR):
-        try:
-            path.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise OSError(f"无法创建工作目录：{path}；原因：{exc}。请确认软件目录可写、磁盘空间充足。") from exc
-    return WORK_DATA_DIR, CAPTURE_WORK_DIR
-
 APP_DIR_TOKEN = "{APP_DIR}"
 USER_DOWNLOADS_TOKEN = "{USER_DOWNLOADS}"
 USER_HOME_TOKEN = "{USER_HOME}"

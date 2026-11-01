@@ -46,7 +46,7 @@ class InfoPanel(QFrame):
                  light_theme=False, scale_manager=None,
                  initial_font_delta=0, save_font_delta_callback=None,
                  floating_zoom_controls=False, color_success_messages=False,
-                 log_category="WinBox", diagnostic_references=None, export_context_provider=None):
+                 log_category="WinBox", diagnostic_references=None):
         super().__init__(parent)
         self.setObjectName("downloadInfoPanel")
         self._light_theme = light_theme
@@ -63,7 +63,6 @@ class InfoPanel(QFrame):
         self._entry_bytes = 0
         self._render_has_entry = False
         self._log_category = str(log_category)
-        self._export_context_provider = export_context_provider
         self._diagnostic_provider = diagnostic_references
         self._diagnostic_references = DiagnosticReferences()
         self._export_service = None
@@ -81,7 +80,7 @@ class InfoPanel(QFrame):
         self.info_box.setUndoRedoEnabled(False)
         self._info_interaction_flags = self.info_box.textInteractionFlags()
         self.info_box.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self.info_box, inset_track=True))
-        # 抓包信息按窗口宽度自动换行，横向滚动条没有实际用途，因此不创建也不预留槽位。
+        # 信息按窗口宽度自动换行，横向滚动条没有实际用途，因此不创建也不预留槽位。
         # 下载和更新页继续使用原有横向自动隐藏滚动条，避免改变既有日志布局。
         if self._floating_zoom_controls:
             self.info_box.setLineWrapMode(QPlainTextEdit.WidgetWidth)
@@ -93,7 +92,7 @@ class InfoPanel(QFrame):
         self.info_box.setPlainText("")
         layout.addWidget(self.info_box, 1)
 
-        # 抓包页可使用悬浮小面板，避免底部整行工具栏压缩信息文本；下载和更新页
+        # 信息区可使用悬浮小面板，避免底部整行工具栏压缩信息文本；下载和更新页
         # 默认继续使用原来的底部工具行，保持既有界面不变。
         # 悬浮控件直接挂在信息框本体，而不是 viewport。QPlainTextEdit 的 viewport 会因
         # 8px 文本内边距向内收缩，挂在 viewport 上会在控件下方留下明显空隙。
@@ -187,7 +186,6 @@ class InfoPanel(QFrame):
     def append_info(self, text, level="info"):
         """\u6309\u884c\u4fdd\u7559\u6700\u8fd1\u65e5\u5fd7\uff0c\u884c\u6570\u548c\u5b57\u8282\u53cc\u9650\u5236\u3002"""
         text = str(text)
-        self._register_session_reference(text)
         trimmed = False
         retained = []
         for line in text.split('\n'):
@@ -214,13 +212,6 @@ class InfoPanel(QFrame):
     def add_diagnostic_reference(self, path, root=None, kind='text'):
         self._diagnostic_references.add(path, root, kind)
 
-    def _register_session_reference(self, text):
-        # A named failure session is an explicit reference, never a root-wide scan.
-        import re
-        from pathlib import Path
-        for match in re.finditer(r'([A-Za-z]:[\\/][^\r\n]*?capture-work[\\/][0-9a-f-]{32,36})(?![0-9a-f-])', text, re.I):
-            path = Path(match.group(1))
-            self.add_diagnostic_reference(path, path.parent, 'session')
 
     def _refresh_privacy(self):
         bar = self.info_box.verticalScrollBar()
@@ -263,11 +254,6 @@ class InfoPanel(QFrame):
                 self.add_diagnostic_reference(ref.path, ref.root, ref.kind)
         references, omitted = self._diagnostic_references.snapshot()
         masker=self._privacy.snapshot() if self._privacy else Masker()
-        try:
-            router_context=self._export_context_provider(masker) if self._export_context_provider else ""
-        except Exception as exc:
-            MessageDialog("导出日志", "无法获取当前路由器诊断信息："+str(exc), owner).exec()
-            return
         self._export_service = service
         service.completed.connect(self._export_completed)
         service.failed.connect(self._export_failed)
@@ -277,7 +263,7 @@ class InfoPanel(QFrame):
         version = version_label.text().lstrip('v') if version_label is not None else ''
         started = service.start(destination=picked, category=self._log_category,
                       entries=self.export_entries(),
-                      masker=masker, router_context=router_context,
+                      masker=masker,
                       references=references, omitted=omitted, app_version=version)
         if not started:
             service.completed.disconnect(self._export_completed)

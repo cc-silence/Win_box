@@ -49,7 +49,8 @@ class CollapsibleSection(QFrame):
         self.title = title
         self.description = description
         self.setObjectName("settingsCollapsibleSection")
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        # Keep preceding sections at their own height while the scroll range grows.
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
         self.root_layout = QVBoxLayout(self)
         self.root_layout.setContentsMargins(0, 0, 0, 0)

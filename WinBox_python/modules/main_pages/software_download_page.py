@@ -20,6 +20,7 @@ from modules.download_services.download_paths import software_download_directory
 from modules.main_pages.download.download_check_coordinator import DownloadCheckCoordinator
 from modules.main_pages.download.download_auto_action_coordinator import DownloadAutoActionCoordinator
 from modules.main_pages.download.download_operations import DownloadOperationsCoordinator
+from modules.main_pages.download.download_signature_controller import DownloadSignatureController
 from modules.main_pages.download.download_state_restore import DownloadStateRestoreCoordinator
 from modules.main_pages.download.download_column_handlers import DownloadColumnHandler
 from modules.main_pages.download.download_mode_switch_prompt import DownloadModeSwitchPromptController
@@ -108,6 +109,7 @@ class SoftwareDownloadPage(QFrame):
         # 检测完成后的自动下载/架构切换统一由行级协调器管理，页面刷新时可集中停止。
         self._auto_action_coordinator = DownloadAutoActionCoordinator(self)
         # 下载操作协调器
+        self._signature_controller = DownloadSignatureController(self)
         self._download_coordinator = DownloadOperationsCoordinator(self)
         # 跨重启恢复只映射状态和页面控件，不在页面类中混入文件确认细节。
         self._state_restore_coordinator = DownloadStateRestoreCoordinator(self)
@@ -326,6 +328,7 @@ class SoftwareDownloadPage(QFrame):
         # 主界面只显示启用软件；空分类和全禁用分类不显示。
         self._items_loaded = True
         self._auto_action_coordinator.cancel_all()
+        self._signature_controller.cancel_all()
         previous_categories = set(self.category_rows.keys())
         self.table.setRowCount(0)
         self.rows.clear()
@@ -396,6 +399,11 @@ class SoftwareDownloadPage(QFrame):
         )
 
     def _set_status(self, row_data, status, progress=None):
+        if status not in (STATUS_DONE, "existing_file"):
+            row_data.pop("_download_signature", None)
+            controller = getattr(self, "_signature_controller", None)
+            if controller is not None:
+                controller.cancel(row_data.get("id", ""))
         if status in ('checking', 'not_checked', 'check_failed'):
             row_data.pop('_download_file_sizes', None)
             refresh_download_size(self, row_data, result={})

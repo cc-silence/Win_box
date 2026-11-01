@@ -102,77 +102,8 @@ class IntegrationTests(unittest.TestCase):
         from PySide6.QtCore import QCoreApplication, QEvent
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
-    def test_table_global_preserves_selection_sort_and_local(self):
-        from PySide6.QtCore import Qt
-        from modules.main_pages.packet_capture.openwrt.access_point_table import AccessPointTable
-        from modules.capture_services.openwrt.models import AccessPointInfo
-        self.owner.display_privacy.set_enabled(True)
-        table = AccessPointTable(self.owner)
-        self.assertTrue(table._privacy_header.is_masked(table.SSID_COLUMN))
-        self.assertTrue(table._privacy_header.is_masked(table.BSSID_COLUMN))
-        self.owner.display_privacy.set_enabled(False)
-        points = (AccessPointInfo('12:34:56:78:9a:bc', 'LabNetwork', channel=1, encryption='WPA2', selected=True),
-                  AccessPointInfo('22:34:56:78:9a:bc', 'OtherNetwork', channel=6, encryption='WPA2'))
-        table.set_access_points(points)
-        table.sortItems(7, Qt.DescendingOrder)
-        before = [(table.item(r, 1).data(Qt.UserRole), table.item(r, 1).checkState()) for r in range(table.rowCount())]
-        table.set_masked(mask_ssid=True)
-        self.owner.display_privacy.set_enabled(True)
-        self.assertTrue(all(':' not in table.item(r, 2).text() for r in range(table.rowCount())))
-        table._on_eye_clicked(table.SSID_COLUMN)
-        self.owner.display_privacy.set_enabled(False)
-        self.assertTrue(table.mask_state()['mask_ssid_column'])
-        self.assertTrue(all(table.item(r, 3).text() != 'LabNetwork' for r in range(table.rowCount())))
-        after = [(table.item(r, 1).data(Qt.UserRole), table.item(r, 1).checkState()) for r in range(table.rowCount())]
-        self.assertEqual(before, after)
-        table.set_masked(mask_ssid=False)
-        self.assertIn('LabNetwork', [table.item(r, 3).text() for r in range(table.rowCount())])
-        self.assertEqual(table._points, points)
 
-    def test_progress_titles_tooltips_and_info_follow_global(self):
-        from modules.main_pages.packet_capture.openwrt.task_progress import CaptureTaskProgress
-        from modules.capture_services.openwrt.models import CaptureProgress
-        progress = CaptureTaskProgress(self.owner)
-        self.owner.display_privacy.register_values(['LabNetwork'])
-        progress.apply_progress(CaptureProgress('LabNetwork', 1, 3, 'LabNetwork details', False), 'capturing')
-        self.owner.display_privacy.set_enabled(True)
-        self.assertNotIn('LabNetwork', progress.title_label.text())
-        self.assertNotIn('LabNetwork', progress.progress_bar.toolTip())
-        self.owner.display_privacy.set_enabled(False)
-        self.assertEqual(progress.title_label.text(), 'LabNetwork')
-        self.assertEqual(progress.progress_bar.toolTip(), 'LabNetwork details')
 
-    def test_signal_page_toggle_does_not_rebuild_or_change_rows(self):
-        from PySide6.QtCore import QObject, Signal
-        from modules.capture_services.openwrt.signal_models import RouterSignal, SignalInventory, SignalSnapshot
-        from modules.main_pages.packet_capture.openwrt.router_signal_page import RouterSignalPage
-        class Service(QObject):
-            snapshotChanged = Signal(object)
-            reconnectRequired = Signal(str)
-            messageGenerated = Signal(str, str)
-            dependencies_missing = False
-            active = False
-            messages = ()
-        service = Service()
-        row = RouterSignal('section', 'LabNetwork', 'ap', 'radio', '2g', False, False, 'running')
-        service.snapshot = SignalSnapshot(inventory=SignalInventory((row,)), connected=True, stale=False)
-        panel = InfoPanel(self.owner)
-        page = RouterSignalPage(service, panel, self.owner)
-        label = page._name_labels[0][0]
-        self.owner.display_privacy.set_enabled(True)
-        self.assertIs(page._name_labels[0][0], label)
-        self.assertNotIn('LabNetwork', label.text())
-        self.assertTrue(page.mask_names_check.isChecked())
-        self.assertFalse(page.mask_names_check.isEnabled())
-        self.owner.display_privacy.set_enabled(False)
-        self.assertIn('LabNetwork', label.text())
-        self.assertFalse(page.mask_names_check.isChecked())
-        page.mask_names_check.setChecked(True)
-        self.owner.display_privacy.set_enabled(True)
-        self.owner.display_privacy.set_enabled(False)
-        self.assertNotIn('LabNetwork', label.text())
-        self.assertEqual(service.snapshot.inventory.rows, (row,))
-        page.dispose()
 
     def test_theme_scale_title_and_panel_geometry(self):
         from types import SimpleNamespace
@@ -220,14 +151,6 @@ class IntegrationTests(unittest.TestCase):
             self.owner.display_privacy.set_enabled(not self.owner.display_privacy.enabled)
         self.assertTrue(self.owner.display_privacy.enabled)
 
-    def test_backend_messages_retain_identity_not_password(self):
-        from types import SimpleNamespace
-        from modules.capture_services.openwrt.password_reporting import PasswordVerificationReporter
-        from modules.capture_services.backends.openwrt_backend import _mask_name
-        point = SimpleNamespace(ssid='LabNetwork', bssid='12:34:56:78:9a:bc')
-        reporter = PasswordVerificationReporter([point], {'mask_ssid_column': True}, None, None)
-        self.assertIn('LabNetwork', reporter.prefix(0))
-        self.assertEqual(_mask_name({'mask_ssid_column': True}, point.ssid, point.bssid), 'LabNetwork')
 
     def test_info_panel_save_cancel_and_frozen_export(self):
         import time
@@ -271,7 +194,7 @@ class IntegrationTests(unittest.TestCase):
             manager.return_value.load.return_value = config
             tray.return_value.available = False
             runtime = ResidentRuntime(lambda: None)
-            self.assertIsNone(runtime._capture_service)
+            self.assertFalse(hasattr(runtime, "_capture_service"))
             self.assertIsNone(runtime._log_export_service)
             runtime.display_privacy.set_enabled(True)
             first = QWidget(); first.display_privacy = runtime.display_privacy
@@ -280,7 +203,7 @@ class IntegrationTests(unittest.TestCase):
             runtime.display_privacy.register_values(['LabNetwork'])
             panel.append_info('LabNetwork')
             self.assertNotIn('LabNetwork', panel.info_box.toPlainText())
-            self.assertIsNone(runtime._capture_service)
+            self.assertFalse(hasattr(runtime, "_capture_service"))
             self.assertIsNone(runtime._log_export_service)
             first.deleteLater(); second.deleteLater(); runtime.deleteLater()
 
@@ -300,26 +223,6 @@ class ExportBoundaryTests(unittest.TestCase):
                 result = export_logs(root / 'reparse.zip', 'test', [], references=[(DiagnosticReference(outside, root), 1)])
             self.assertEqual(len(result['skipped']), 1)
 
-    def test_structured_ssh_and_session_whitelist(self):
-        from modules.config_manager import CAPTURE_WORK_DIR
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); session = root / ('a' * 32); session.mkdir()
-            ssh = {'connected': False, 'failures': [{'stage': 'request', 'kind': 'command', 'action': 'probe',
-                  'elapsed_seconds': 1.2, 'exception_type': 'TimeoutError', 'password': 'secret'}], 'password': 'secret'}
-            (session / 'ssh-failure.json').write_text(json.dumps(ssh), encoding='utf-8')
-            (session / 'hcx-wireless-diag.txt').write_text('ssid NeverRegistered\n.key=secret\nerror=timeout', encoding='utf-8')
-            (session / 'wireless-snapshot.txt').write_text('raw secret')
-            (session / 'capture.cap').write_bytes(b'raw secret')
-            with patch('modules.config_manager.CAPTURE_WORK_DIR', root):
-                result = export_logs(root / 'result.zip', 'test', [], references=[(DiagnosticReference(session, root, 'session'), 1)])
-            self.assertEqual(result['diagnostics_included'], 2)
-            with zipfile.ZipFile(root / 'result.zip') as archive:
-                for name in archive.namelist():
-                    self.assertNotIn('secret', archive.read(name).decode('utf-8'))
-                    self.assertNotIn('NeverRegistered', archive.read(name).decode('utf-8'))
-                structured = next(n for n in archive.namelist() if n.endswith('.json') and n.startswith('diagnostics/'))
-                data = json.loads(archive.read(structured))
-                self.assertEqual(data['failures'][0]['exception_type'], 'TimeoutError')
 
     def test_deadline_permissions_count_and_total_budgets(self):
         with tempfile.TemporaryDirectory() as tmp:

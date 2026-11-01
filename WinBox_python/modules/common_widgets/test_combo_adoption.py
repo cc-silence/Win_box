@@ -20,9 +20,7 @@ class ComboAdoptionTests(unittest.TestCase):
         modules = (
             "settings_pages.software_item_version_ui", "settings_pages.software_item_dialog",
             "settings_pages.global_settings_page", "settings_pages.command_item_dialog",
-            "settings_pages.quick_settings_page", "main_pages.packet_capture.openwrt_capture_tab",
-            "main_pages.packet_capture.openwrt.connection_section", "main_pages.packet_capture.openwrt.wps_dialog",
-            "main_pages.packet_capture.openwrt.capture_tool_panel",
+            "settings_pages.quick_settings_page",
         )
         for name in modules:
             with self.subTest(module=name):

@@ -3,6 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem, QAbstractItemView, QHeaderView
 from modules.cleanup_services.catalog import SPECS
 from modules.common_widgets.spaced_item_delegate import SpacedItemDelegate
+from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 
 GROUPS = (
     ('系统垃圾', ('user_temp','system_temp','reports','dumps','windows_thumbnails','rdp_cache','internet_temp','downloaded_programs','delivery_cache','recycle')),
@@ -20,6 +21,8 @@ class CleanupTree(QTreeWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName('systemCleanupTable')
+        self.setVerticalScrollBar(AutoHideScrollBar(Qt.Vertical, self))
+        self.setHorizontalScrollBar(AutoHideScrollBar(Qt.Horizontal, self))
         self.setColumnCount(5)
         self.setHeaderLabels(['清理项目', '文件数量', '扫描大小', '状态', '说明'])
         self.setAlternatingRowColors(True)

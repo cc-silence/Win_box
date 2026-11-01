@@ -122,6 +122,67 @@ class IncrementalTests(unittest.TestCase):
         old.write_bytes(b"local edits")
         self.assertIn("resources/retired.dll",make_plan(self.root,self.catalog)["conflicts"])
 
+    def test_unknown_retired_files_are_preserved_without_blocking_update(self):
+        path=self.root/'resources/legacy.dll';path.parent.mkdir(exist_ok=True);path.write_bytes(b'unknown legacy file')
+        for field in ('retired','retired_candidates'):
+            with self.subTest(field=field):
+                catalog=dict(self.catalog,retired=[],retired_candidates=[])
+                catalog[field]=['resources/legacy.dll']
+                plan=make_plan(self.root,catalog)
+                self.assertEqual(plan['conflicts'],[])
+                self.assertEqual(plan['removed'],[])
+                self.assertEqual(path.read_bytes(),b'unknown legacy file')
+
+    def test_signed_retired_fingerprint_requires_exact_match_and_rolls_back(self):
+        path=self.root/'resources/legacy.dll';path.parent.mkdir(exist_ok=True);path.write_bytes(b'official legacy file')
+        self.catalog.update(retired_candidates=['resources/legacy.dll'],
+            retired_hashes={'resources/legacy.dll':hashlib.sha256(b'official legacy file').hexdigest()})
+        data=canonical(self.catalog);parse_catalog(data,self.release(data))
+        self.assertEqual(len(make_plan(self.root,self.catalog)['removed']),1)
+        with self.assertRaises(RuntimeError):
+            apply(self.root,self.stage,self.catalog,lambda:(_ for _ in ()).throw(RuntimeError()))
+        self.assertEqual(path.read_bytes(),b'official legacy file')
+        path.write_bytes(b'user changes')
+        self.assertIn('resources/legacy.dll',make_plan(self.root,self.catalog)['conflicts'])
+
+    def test_retired_candidates_and_fingerprints_reject_unsafe_metadata(self):
+        for values in ({'retired_candidates':['../outside']},
+                       {'retired_candidates':['WinBox.exe']},
+                       {'retired_hashes':{'resources/unknown.dll':'a'*64}},
+                       {'retired_candidates':['resources/legacy.dll'],'retired_hashes':{'resources/legacy.dll':'bad'}}):
+            with self.subTest(values=values):
+                data=canonical(dict(self.catalog,**values))
+                with self.assertRaises(ValueError):parse_catalog(data,self.release(data))
+
+    def test_new_startup_cleans_verified_residue_after_legacy_upgrade(self):
+        from modules.app_update_services.retirement import cleanup_retired
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+        old=self.root/'resources/legacy.dll';old.parent.mkdir(exist_ok=True);old.write_bytes(b'official retired')
+        self.catalog.update(retired_candidates=['resources/legacy.dll'],
+            retired_hashes={'resources/legacy.dll':hashlib.sha256(b'official retired').hexdigest()})
+        for item,body in zip(self.entries,[self.new,self.script]):
+            path=self.root/item['path'];path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(body)
+        atomic_json(self.root/BASELINE,{'version':self.catalog['version'],'files':self.entries})
+        data=canonical(self.catalog);release=self.release(data)
+        stage=self.root/'.winbox-update'/release.catalog_sha256;stage.mkdir()
+        private=Ed25519PrivateKey.generate()
+        public=base64.b64encode(private.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)).decode()
+        payload=dict(schema=1,product='WinBox',platform='win-x64',version=release.version,notes='',url=release.url,
+            sha256=release.sha256,size=release.size,published_at=release.published_at,
+            catalog_url=release.catalog_url,catalog_sha256=release.catalog_sha256,catalog_size=release.catalog_size)
+        (stage/'catalog.json').write_bytes(data)
+        (stage/'manifest.json').write_bytes(canonical({'payload':payload,'signature':base64.b64encode(private.sign(canonical(payload))).decode()}))
+        atomic_json(stage/'journal.json',{'state':'complete','entries':[]})
+        with patch('modules.app_update_services.retirement.PUBLIC_KEY',public):
+            cleanup_retired(self.root)
+            self.assertFalse(old.exists())
+            self.assertEqual((self.root/'WinBox.exe').read_bytes(),self.new)
+            self.assertEqual(json.loads((stage/'journal.json').read_text())['state'],'complete')
+            self.assertTrue((stage/'backup').is_dir())
+            with patch('modules.app_update_services.retirement.make_plan') as planned:
+                cleanup_retired(self.root);planned.assert_not_called()
+
     def test_compression_bounds_and_dual_fingerprints(self):
         data=b"a"*1000000;item=entry("resources/test",data);compressed=self.stage/"blob";compressed.write_bytes(zlib.compress(data,6));target=self.stage/"file"
         unpack_blob(compressed,target,item);self.assertEqual(target.read_bytes(),data)
@@ -138,7 +199,9 @@ class IncrementalTests(unittest.TestCase):
         previous={"files":[entry("resources/retired.dll",b"old")],"history":self.catalog["history"][:-1]}
         catalog,objects,reference=artifacts(archive,Path(self.temp.name)/"out",payload,previous)
         self.assertEqual(len(catalog["history"]),5)
-        self.assertEqual(catalog["retired"],["resources/retired.dll"])
+        self.assertEqual(catalog['retired'],[])
+        self.assertEqual(catalog['retired_candidates'],['resources/retired.dll'])
+        self.assertEqual(catalog['retired_hashes']['resources/retired.dll'],hashlib.sha256(b'old').hexdigest())
         self.assertEqual(len(catalog["files"]),1)
         self.assertTrue(reference["catalog_sha256"])
         self.assertEqual(len(objects),2)

@@ -63,6 +63,7 @@ from .settings_pages.script_help_dialog import show_script_help_dialog
 from .settings_pages.update_notes_dialog import show_update_notes_dialog
 from .settings_pages.settings_appearance_controller import SettingsAppearanceController
 from .settings_pages.settings_edit_session import SettingsEditSession
+from .settings_pages.settings_leave_guard import UserSettingsLeaveGuard
 from .settings_pages.software_settings_autosave import SoftwareSettingsAutosave, suspend_software_autosave
 from .settings_pages.settings_update_options_controller import SettingsUpdateOptionsController
 from .ui_scale_manager import UiScaleManager
@@ -210,6 +211,9 @@ class SettingsWindow(FramelessDialog):
         self._capture_edit_snapshot()
         self._settings_source_signature = self._current_settings_source_signature()
         self._software_autosave = SoftwareSettingsAutosave(self)
+        self._user_changes = UserSettingsLeaveGuard(self)
+        self.close_btn.clicked.disconnect(self.reject)
+        self.close_btn.clicked.connect(self._user_changes.close_requested)
 
     def _base_stylesheet(self, light_theme=False, theme_name=None):
         """构建设置窗口样式，并显式覆盖根窗口的透明背景规则。"""
@@ -721,6 +725,10 @@ class SettingsWindow(FramelessDialog):
         返回值：无。
         副作用：修改右侧堆栈页和左侧按钮选中态，并更新内存中的分类记忆；不写配置文件。
         """
+        if index != self._selected_category_index and hasattr(self, "_user_changes") and not self._user_changes.confirm():
+            for button_index, button in enumerate(self.category_buttons):
+                button.setChecked(button_index == self._selected_category_index)
+            return
         if hasattr(self, "_software_autosave"):
             self._software_autosave.flush()
         if not 0 <= index < self.pages.count():
@@ -884,6 +892,10 @@ class SettingsWindow(FramelessDialog):
             self.aria2_path_input.editingFinished.emit()
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and hasattr(self, "_user_changes"):
+            self._user_changes.close_requested()
+            event.accept()
+            return
         # QDialog 默认会把 Enter 当成"点击确定"处理。
         # 参数输入框里按 Enter 时，提交当前输入值并保持窗口打开。
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -1219,7 +1231,7 @@ class SettingsWindow(FramelessDialog):
         else:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(script_path.parent)))
 
-    def _accept_settings(self):
+    def _accept_settings(self, *, finish=True):
         # 只有点击“确定”才把当前窗口里的临时设置写入 settings.ini。
         self._appearance_ctrl.flush_pending_appearance()
         self.config["ui"]["theme"] = self.theme_combo.currentText()
@@ -1353,7 +1365,11 @@ class SettingsWindow(FramelessDialog):
         # 下次进入又重复重建所有页面；外部程序后续改文件仍会因签名不同触发完整刷新。
         self._refresh_open_baseline()
         self._settings_source_signature = self._current_settings_source_signature()
-        self.accept()
+        if finish:
+            self.accept()
+        else:
+            self.accepted.emit()
+        return True
 
     def _save_download_values(self, persist=True):
         if not hasattr(self, "use_aria2"):
@@ -1411,7 +1427,7 @@ class SettingsWindow(FramelessDialog):
     def reject(self):
         if hasattr(self, "_software_autosave"):
             self._software_autosave.flush()
-        self._reject_other_settings()
+        self._user_changes.discard()
         if hasattr(self, "_software_autosave"):
             self._software_autosave.discard_pending()
 
@@ -1438,6 +1454,11 @@ class SettingsWindow(FramelessDialog):
             if hasattr(self, "software_tree")
             else False
         )
+        tree_scale_changed = (
+            hasattr(self, "software_tree_scale_slider")
+            and self.software_tree_scale_slider.value()
+            != self.software_items_manager.clamp_ui_scale(snapshot["software_items_config"].get("ui_scale", 100))
+        )
         quick_settings_changed = self._quick_settings_manager.load() != snapshot["quick_settings_config"]
         command_items_changed = self._command_items_manager.load() != snapshot["command_items_config"]
         shortcut_files_changed = self._shortcut_files_manager.load() != snapshot["shortcut_files_config"]
@@ -1445,8 +1466,8 @@ class SettingsWindow(FramelessDialog):
         self.download_config = copy.deepcopy(snapshot["download_config"])
         self.software_items_config = copy.deepcopy(snapshot["software_items_config"])
         self.update_settings_config = copy.deepcopy(snapshot["update_settings_config"])
-        if software_changed and hasattr(self, "software_tree"):
-            self.software_tree.load_items(copy.deepcopy(snapshot["software_items"]))
+        if (software_changed or tree_scale_changed) and hasattr(self, "software_tree"):
+            self._load_software_items_values()
         if quick_settings_changed:
             restore_quick_settings(self, snapshot["quick_settings_config"])
         if command_items_changed:

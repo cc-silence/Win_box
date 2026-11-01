@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import {checkCapacity,checkUpgrade,compareVersions,verifyEnvelope} from "./release_policy.mjs";
+import {checkCapacity,checkUpgrade,compareVersions,verifyEnvelope,sameImmutableObject} from "./release_policy.mjs";
 test("capacity and version guards",()=>{
   checkCapacity(100,100);
   assert.throws(()=>checkCapacity(1024**3,1),/budget/);
@@ -27,4 +27,17 @@ test("script batches advance without replacing the program archive",()=>{
   assert.doesNotThrow(()=>checkUpgrade(old,next));
   assert.throws(()=>checkUpgrade(next,old));
   assert.throws(()=>checkUpgrade(old,{...next,resource_revision:0}));
+});
+
+test("immutable reuse requires exact key, size and single-part content identity",()=>{
+  const data=Buffer.from("verified immutable object"),sha256=crypto.createHash("sha256").update(data).digest("hex");
+  const md5=crypto.createHash("md5").update(data).digest("hex");
+  const item={key:"blobs/"+sha256+".z",sha256,size:data.length};
+  const remote={Key:item.key,Size:data.length,ETag:'"'+md5+'"'};
+  assert.equal(sameImmutableObject(item,remote,md5),true);
+  assert.equal(sameImmutableObject(item,{...remote,Size:remote.Size+1},md5),false);
+  assert.equal(sameImmutableObject(item,{...remote,ETag:'"'+md5+'-2"'},md5),false);
+  assert.equal(sameImmutableObject(item,{...remote,ETag:'"'+'0'.repeat(32)+'"'},md5),false);
+  assert.equal(sameImmutableObject({...item,key:"unknown/"+sha256},remote,md5),false);
+  assert.equal(sameImmutableObject(item,undefined,md5),false);
 });

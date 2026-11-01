@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QPushButton,
     QRadioButton,
     QSizePolicy,
@@ -151,6 +152,8 @@ def create_settings_scroll_page(
     container = QFrame()
     container.setObjectName("settingsPage")
     layout = QVBoxLayout(container)
+    # Keep the scroll content minimum in sync with expanding child layouts.
+    layout.setSizeConstraint(QLayout.SetMinAndMaxSize)
     UiScaleManager.for_widget(parent).bind_layout(layout, margins=margins, spacing=spacing)
     page.setWidget(container)
     return page, container, layout

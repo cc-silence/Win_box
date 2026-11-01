@@ -103,12 +103,10 @@ def _check_path(ref, directory=False):
 
 
 def _read_reference(ref, check, masker):
-    if ref.kind not in ('text', 'ssh'):
+    if ref.kind not in ('text',):
         raise ValueError('unsupported diagnostic format')
     if ref.kind == 'text' and ref.path.suffix.lower() not in ('.txt', '.log'):
         raise ValueError('unsupported text format')
-    if ref.kind == 'ssh' and ref.path.name != 'ssh-failure.json':
-        raise ValueError('unsupported structured diagnostic')
     path, before = _check_path(ref)
     check()
     with path.open('rb') as stream:
@@ -132,108 +130,15 @@ def _read_reference(ref, check, masker):
     text = raw.decode('utf-8-sig')
     if '\x00' in text:
         raise ValueError('binary diagnostic')
-    if ref.kind == 'ssh':
-        data = json.loads(text)
-        if not isinstance(data, dict):
-            raise ValueError('invalid SSH diagnostic')
-        allowed = {'stage', 'kind', 'action', 'elapsed_seconds', 'exception_type'}
-        failures = data.get('failures', [])
-        if not isinstance(failures, list):
-            raise ValueError('invalid SSH failures')
-        records = []
-        for record in failures[:12]:
-            if not isinstance(record, dict):
-                raise ValueError('invalid SSH failure record')
-            records.append({key: value for key, value in record.items() if key in allowed
-                            and (value is None or isinstance(value, (str, int, float, bool)))})
-        records = [{k: sanitized_text(v, masker) if isinstance(v, str) else v for k, v in record.items()} for record in records]
-        data = {'connected': bool(data.get('connected', False)), 'failures': records}
-        text = json.dumps(data, ensure_ascii=False, indent=2)
     return raw, text
 
 
-def _expand_references(references, check, skipped, masker):
-    """\u53ea\u5c55\u5f00\u5df2\u5f15\u7528\u4f1a\u8bdd\u7684\u767d\u540d\u5355\u8bca\u65ad\uff0c\u4e0d\u9012\u5f52\u626b\u63cf\u3002"""
-    from modules.config_manager import CAPTURE_WORK_DIR
-    allowed_roots = {Path(os.path.abspath(CAPTURE_WORK_DIR)),
-                     Path(os.path.abspath(Path(tempfile.gettempdir()) / 'winbox-capture-work'))}
-    for ref, count in references:
-        check()
-        if ref.kind != 'session':
-            yield ref, count
-            continue
-        try:
-            if Path(os.path.abspath(ref.root)) not in allowed_roots:
-                raise ValueError('unregistered session root')
-            directory, _ = _check_path(ref, directory=True)
-            with os.scandir(directory) as children:
-                for number, child in enumerate(children):
-                    check()
-                    if number >= MAX_REFERENCES:
-                        raise ValueError('session directory entry limit exceeded')
-                    name = child.name
-                    if name == 'ssh-failure.json':
-                        kind = 'ssh'
-                    elif re.fullmatch(r'[A-Za-z0-9_-]{1,32}-wireless-diag\.txt', name) or name == 'takeover-restore-audit.txt':
-                        kind = 'text'
-                    else:
-                        continue
-                    yield DiagnosticReference(Path(child.path), directory, kind), count
-        except (OSError, ValueError) as exc:
-            if isinstance(exc, (InterruptedError, TimeoutError)):
-                raise
-            skipped.append({'file': masker.text(ref.path.name), 'reason': sanitized_text(str(exc), masker)})
 
 
-def _router_context_bytes(text, masker):
-    """导出边界再核对设备白名单并脱敏，调用方不能通过附加信息泄露配置。"""
-    if not text:
-        return b""
-    if len(text.encode("utf-8"))>64*1024:
-        raise ValueError("router diagnostic context exceeds budget")
-    data=json.loads(text)
-    if not isinstance(data,dict) or data.get("schema_version")!=1:
-        raise ValueError("unsupported router diagnostic context")
-    def fields(source,strings=(),numbers=()):
-        if not isinstance(source,dict):
-            raise ValueError("invalid router diagnostic object")
-        result={key:sanitized_text(source[key],masker) for key in strings
-                if isinstance(source.get(key),str)}
-        result.update({key:source[key] for key in numbers if key in source
-                       and (source[key] is None or isinstance(source[key],(int,float,bool)))})
-        return result
-    result=fields(data,("captured_at","connection_state","note","pmkid_tool"),("schema_version",))
-    device=data.get("device")
-    result["device"]=None
-    if device is not None:
-        result["device"]=fields(device,("model","board_name","distribution","version","revision","target","architecture",
-            "package_architecture","package_manager","kernel_version"),
-            ("memory_mb","free_memory_mb","free_storage_mb","sftp_available"))
-        radios=device.get("radios",[])
-        if not isinstance(radios,list) or len(radios)>256:
-            raise ValueError("invalid radio diagnostic list")
-        rows=[]
-        for radio in radios:
-            row=fields(radio,("name","driver"),("channel","free","monitor_supported","interface_count"))
-            row["bands"]=[sanitized_text(value,masker) for value in radio.get("bands",[])[:8] if isinstance(value,str)]
-            rows.append(row)
-        result["device"]["radios"]=rows
-        dependencies=data.get("dependencies",[])
-        if not isinstance(dependencies,list) or len(dependencies)>64:
-            raise ValueError("invalid dependency diagnostic list")
-        result["dependencies"]=[]
-        for item in dependencies:
-            row=fields(item,("feature","state","detail"))
-            packages=item.get("missing_packages",[])
-            if not isinstance(packages,list) or len(packages)>64:
-                raise ValueError("invalid missing package list")
-            row["missing_packages"]=[sanitized_text(value,masker) for value in packages if isinstance(value,str)]
-            result["dependencies"].append(row)
-    return json.dumps(result,ensure_ascii=False,indent=2).encode("utf-8")
 
 
 def export_logs(destination, category, entries, masker=None, references=(), omitted=0,
-                cancel=None, app_version='', timeout=60, router_context=''):
+                cancel=None, app_version='', timeout=60):
     """\u540e\u53f0\u5bfc\u51fa\u51bb\u7ed3\u5feb\u7167\uff0c\u5931\u8d25\u4e0d\u8986\u76d6\u539f\u76ee\u6807\u3002"""
     masker = masker or Masker()
     deadline = time.monotonic() + timeout
@@ -248,7 +153,6 @@ def export_logs(destination, category, entries, masker=None, references=(), omit
     payload = info.encode('utf-8')
     if len(payload) > MAX_INFO_BYTES:
         payload = payload[-MAX_INFO_BYTES:].decode('utf-8', errors='ignore').encode('utf-8')
-    context_bytes=_router_context_bytes(router_context,masker)
     network_bytes = b''
     if category in ('\u4e0b\u8f7d', '\u66f4\u65b0', 'download', 'update'):
         from modules.platform_services.network_inventory import network_snapshot
@@ -256,15 +160,17 @@ def export_logs(destination, category, entries, masker=None, references=(), omit
         check()
         network = network_snapshot(cancel, timeout=min(8, max(.1, deadline-time.monotonic())))
         network['direct_events'] = recent_direct_events()
+        from modules.network_diagnostics import recent_network_events
+        network['proxy_events'] = recent_network_events()
         # 没有 MAC 字段；保留 IPv6 地址，避免被 MAC 正则误判。
         network_masker = Masker(masker.pattern, masker.overflow, mask_mac=False)
         network_bytes = sanitized_text(json.dumps(network, ensure_ascii=False, indent=2), network_masker).encode('utf-8')
         if len(network_bytes) > 256 * 1024:
             raise ValueError('Network diagnostic exceeds budget')
         check()
-    used = len(payload) + len(context_bytes) + len(network_bytes) + 1024 * 1024
+    used = len(payload) + len(network_bytes) + 1024 * 1024
     index, skipped, attachments, seen = [], [], [], {}
-    for ref, count in _expand_references(references, check, skipped, masker):
+    for ref, count in references:
         check()
         alias = sanitized_text(ref.path.name, masker)
         try:
@@ -291,13 +197,12 @@ def export_logs(destination, category, entries, masker=None, references=(), omit
     # Reserve bounds apply to metadata as well; never emit arbitrary source paths.
     metadata = json.dumps({'attachments': index, 'skipped': skipped,
                            'references_omitted': omitted,
-                           'router_information': 'router-info.json' if context_bytes else None,
                            'network_information': 'network-info.json' if network_bytes else None}, ensure_ascii=False, indent=2).encode('utf-8')
     if len(metadata) > 1024 * 1024:
         raise ValueError('diagnostic index exceeds metadata budget')
     readme = (f'WinBox {app_version}\nCategory: {sanitized_text(category, masker)}\n'
               'Export is always redacted. Referenced diagnostics and download/update network snapshots are included.\n').encode('utf-8')
-    if len(payload) + len(context_bytes) + len(network_bytes) + sum(len(data) for _, data in attachments) + len(metadata) + len(readme) > MAX_TOTAL_BYTES:
+    if len(payload) + len(network_bytes) + sum(len(data) for _, data in attachments) + len(metadata) + len(readme) > MAX_TOTAL_BYTES:
         raise ValueError('total export budget exceeded')
     fd, temporary = tempfile.mkstemp(prefix='.winbox-log-', suffix='.part', dir=destination.parent)
     os.close(fd)
@@ -305,8 +210,6 @@ def export_logs(destination, category, entries, masker=None, references=(), omit
         check()
         with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as archive:
             archive.writestr('information.txt', payload)
-            if context_bytes:
-                archive.writestr('router-info.json',context_bytes)
             if network_bytes:
                 archive.writestr('network-info.json', network_bytes)
             for name, data in attachments:

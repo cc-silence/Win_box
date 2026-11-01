@@ -14,6 +14,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
+from .network_diagnostics import record_event, endpoint
 from .socks_transport import connect_via_socks, is_socks_proxy
 
 BUFFER_LIMIT = 65536
@@ -21,8 +22,10 @@ IDLE_TIMEOUT = 120
 MAX_CONNECTIONS = 64
 
 
-def _relay(left, right, stopped):
+def _relay(left, right, stopped, stats=None):
     """双向透传字节，支持半关闭和取消，每个方向最多缓存 64 KiB。"""
+    stats = stats if stats is not None else {}
+    stats.update(client_bytes=0, upstream_bytes=0, end="cancelled")
     peers = {left: right, right: left}
     pending = {left: bytearray(), right: bytearray()}
     reading = {left, right}
@@ -32,6 +35,7 @@ def _relay(left, right, stopped):
     last_activity = time.monotonic()
     while not stopped.is_set() and (reading or any(pending.values())):
         if time.monotonic() - last_activity > IDLE_TIMEOUT:
+            stats["end"] = "idle_timeout"
             return
         readers = [c for c in reading if len(pending[peers[c]]) < BUFFER_LIMIT]
         writers = [c for c, data in pending.items() if data]
@@ -51,9 +55,12 @@ def _relay(left, right, stopped):
             except BlockingIOError:
                 continue
             if data:
+                stats["client_bytes" if connection is left else "upstream_bytes"] += len(data)
                 pending[peers[connection]].extend(data)
                 last_activity = time.monotonic()
             else:
+                stats.setdefault("first_eof", "client" if connection is left else "upstream")
+                stats["end"] = "client_eof" if connection is left else "upstream_eof"
                 reading.remove(connection)
         for source, destination in peers.items():
             if source not in reading and not pending[destination] and destination not in shutdown:
@@ -73,12 +80,17 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     def _forward(self):
         connected = False
         upstream = None
+        started = time.monotonic()
+        details = {}
+        stage = "destination"
         try:
             target = urlsplit('//' + self.path if self.command == 'CONNECT' else self.path)
             if not target.hostname or (self.command != 'CONNECT' and target.scheme != 'http'):
                 self.send_error(400, 'Invalid proxy request destination')
                 return
             port = target.port or (443 if self.command == 'CONNECT' else 80)
+            details.update(target=target.hostname, port=port)
+            stage = "upstream_connect"
             upstream = self.server.open_connection(target.hostname, port)
             self.server.track(upstream)
             if self.command == 'CONNECT':
@@ -96,12 +108,19 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 head += 'Connection: close\r\n\r\n'
                 upstream.sendall(head.encode('iso-8859-1'))
             connected = True
-            _relay(self.connection, upstream, self.server.stopped)
+            stage = "relay"
+            details["local_address"] = upstream.getsockname()[0]
+            _relay(self.connection, upstream, self.server.stopped, details)
         except (OSError, ValueError, UnicodeError) as error:
+            details.update(error=type(error).__name__, error_code=getattr(error, "winerror", None) or getattr(error, "errno", None))
             if not connected and not self.server.stopped.is_set():
                 logging.getLogger('winbox.proxy').warning('Transport connection failed: %s', type(error).__name__)
                 self.send_error(502, 'Upstream connection failed')
         finally:
+            record_event("bridge", attempt_id=self.server.context_id,
+                         channel="direct" if self.server.connector else "socks",
+                         endpoint=endpoint(self.server.proxy_url), stage=stage,
+                         elapsed_ms=round((time.monotonic()-started)*1000), **details)
             if upstream is not None:
                 self.server.untrack(upstream)
                 upstream.close()
@@ -123,7 +142,8 @@ class _ProxyServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     block_on_close = False
     request_queue_size = 64
 
-    def __init__(self, proxy_url, connector=None):
+    def __init__(self, proxy_url, connector=None, context_id=""):
+        self.context_id = context_id
         self.proxy_url = proxy_url
         self.connector = connector
         self.stopped = threading.Event()
@@ -190,7 +210,8 @@ class ProxyBridgePool:
 
     HTTP 原样返回，SOCKS 和多网卡直连按需转接；关闭时释放端口和连接。
     """
-    def __init__(self):
+    def __init__(self, context_id=""):
+        self.context_id = context_id
         self._bridges = {}
         self._lock = threading.Lock()
 
@@ -209,7 +230,7 @@ class ProxyBridgePool:
                 return ''
             if len({index for _, index, _ in rows}) < 2:
                 return ''
-            server = _ProxyServer('', connector=DirectConnector())
+            server = _ProxyServer('', connector=DirectConnector(), context_id=self.context_id)
             server.slots = threading.BoundedSemaphore(16)
             thread = threading.Thread(target=server.serve_forever,
                                       kwargs={'poll_interval': .05}, daemon=True, name='WinBox-Direct')
@@ -229,7 +250,7 @@ class ProxyBridgePool:
             if proxy_url not in self._bridges:
                 if len(self._bridges) >= 8:
                     raise RuntimeError('Too many SOCKS routes in one operation; restart the download engine')
-                server = _ProxyServer(proxy_url)
+                server = _ProxyServer(proxy_url, context_id=self.context_id)
                 thread = threading.Thread(target=server.serve_forever,
                                           kwargs={'poll_interval': 0.05}, daemon=True, name='WinBox-SOCKS')
                 try:

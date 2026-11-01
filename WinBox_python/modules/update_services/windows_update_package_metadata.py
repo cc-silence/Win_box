@@ -124,3 +124,11 @@ def read_catalog_metadata(package_path: Path, expected_target: dict[str, str] | 
     if architecture not in {"x64", "x86"} or architecture not in package_path.name.casefold():
         return None
     return payload
+
+def external_windows_package_candidate(package_path: Path) -> bool:
+    """\u8bc6\u522b\u65e0 WinBox \u786e\u8ba4\u5355\u7684\u6807\u51c6\u547d\u540d\u5916\u90e8 MSU\uff0c\u4e0d\u5ba3\u79f0\u5df2\u9a8c\u8bc1\u9002\u7528\u6027\u3002"""
+    if metadata_path(package_path).exists():
+        return False
+    return bool(re.fullmatch(
+        r"windows(?:10|11)\.0-kb\d{6,8}-(?:x64|x86)(?:_[a-f0-9]{40}|_[a-f0-9]{64})?\.msu",
+        package_path.name, re.IGNORECASE))

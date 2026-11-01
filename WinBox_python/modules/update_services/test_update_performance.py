@@ -14,7 +14,7 @@ class SignatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"package.exe"; p.write_bytes(b"original")
             config={"signature_publisher":"vendor"}
-            with patch.object(sig.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
+            with patch.object(sig,"inspect_signature",return_value={"status":"valid","publisher":"Independent vendor"}) as run:
                 self.assertTrue(sig.verify_signature(p,config,"fixture")[0])
                 self.assertTrue(sig.verify_signature(p,dict(config),"fixture")[0])
                 self.assertEqual(run.call_count,1)
@@ -22,29 +22,29 @@ class SignatureTests(unittest.TestCase):
                 self.assertTrue(sig.verify_signature(p,config,"fixture")[0])
                 config["signature_publisher"]="another vendor"
                 self.assertTrue(sig.verify_signature(p,config,"fixture")[0])
-                self.assertEqual(run.call_count,3)
+                self.assertEqual(run.call_count,2)
                 identity,issued=config[sig.RECEIPT_KEY]
                 config[sig.RECEIPT_KEY]=(identity,issued-301)
                 self.assertTrue(sig.verify_signature(p,config,"fixture")[0])
-                self.assertEqual(run.call_count,4)
+                self.assertEqual(run.call_count,3)
 
     def test_failure_timeout_and_change_during_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"package.exe"; p.touch()
-            for result in (2,3):
+            for result in ("invalid","unavailable"):
                 config={}
-                with patch.object(sig.subprocess,"run",return_value=SimpleNamespace(returncode=result)) as run:
+                with patch.object(sig,"inspect_signature",return_value={"status":result}) as run:
                     self.assertFalse(sig.verify_signature(p,config,"fixture")[0])
                     self.assertFalse(sig.verify_signature(p,config,"fixture")[0])
                     self.assertEqual(run.call_count,2)
                 self.assertNotIn(sig.RECEIPT_KEY,config)
-            with patch.object(sig.subprocess,"run",side_effect=subprocess.TimeoutExpired("ps",60)):
+            with patch.object(sig,"inspect_signature",side_effect=subprocess.TimeoutExpired("ps",60)):
                 self.assertFalse(sig.verify_signature(p,{},"fixture")[0])
             def change(*args,**kwargs):
                 p.write_bytes(b"changed")
-                return SimpleNamespace(returncode=0)
+                return {"status":"valid","publisher":"Independent vendor"}
             config={}
-            with patch.object(sig.subprocess,"run",side_effect=change):
+            with patch.object(sig,"inspect_signature",side_effect=change):
                 self.assertFalse(sig.verify_signature(p,config,"fixture")[0])
             self.assertNotIn(sig.RECEIPT_KEY,config)
 
@@ -89,7 +89,7 @@ class PreflightTests(unittest.TestCase):
             config={"verify_signature":True,"signature_publisher":"vendor"}
             worker=UpdateProcessPreflightWorker("fixture",config,package_path=path)
             results=[];worker.scan_finished.connect(lambda sid,plan:results.append(plan))
-            with patch("modules.main_pages.update_process_preflight_worker.build_process_close_plan",return_value={}),patch.object(sig.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as query:
+            with patch("modules.main_pages.update_process_preflight_worker.build_process_close_plan",return_value={}),patch.object(sig,"inspect_signature",return_value={"status":"valid","publisher":"Independent vendor"}) as query:
                 worker.run()
                 self.assertEqual(len(results),1)
                 config.update(results[0])
@@ -105,7 +105,7 @@ class PreflightTests(unittest.TestCase):
         from modules.main_pages import update_signature_preflight as ui
         config={"verify_signature":True,sig.RESULT_KEY:(False,"failed")}
         dialog=SimpleNamespace(exec=lambda:ui.ConfirmDialog.Accepted)
-        with patch.object(ui,"create_themed_confirm_dialog",return_value=dialog),patch.object(sig.subprocess,"run",side_effect=AssertionError("UI must not run PowerShell")):
+        with patch.object(ui,"create_themed_confirm_dialog",return_value=dialog),patch.object(sig,"inspect_signature",side_effect=AssertionError("UI must not run PowerShell")):
             self.assertEqual(ui.confirm_update_signature("package.exe",config,"fixture",None,""),(True,True))
         self.assertFalse(config["verify_signature"])
 
