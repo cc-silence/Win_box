@@ -81,3 +81,26 @@ for(const [option,message] of [["badRange",/range mismatch/],["truncated",/trunc
     await assert.rejects(verifyArchive(remote.send,"bucket",job),message);
   });
 }
+
+test("interrupted range retries without hashing partial bytes twice",async t=>{
+  const {job,data}=await fixture(t),remote=store(data);let reads=0,destroyed=false;const progress=[];
+  const send=async command=>{
+    reads++;
+    if(reads===1) {
+      const body=Readable.from((async function*(){yield data.subarray(0,123);throw Object.assign(new Error("aborted"),{code:"ECONNRESET"});})());
+      body.on("close",()=>{destroyed=true;});
+      return {ContentRange:"bytes 0-"+(PART_BYTES-1)+"/"+job.size,ContentLength:PART_BYTES,Body:body};
+    }
+    return remote.send(command);
+  };
+  await verifyArchive(send,"bucket",job,line=>progress.push(line));
+  assert.equal(reads,5);assert(destroyed);assert.equal(progress.filter(x=>x.startsWith("Interrupted")).length,1);
+});
+test("transport retries are bounded and corrupt content is never retried",async t=>{
+  const {job,data}=await fixture(t);let calls=0;
+  await assert.rejects(verifyArchive(async()=>{calls++;throw Object.assign(new Error("reset"),{code:"ECONNRESET"});},"bucket",job),/reset/);
+  assert.equal(calls,3);
+  const remote=store(data,{badRange:true});
+  await assert.rejects(verifyArchive(remote.send,"bucket",job),/range mismatch/);
+  assert.equal(remote.calls.length,1);
+});

@@ -5,6 +5,8 @@ import {
   AbortMultipartUploadCommand, HeadObjectCommand, GetObjectCommand
 } from "@aws-sdk/client-s3";
 
+import {readRemoteObject} from "./remote_read.mjs";
+
 export const PART_BYTES = 5 * 1024 * 1024;
 
 // 持有发布锁并通过容量校验后，最多并发三个分块；失败回收本次上传。
@@ -72,28 +74,28 @@ export async function uploadArchive(send, bucket, job, progress = () => {}) {
 
 // 逐段回读并计算全文件指纹，拒绝错误范围、截断或内容损坏。
 export async function verifyArchive(send, bucket, job, progress = () => {}) {
-  const hash = crypto.createHash("sha256");
+  let hash = crypto.createHash("sha256");
   let bytes = 0;
   for (let start = 0; start < job.size; start += PART_BYTES) {
     const end = Math.min(job.size - 1, start + PART_BYTES - 1);
     const expected = end - start + 1;
-    const remote = await send(new GetObjectCommand({
+    const verified = await readRemoteObject(send, {
       Bucket: bucket, Key: job.key, Range: "bytes=" + start + "-" + end
-    }));
-    try {
+    }, async remote => {
       if (remote.ContentRange !== "bytes " + start + "-" + end + "/" + job.size ||
           remote.ContentLength !== expected) throw new Error("Remote archive range mismatch");
+      const candidate = hash.copy();
       let received = 0;
       for await (const chunk of remote.Body) {
         received += chunk.length;
         if (received > expected) throw new Error("Remote archive range exceeded");
-        hash.update(chunk);
+        candidate.update(chunk);
       }
       if (received !== expected) throw new Error("Remote archive range truncated");
-      bytes += received;
-    } finally {
-      remote.Body?.destroy?.();
-    }
+      return {hash: candidate, bytes: received};
+    }, progress);
+    hash = verified.hash;
+    bytes += verified.bytes;
     progress("Archive bytes verified: " + bytes + "/" + job.size);
   }
   if (bytes !== job.size || hash.digest("hex") !== job.sha256)

@@ -9,6 +9,8 @@ import {checkCapacity,checkUpgrade,verifyEnvelope,sameImmutableObject} from "./r
 import {acquireWriterLease,maintainStorage,incomingCatalogRecord} from "./r2_maintenance.mjs";
 import {uploadArchive,verifyArchive} from "./archive_transfer.mjs";
 
+import {readRemoteObject} from "./remote_read.mjs";
+
 const required = ["CLOUDFLARE_ACCOUNT_ID", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"];
 if (required.some(name => !process.env[name])) throw new Error("R2 credentials are not configured");
 if (!/^[a-f0-9]{32}$/.test(process.env.CLOUDFLARE_ACCOUNT_ID)) throw new Error("Invalid account ID");
@@ -148,10 +150,11 @@ async function main() {
         ContentType:item.key.startsWith("catalog/")?"application/json":"application/octet-stream",
         IfNoneMatch:"*",Metadata:{sha256:item.sha256}}));
     }
-    const remote=await send(new GetObjectCommand({Bucket:bucket,Key:item.key}));
-    let count=0;const hash=crypto.createHash("sha256");
-    for await(const chunk of remote.Body){count+=chunk.length;hash.update(chunk);}
-    if(count!==item.size || hash.digest("hex")!==item.sha256)throw new Error("Incremental upload read-back mismatch");
+    await readRemoteObject(send,{Bucket:bucket,Key:item.key},async remote=>{
+      let count=0;const hash=crypto.createHash("sha256");
+      for await(const chunk of remote.Body){count+=chunk.length;if(count>item.size)throw new Error("Incremental read exceeds size");hash.update(chunk);}
+      if(count!==item.size || hash.digest("hex")!==item.sha256)throw new Error("Incremental upload read-back mismatch");
+    },console.log);
   };
   for(let offset=0;offset<(job.objects||[]).length;offset+=4) {
     await Promise.all(job.objects.slice(offset,offset+4).map(uploadObject));
