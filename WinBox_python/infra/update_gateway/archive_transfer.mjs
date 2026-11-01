@@ -73,29 +73,36 @@ export async function uploadArchive(send, bucket, job, progress = () => {}) {
 }
 
 // 逐段回读并计算全文件指纹，拒绝错误范围、截断或内容损坏。
+export const VERIFY_BYTES = 1024 * 1024;
 export async function verifyArchive(send, bucket, job, progress = () => {}) {
-  let hash = crypto.createHash("sha256");
+  const hash = crypto.createHash("sha256");
   let bytes = 0;
-  for (let start = 0; start < job.size; start += PART_BYTES) {
-    const end = Math.min(job.size - 1, start + PART_BYTES - 1);
-    const expected = end - start + 1;
-    const verified = await readRemoteObject(send, {
-      Bucket: bucket, Key: job.key, Range: "bytes=" + start + "-" + end
-    }, async remote => {
-      if (remote.ContentRange !== "bytes " + start + "-" + end + "/" + job.size ||
-          remote.ContentLength !== expected) throw new Error("Remote archive range mismatch");
-      const candidate = hash.copy();
-      let received = 0;
-      for await (const chunk of remote.Body) {
-        received += chunk.length;
-        if (received > expected) throw new Error("Remote archive range exceeded");
-        candidate.update(chunk);
-      }
-      if (received !== expected) throw new Error("Remote archive range truncated");
-      return {hash: candidate, bytes: received};
-    }, progress);
-    hash = verified.hash;
-    bytes += verified.bytes;
+  const count = Math.ceil(job.size / VERIFY_BYTES);
+  for (let first = 0; first < count; first += 3) {
+    const results = await Promise.allSettled(
+      Array.from({length: Math.min(3, count - first)}, async (_, index) => {
+        const start = (first + index) * VERIFY_BYTES;
+        const end = Math.min(job.size - 1, start + VERIFY_BYTES - 1);
+        const expected = end - start + 1;
+        return readRemoteObject(send, {
+          Bucket: bucket, Key: job.key, Range: "bytes=" + start + "-" + end
+        }, async remote => {
+          if (remote.ContentRange !== "bytes " + start + "-" + end + "/" + job.size ||
+              remote.ContentLength !== expected) throw new Error("Remote archive range mismatch");
+          const buffer = Buffer.alloc(expected);
+          let received = 0;
+          for await (const chunk of remote.Body) {
+            if (received + chunk.length > expected) throw new Error("Remote archive range exceeded");
+            chunk.copy(buffer, received);received += chunk.length;
+          }
+          if (received !== expected) throw new Error("Remote archive range truncated");
+          return buffer;
+        }, progress);
+      })
+    );
+    const failed = results.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+    for (const result of results) {hash.update(result.value);bytes += result.value.length;}
     progress("Archive bytes verified: " + bytes + "/" + job.size);
   }
   if (bytes !== job.size || hash.digest("hex") !== job.sha256)
