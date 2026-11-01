@@ -23,7 +23,7 @@ const client = new S3Client({
   maxAttempts: 2,
 });
 const bucket = "winbox-updates";
-const send = (command) => client.send(command, {abortSignal: AbortSignal.timeout(180000)});
+const send = (command, options = {}) => client.send(command, {abortSignal: options.abortSignal || AbortSignal.timeout(180000)});
 async function bytes(body, limit=65536) {
   const chunks = [];
   let total = 0;

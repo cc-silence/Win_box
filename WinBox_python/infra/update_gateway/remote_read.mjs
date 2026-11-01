@@ -10,16 +10,29 @@ function interrupted(error) {
 }
 
 // Retry only interrupted transport reads; each attempt owns its stream and proof state.
-export async function readRemoteObject(send, input, consume, progress = () => {}) {
+export async function readRemoteObject(send, input, consume, progress = () => {}, timeoutMs = 180000) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new Error("Invalid read deadline");
   for (let attempt = 1; attempt <= 3; attempt++) {
-    let remote;
+    let remote, timer;
+    const controller = new AbortController();
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = Object.assign(new Error("Object read deadline exceeded"), {name: "TimeoutError"});
+        controller.abort(error);reject(error);
+      }, timeoutMs);
+    });
     try {
-      remote = await send(new GetObjectCommand(input));
-      return await consume(remote);
+      const operation = (async () => {
+        remote = await send(new GetObjectCommand(input), {abortSignal: controller.signal});
+        controller.signal.throwIfAborted();
+        return consume(remote);
+      })();
+      return await Promise.race([operation, deadline]);
     } catch (error) {
       if (attempt === 3 || !interrupted(error)) throw error;
       progress("Interrupted object read; retry " + attempt + "/2");
     } finally {
+      clearTimeout(timer);
       remote?.Body?.destroy?.();
     }
   }
