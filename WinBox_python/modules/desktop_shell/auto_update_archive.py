@@ -32,7 +32,7 @@ class AutoUpdateArchive(QObject):
         self.dialog = TaskProgressDialog(
             '自动更新并压缩到桌面',
             '更新前会等其他任务结束，请先保存未保存的编辑内容。\n'
-            '完成后自动重新打开原 WinBox；桌面副本开启主机模式。',
+            '完成后自动重新打开原 WinBox；桌面的压缩包副本可以拷贝到主机使用。',
             p._owner(), show_immediately=False, cancel_text='取消',
             progress_formatter=lambda done, total: '正在下载并校验更新… ' + f'{min(100, round(done * 100 / total))}%')
         self.dialog.cancelRequested.connect(self._request_cancel)
