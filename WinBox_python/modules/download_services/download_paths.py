@@ -8,7 +8,9 @@
 """
 
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+
+from modules.config_manager import resolve_portable_path
 
 
 INVALID_WINDOWS_NAME_CHARS = r'<>:"/\\|?*'
@@ -27,14 +29,53 @@ def safe_software_dir_name(name):
     return cleaned or "未命名软件", cleaned != original
 
 
-def software_download_directory(download_manager, name, configured_download_dir=""):
-    """计算一个软件在当前下载配置下的专属目录。
+def validate_download_location(location):
+    """检查自定义目录，避免子目录越界或相对路径被误用。"""
+    if not isinstance(location, dict) or not location.get("enabled"):
+        return ""
+    mode = location.get("mode")
+    text = str(location.get("path", "") or "").strip()
+    if not text:
+        return "请填写自定义下载位置。"
+    if mode == "subdir":
+        path = PureWindowsPath(text)
+        if not path.parts or path.is_absolute() or path.drive or path.root or any(part in {".", ".."} for part in path.parts):
+            return "子目录必须是全局下载目录内的相对路径，例如 tools\\browser。"
+        if any(any(ch in part for ch in '<>:"|?*') or part.endswith((' ', '.')) for part in path.parts):
+            return "子目录名包含 Windows 不支持的字符。"
+        return ""
+    if mode == "absolute":
+        path = resolve_portable_path(text)
+        if not path.is_absolute():
+            return "完全自定义模式需填写完整目录路径。"
+        if path.exists() and not path.is_dir():
+            return "下载位置是文件，请选择一个目录。"
+        return ""
+    return "下载位置模式无效，请重新选择。"
 
-    参数：download_manager 提供 ``normalized_download_dir``；name 是软件显示名称；
-    configured_download_dir 是原始下载目录配置，空字符串表示由管理器使用默认目录。
-    返回值：标准化下载根目录下的软件专属 Path。
-    副作用：只读取下载目录配置解析结果，不创建目录。
-    """
+
+def software_download_directory(download_manager, name, configured_download_dir="", node=None, download_root=None):
+    """返回软件实际下载目录，供下载和扫描共享。"""
+    location = (node or {}).get("download_location", {})
+    error = validate_download_location(location)
+    if error:
+        raise ValueError(error)
+    if isinstance(location, dict) and location.get("enabled") and location.get("mode") == "absolute":
+        return resolve_portable_path(str(location["path"]).strip())
+    if download_root is not None:
+        root = Path(download_root)
+    else:
+        configured = str(configured_download_dir or "").strip()
+        if not configured:
+            config = download_manager.load(migrate=False)
+            configured = config.get("download", "download_dir", fallback="")
+        root = Path(download_manager.normalized_download_dir(configured))
+    if isinstance(location, dict) and location.get("enabled"):
+        target = root.joinpath(*PureWindowsPath(str(location["path"]).strip()).parts)
+        try:
+            target.resolve().relative_to(root.resolve())
+        except ValueError as exc:
+            raise ValueError("子目录不能指向全局下载目录之外。") from exc
+        return target
     safe_name, _renamed = safe_software_dir_name(name)
-    root = Path(download_manager.normalized_download_dir(configured_download_dir))
     return root / safe_name

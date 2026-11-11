@@ -86,6 +86,9 @@ class UpdateContextActions:
             self._page._append_info("没有启用的软件项需要创建目录。", level="warning")
             return
         for item in messages:
+            if item["status"] == "error":
+                self._page._append_info(f"{item['name']}：下载位置无效：{item['error']}", level="error")
+                continue
             prefix = "已创建" if item["status"] == "created" else "已存在"
             self._page._append_info(f"{prefix}：{item['name']} -> {item['directory']}")
             if item.get("renamed"):
@@ -103,7 +106,7 @@ class UpdateContextActions:
             from modules.platform_services.windows_shortcuts import open_folder_in_explorer
             node = row_data.get("node", {})
             name = node.get("name", "未命名软件")
-            directory = software_download_directory(self._page.download_manager, name)
+            directory = software_download_directory(self._page.download_manager, name, node=node)
             open_folder_in_explorer(directory)
             self._page._append_info(f"已打开目录：{directory}")
         except Exception as exc:

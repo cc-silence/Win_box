@@ -13,7 +13,7 @@ from pathlib import Path
 
 from modules.config_manager import DownloadConfigManager
 from modules.config_services.software_items_manager import SoftwareItemsConfigManager
-from modules.download_services.download_paths import safe_software_dir_name
+from modules.download_services.download_paths import safe_software_dir_name, software_download_directory
 from modules.platform_services.system_architecture import (
     current_system_architecture,
     preferred_download_architecture,
@@ -60,6 +60,7 @@ class UpdatePackageScanner:
         self.skipped_incomplete_downloads = []
         self.skipped_unverified_windows_packages = []
         self.external_windows_packages = []
+        self.invalid_download_locations = []
 
     def download_root(self):
         """返回统一下载/离线更新根目录。"""
@@ -81,7 +82,14 @@ class UpdatePackageScanner:
         for node in self.enabled_software_items():
             name = node.get("name", "")
             safe_name, renamed = safe_software_dir_name(name)
-            directory = root / safe_name
+            location = node.get("download_location")
+            if isinstance(location, dict) and location.get("enabled"):
+                renamed = False
+            try:
+                directory = software_download_directory(self.download_manager, name, node=node, download_root=root)
+            except (ValueError, OSError) as exc:
+                messages.append({"status": "error", "name": name, "error": str(exc)})
+                continue
             if directory.exists():
                 messages.append({"status": "exists", "name": name, "directory": directory, "renamed": renamed, "safe_name": safe_name})
             else:
@@ -99,10 +107,18 @@ class UpdatePackageScanner:
         self.skipped_incomplete_downloads = []
         self.skipped_unverified_windows_packages = []
         self.external_windows_packages = []
+        self.invalid_download_locations = []
         for node in self.enabled_software_items():
             name = node.get("name", "")
             safe_name, renamed = safe_software_dir_name(name)
-            directory = root / safe_name
+            location = node.get("download_location")
+            if isinstance(location, dict) and location.get("enabled"):
+                renamed = False
+            try:
+                directory = software_download_directory(self.download_manager, name, node=node, download_root=root)
+            except (ValueError, OSError) as exc:
+                self.invalid_download_locations.append({"name": name, "error": str(exc)})
+                continue
             if self._has_incomplete_aria2_download(directory):
                 self.skipped_incomplete_downloads.append({
                     "name": name,

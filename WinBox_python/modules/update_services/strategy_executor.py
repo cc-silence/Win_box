@@ -420,6 +420,9 @@ class StrategyExecutor:
 
         download_only 直接返回成功；其余策略走统一更新管线。
         """
+        if strategy == "external_script":
+            from modules.update_services.external_script_launcher import launch_external_script
+            return launch_external_script(download_path, update_config, software_name)
         if strategy == "download_only":
             message = f"{software_name} 已下载到 {download_path}"
             write_update_log(update_config, message)

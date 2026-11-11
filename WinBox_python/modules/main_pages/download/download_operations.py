@@ -242,6 +242,20 @@ class DownloadOperationsCoordinator:
         """
         page = self._page
         node = row_data["node"]
+        if not row_data.get("_multi_downloads"):
+            manager = getattr(page, "software_manager", None)
+            if manager is not None:
+                from modules.config_services.software_item_tree import find_software_node
+                try:
+                    fresh = find_software_node(manager.load().get("items", []), software_id)
+                except (OSError, ValueError) as exc:
+                    page._append_info(f"{node.get('name', '')}：无法读取最新下载位置：{exc}", level="error")
+                    return
+                if fresh is not None:
+                    if "download_location" in fresh:
+                        node["download_location"] = fresh["download_location"]
+                    else:
+                        node.pop("download_location", None)
         name = node.get("name", "")
         check_result = page._check_results.get(software_id, {})
         download_url = check_result.get("download_url", "")
@@ -1042,4 +1056,4 @@ class DownloadOperationsCoordinator:
     def _software_download_dir(self, row_data):
         page = self._page
         name = row_data["node"].get("name", "未命名软件")
-        return software_download_directory(page.download_manager, name)
+        return software_download_directory(page.download_manager, name, node=row_data.get("node", {}))

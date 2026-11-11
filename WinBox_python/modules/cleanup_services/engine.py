@@ -68,37 +68,53 @@ def expand_roots(pattern, variables, cancel, deadline):
                 return
     yield from visit(parts[0], parts[1:])
 
-def walk_files(root, recursive, patterns, protected, cancel, deadline, on_error):
-    """流式枚举不跟随联接，单个文件出错不影响同级其他文件。"""
-    guard(cancel, deadline)
-    try:
-        if any(within(root, p) for p in protected) or linked(root):
-            return
-        with os.scandir(root) as entries:
-            for entry in entries:
-                guard(cancel, deadline)
-                try:
-                    if any(within(entry.path, p) for p in protected):
-                        continue
-                    s = entry.stat(follow_symlinks=False)
-                    if getattr(s, "st_file_attributes", 0) & 0x400 or stat.S_ISLNK(s.st_mode):
-                        continue
-                    if recursive and stat.S_ISDIR(s.st_mode):
-                        yield from walk_files(entry.path, True, patterns, protected, cancel, deadline, on_error)
-                    elif stat.S_ISREG(s.st_mode) and any(fnmatch.fnmatchcase(entry.name.casefold(), p.casefold()) for p in patterns):
-                        # Windows DirEntry.stat() 不提供文件 ID 和硬链接数，安全清单必须重读完整元数据。
-                        full = os.stat(entry.path, follow_symlinks=False)
-                        if ordinary(full):
-                            yield entry.path, full
-                except OSError as exc:
-                    on_error(exc)
-    except OSError as exc:
-        on_error(exc)
+def walk_files(root, recursive, patterns, protected, cancel, deadline, on_error, on_visit=None):
+    """流式遍历目录，保护路径只标准化一次；回调报告当前文件夹和检查数。"""
+    boundaries = tuple(os.path.abspath(p).casefold() for p in protected)
+    prefixes = tuple(p if p.endswith(os.sep) else p + os.sep for p in boundaries)
+    patterns = tuple(p.casefold() for p in patterns)
+
+    def is_protected(path):
+        normalized = os.path.abspath(path).casefold()
+        return normalized in boundaries or normalized.startswith(prefixes)
+
+    def visit(folder):
+        guard(cancel, deadline)
+        if on_visit:
+            on_visit(folder, 0)
+        try:
+            if is_protected(folder) or linked(folder):
+                return
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    guard(cancel, deadline)
+                    if on_visit:
+                        on_visit(folder, 1)
+                    try:
+                        if is_protected(entry.path):
+                            continue
+                        info = entry.stat(follow_symlinks=False)
+                        if getattr(info, "st_file_attributes", 0) & 0x400 or stat.S_ISLNK(info.st_mode):
+                            continue
+                        if recursive and stat.S_ISDIR(info.st_mode):
+                            yield from visit(entry.path)
+                        elif stat.S_ISREG(info.st_mode) and any(fnmatch.fnmatchcase(entry.name.casefold(), pattern) for pattern in patterns):
+                            # Windows 的目录元数据不含完整身份，保留文件 ID 和硬链接数校验。
+                            full = os.stat(entry.path, follow_symlinks=False)
+                            if ordinary(full):
+                                yield entry.path, full
+                    except OSError as exc:
+                        on_error(exc)
+        except OSError as exc:
+            on_error(exc)
+
+    yield from visit(root)
 
 class CleanupEngine:
     """由单个后台任务使用；清单存在临时 SQLite 中，关闭时回收，不常驻文件缓存。"""
-    def __init__(self, rules, variables, protected=(), process_check=None, system=None, custom_roots=(), file_policies=None):
+    def __init__(self, rules, variables, protected=(), process_check=None, system=None, custom_roots=(), file_policies=None, selected_keys=None):
         self.system = system
+        self.selected_keys = None if selected_keys is None else frozenset(selected_keys)
         self.system_snapshots = {}
         self.rules = rules
         self.variables = variables
@@ -136,17 +152,25 @@ class CleanupEngine:
     def scan(self, cancel, report):
         """只扫描，发出分类统计和当前阶段；取消或失败的清单不可进入清理。"""
         self.complete = False
+        known = {spec.key for spec in SPECS}
+        if self.selected_keys is not None and not self.selected_keys.issubset(known):
+            raise ValueError("扫描项目无效，请重新选择。")
+        specs = tuple(spec for spec in SPECS if self.selected_keys is None or spec.key in self.selected_keys)
+        self.stats = {spec.key: dict(key=spec.key, count=0, size=0, excluded=0, errors=0,
+                      pending=True, state="未勾选，未扫描", detail="") for spec in SPECS}
+        self.system_snapshots.clear()
         deadline = time.monotonic() + 900
         protected = self.protected + (self.directory.name,)
         with closing(self._connect()) as db:
             db.execute("DROP TABLE IF EXISTS files")
-            db.execute("CREATE TABLE files (path TEXT PRIMARY KEY COLLATE NOCASE, category TEXT, root TEXT, device INTEGER, inode INTEGER, size INTEGER, modified INTEGER)")
-            for index, spec in enumerate(SPECS):
+            # 身份编号和纳秒时间按十进制文本无损保存，避免 SQLite 有符号 64 位整数截断。
+            db.execute("CREATE TABLE files (path TEXT PRIMARY KEY COLLATE NOCASE, category TEXT, root TEXT, device TEXT, inode TEXT, size INTEGER, modified TEXT)")
+            for index, spec in enumerate(specs):
                 guard(cancel, deadline)
                 protected = self._category_protection(spec.key)
                 item = dict(key=spec.key, count=0, size=0, excluded=0, errors=0, state="扫描中", detail="")
                 self.stats[spec.key] = item
-                report(dict(stage="scan", completed=index, total=len(SPECS), item=dict(item), title=spec.title))
+                report(dict(stage="scan", completed=index, total=len(specs), item=dict(item), title=spec.title))
                 if spec.processes and self.process_check(spec.processes):
                     item.update(blocked=True, state="已跳过：后台进程仍在运行", detail="即使软件窗口关闭，也可能仍有后台进程；本项尚未扫描，不代表没有缓存。")
                 elif spec.kind != "files":
@@ -171,13 +195,25 @@ class CleanupEngine:
                         except (OSError, ValueError) as exc:
                             on_error(exc)
                             rules = ()
+                    checked = 0
+                    last_report = float('-inf')
+                    inserted = 0
+                    def on_visit(folder, count):
+                        # 由真实遍历触发，限频避免后台信号挤占界面队列。
+                        nonlocal checked, last_report
+                        checked += count
+                        now = time.monotonic()
+                        if now - last_report >= 0.15:
+                            report(dict(stage="scan", completed=index, total=len(specs), item=dict(item),
+                                        title=spec.title, folder=folder, checked=checked))
+                            last_report = now
                     for rule in rules:
                         try:
                             for root in expand_roots(rule.path, self.variables, cancel, deadline):
                                 if any(within(root, p) for p in protected):
                                     continue
                                 try:
-                                    for path, s in walk_files(root, rule.recursive, rule.patterns, protected, cancel, deadline, on_error):
+                                    for path, s in walk_files(root, rule.recursive, rule.patterns, protected, cancel, deadline, on_error, on_visit=on_visit):
                                         if policy and not policy.accepts(path, root):
                                             item["excluded"] += 1
                                             continue
@@ -185,13 +221,13 @@ class CleanupEngine:
                                             item["excluded"] += 1
                                             continue
                                         cursor = db.execute("INSERT OR IGNORE INTO files VALUES (?,?,?,?,?,?,?)",
-                                            (path, spec.key, root, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns))
+                                            (path, spec.key, root, str(s.st_dev), str(s.st_ino), s.st_size, str(s.st_mtime_ns)))
                                         if cursor.rowcount:
                                             item["count"] += 1
                                             item["size"] += s.st_size
-                                        if (item["count"] + item["excluded"]) % 256 == 0:
-                                            db.commit()
-                                            report(dict(stage="scan", completed=index, total=len(SPECS), item=dict(item), title=spec.title))
+                                            inserted += 1
+                                            if inserted % 4096 == 0:
+                                                db.commit()
                                 except OSError as exc:
                                     item["errors"] += 1
                                     item["detail"] = "部分路径无法读取：" + str(exc)
@@ -203,7 +239,7 @@ class CleanupEngine:
                     if item["errors"]:
                         item["state"] += "（部分未读取）"
                 db.commit()
-                report(dict(stage="scan", completed=index+1, total=len(SPECS), item=dict(item), title=spec.title))
+                report(dict(stage="scan", completed=index+1, total=len(specs), item=dict(item), title=spec.title))
         self.complete = True
         return dict(self.stats)
 
@@ -212,7 +248,7 @@ class CleanupEngine:
         if not self.complete:
             raise ValueError("请先完成扫描，再选择清理项目。")
         selected = set(keys)
-        if not selected or not selected.issubset(self.stats):
+        if not selected or not selected.issubset(self.stats) or any(self.stats[key].get("pending") for key in selected):
             raise ValueError("清理项目无效，请重新扫描。")
         deadline = time.monotonic()+900
         result = dict(count=0, size=0, skipped=0, changed=0, processed=0, total=0, cancelled=False)
@@ -257,7 +293,8 @@ class CleanupEngine:
                 cursor = db.execute("SELECT path,root,device,inode,size,modified FROM files WHERE category=? ORDER BY path", (key,))
                 for row in cursor:
                     guard(cancel, deadline)
-                    path, root, *expected = row
+                    path, root, device, inode, size, modified = row
+                    expected = (int(device), int(inode), size, int(modified))
                     now = time.monotonic()
                     if spec.processes and now - checked_at > 0.5:
                         blocked = bool(self.process_check(spec.processes))

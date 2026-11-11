@@ -27,7 +27,7 @@ class SoftwareItemDialogConfigCollector:
         """收集更新方案配置。"""
         dialog = self._dialog
         strategy = dialog.update_strategy_combo.currentData() or "download_only"
-        actions_visible = strategy != "download_only"
+        actions_visible = strategy not in {"download_only", "external_script"}
         admin_supported = strategy in {"run_installer", "custom_script"}
         delete_old_supported = strategy in {"extract_copy", "multi_target_copy"}
         selected_targets = self.selected_update_targets()
@@ -41,7 +41,7 @@ class SoftwareItemDialogConfigCollector:
             "target_dir": "",
             "target_dirs": self.current_update_target_dirs(),
             "extract_mode": dialog.extract_mode_combo.currentData() or "flatten_top_folder",
-            "update_script": dialog.update_script_input.text().strip(),
+            "update_script": (dialog.external_script_input if strategy == "external_script" else dialog.update_script_input).text().strip(),
             "update_script_type": dialog.config_manager.script_type_from_path(dialog.update_script_input.text().strip()),
             "check_process": actions_visible and dialog.check_process_check.isChecked(),
             "process_names": dialog.process_names_input.text().strip(),

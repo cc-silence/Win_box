@@ -1,7 +1,8 @@
 :版本:01
-@echo off & cd /d %~dp0
+@echo off & cd /d "%~dp0"
 
 SetLocal EnableDelayedExpansion
+if /i "%~1"=="--self-test" goto :TorSelfTest
 title %~n0 & color 0a
 %1 %2
 
@@ -10,6 +11,9 @@ set thisMonth=00
 
 :: 初始化检查
 call :SelfCheck
+if errorlevel 1 exit /b 1
+
+
 :: 读取下载保存位置
 for /f "tokens=1* delims==" %%D in ('type "%~dp0bin\config.ini"') do if /i "%%D"=="downloadDir" set "downloadDir=%%~E"
 if not defined downloadDir set "downloadDir=%userprofile%\Downloads\软件下载%date0%"
@@ -43,6 +47,8 @@ cls
 :: 获取tor内核最新版本号
 echo.
 call :GetTorneiheVersion
+set "torVersionResult=%errorlevel%"
+if not "%torVersionResult%"=="0" exit /b %torVersionResult%
 
 ::检查系统版本
 cls
@@ -54,12 +60,14 @@ echo 当前系统：64 位
 echo 默认下载：64 位版本
 echo 按 Y 下载 64 位版本；按 N 下载 32 位版本
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "10秒后自动开始下载64位" -DefaultChoice Y -Seconds 10
+if errorlevel 2 goto :TorPromptFailed
 if %errorlevel%==0 (
-set urlTor=https://archive.torproject.org/tor-package-archive/torbrowser/%final_num%/tor-expert-bundle-windows-x86_64-%final_num%.tar.gz
+set "urlTor=%urlTor64%"
 goto :download)
 if %errorlevel%==1 (
-set urlTor=https://archive.torproject.org/tor-package-archive/torbrowser/%final_num%/tor-expert-bundle-windows-i686-%final_num%.tar.gz
+set "urlTor=%urlTor32%"
 goto :download
+
 )
 
 :choice2
@@ -68,16 +76,22 @@ echo 当前系统：32 位
 echo 默认下载：32 位版本
 echo 按 Y 下载 32 位版本；按 N 下载 64 位版本
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "10秒后自动开始下载32位" -DefaultChoice Y -Seconds 10
+if errorlevel 2 goto :TorPromptFailed
 if %errorlevel%==0 (
-set urlTor=https://archive.torproject.org/tor-package-archive/torbrowser/%final_num%/tor-expert-bundle-windows-i686-%final_num%.tar.gz
+set "urlTor=%urlTor32%"
 goto :download)
 if %errorlevel%==1 (
-set urlTor=https://archive.torproject.org/tor-package-archive/torbrowser/%final_num%/tor-expert-bundle-windows-x86_64-%final_num%.tar.gz
+set "urlTor=%urlTor64%"
 goto :download
 )
 
 :: 调用 wget 开始下载
 :download
+if not defined urlTor (
+    echo 官网未提供所选架构的最新正式版，请重新运行并选择另一架构。
+    pause
+    exit /b 1
+)
 if not exist "%~dp0%thisMonth%\" mkdir "%thisMonth%"
 %proxyWget% -c -P"%~dp0%thisMonth%" --user-agent=%userAgent% --tries=10 %urlTor% --no-check-certificate
 if errorlevel 1 goto :DownloadFailed
@@ -126,6 +140,11 @@ goto :eof
 
 :: #========== 初始化检查 ==========#
 :SelfCheck
+for %%F in ("%~dp0bin\curl\curl.exe" "%~dp0bin\resolve_tor_bundle.ps1" "%~dp0bin\confirm_with_countdown.ps1" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe") do if not exist "%%~F" (
+    echo 缺少下载依赖：%%~F
+    pause
+    exit /b 1
+)
 
 :: 检查 bin 文件夹是否存在
 if not exist "%~dp0bin\" (
@@ -215,35 +234,26 @@ goto :eof
 :: #========== 获取 Tor内核 版本信息 ==========#
 :GetTorneiheVersion
 
-:: 下载tor版本网页
-if exist "index.html" del /f /q "index.html" >nul 2>nul
-del /f /q temp* >nul 2>nul
-%proxyWget% --user-agent=%userAgent% --tries=10 https://www.torproject.org/download/tor/ --no-check-certificate
-
-:: 检测是否已下载
-dir /b /a-d index.html >nul 2>nul && (echo Tor内核版本显示网页已下载！ & ping -n 1 127.0.0.1 >nul) || (echo Tor内核版本显示网页下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :GetTorneiheVersion)
-
-:: 获取Tor内核最新版本号
-for /F "tokens=2 delims=>" %%A in ('type index.html ^| findstr /i "(tor*"') do (
-        echo %%A >>temp3.txt)
-
-if not exist temp3.txt (echo Tor内核版本显示网页下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :GetTorneiheVersion)
-
-for /F "tokens=3 delims= " %%j in (temp3.txt) do (
-       for /F "tokens=1 delims=)" %%k in ("%%j") do (
-       set num=%%k
-       goto :next1
-    )
+set "torPage=%TEMP%\tor-core-%RANDOM%-%RANDOM%.html"
+set "torLinks=%torPage%.txt"
+set "urlTor64="
+set "urlTor32="
+set "final_num="
+set "num="
+"%~dp0bin\curl\curl.exe" --fail --location --silent --show-error --connect-timeout 10 --max-time 30 --retry 1 --output "%torPage%" "https://download.torproject.org/tor/"
+if errorlevel 1 goto :TorVersionFailed
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\resolve_tor_bundle.ps1" -HtmlPath "%torPage%" > "%torLinks%"
+if errorlevel 1 goto :TorVersionFailed
+for /f "usebackq tokens=1* delims==" %%A in ("%torLinks%") do (
+    if "%%A"=="final_num" set "final_num=%%B"
+    if "%%A"=="num" set "num=%%B"
+    if "%%A"=="urlTor64" set "urlTor64=%%B"
+    if "%%A"=="urlTor32" set "urlTor32=%%B"
 )
-
-:next1
-for /F "tokens=1 delims= " %%i in (temp3.txt) do (
-    set final_num=%%i
-    goto :next2)
-
-:next2
-if exist "index.html" del /f /q "index.html" >nul 2>nul
-del /f /q temp* >nul 2>nul
+if not defined final_num goto :TorVersionFailed
+if not defined num goto :TorVersionFailed
+if not defined urlTor64 if not defined urlTor32 goto :TorVersionFailed
+del /f /q "%torPage%" "%torLinks%" >nul 2>nul
 
 ::查看所安装的tor内核版本
 set pth=C:\software\simproxy\proxy\tor\tor
@@ -256,14 +266,19 @@ for /F "tokens=3 delims= " %%a in ('%pth%\tor.exe --version ^| findstr /i "tor v
 )
 
 :next3
-if "%num%" equ "%ver%" (goto :1) else (goto :2)
+if "%num%"=="%ver%" (goto :1) else (goto :2)
 
 :1
 echo.
 echo.检测到要下载的 Tor 内核最新版本号为 %final_num% (tor %num%)，与系统中所安装的版本相同
 echo.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "是否继续下载，10秒后自动取消下载" -DefaultChoice N -Seconds 10
-if %errorlevel%==1 exit
+if errorlevel 2 goto :TorPromptFailed
+if %errorlevel%==1 (
+    echo 已取消下载。
+    pause
+    exit /b 2
+)
 
 goto :eof
 
@@ -272,7 +287,28 @@ echo.
 echo.检测到要下载的 Tor 内核最新版本号为 %final_num% (tor %num%)
 echo.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "是否继续下载，10秒后自动开始下载" -DefaultChoice Y -Seconds 10
-if %errorlevel%==1 exit
+if errorlevel 2 goto :TorPromptFailed
+if %errorlevel%==1 (
+    echo 已取消下载。
+    pause
+    exit /b 2
+)
 
 goto :eof
 :: #===== Tor内核 ===== 获取版本信息结束 ==========#
+
+:TorVersionFailed
+echo 获取 Tor 官方内核版本失败，请检查网络和代理设置。
+echo 诊断文件：%torPage%
+echo 解析结果：%torLinks%
+pause
+exit /b 1
+
+:TorPromptFailed
+echo 确认工具执行失败，请检查 PowerShell 和 bin\confirm_with_countdown.ps1。
+pause
+exit /b 1
+
+:TorSelfTest
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\resolve_tor_bundle.ps1" -SelfTest
+exit /b %errorlevel%

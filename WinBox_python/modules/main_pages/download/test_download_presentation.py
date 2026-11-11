@@ -157,8 +157,12 @@ class PresentationTests(unittest.TestCase):
         row={"id":"fixture","node":{},"status":STATUS_NOT_CHECKED}
         table=SimpleNamespace(setCellWidget=Mock())
         scanner=SimpleNamespace(scan_completed_packages=Mock(return_value={}))
-        page=SimpleNamespace(rows=[row],package_scanner=scanner,table=table,
-            _software_download_dir=lambda row:Path("unused"),_row_for_data=lambda row:0,
+        from configparser import ConfigParser
+        config=ConfigParser()
+        config.read_dict({"download":{"download_dir":str(Path("unused"))}})
+        manager=SimpleNamespace(load=lambda **kwargs:config,normalized_download_dir=lambda value:Path(value))
+        page=SimpleNamespace(rows=[row],package_scanner=scanner,table=table,download_manager=manager,
+            _row_for_data=lambda row:0,_append_info=Mock(),
             _build_status_widget=Mock(return_value="widget"))
         SoftwareDownloadPage._refresh_completed_package_states(page)
         page._build_status_widget.assert_not_called()

@@ -38,7 +38,7 @@ class DownloadTableLayoutManager:
         # 缩放初始化不是用户拖动，避免把默认列宽写回用户偏好。
         with QSignalBlocker(page.table.horizontalHeader()):
             page.table.horizontalHeader().setDefaultSectionSize(scale.px(110))
-        page.table.verticalHeader().setDefaultSectionSize(scale.px(52))
+        page.table.verticalHeader().setDefaultSectionSize(scale.px(40))
         # 不用 table.setStyleSheet("font: ...")，避免覆盖下载页 QSS 中的背景和单元格规则。
         page.table.setStyleSheet("")
         table_font = QFont(page._font_family())

@@ -6,7 +6,7 @@ import logging
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
 MAX_CONCURRENT_UPDATES = 3
-_TERMINAL_STATES = {'ready', 'no_plan', 'success', 'failed'}
+_TERMINAL_STATES = {'ready', 'no_plan', 'success', 'failed', 'external_started'}
 
 
 class UpdateQueueController(QObject):

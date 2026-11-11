@@ -40,4 +40,4 @@ def append_update_row(page, row_data):
 
     install_update_package_cells(page, row_data)
     page._install_status_cell(row_data)
-    table.setRowHeight(row, 54)
+    table.setRowHeight(row, page.scale_manager.px(48) if page.scale_manager else 48)

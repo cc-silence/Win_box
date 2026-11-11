@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
 )
 
 from modules.update_services.update_settings_manager import UpdateSettingsManager
+from modules.download_services.download_paths import validate_download_location
+from modules.config_manager import make_portable_path
 from modules.common_widgets.combo_box import CommonComboBox as QComboBox
 from ..common_widgets.path_list_editor import PathListEditor
 from modules.common_widgets.frameless_dialog import FramelessDialog
@@ -99,6 +101,13 @@ class SoftwareItemDialog(FramelessDialog):
         self.download_mode_switch_notice_input.setPlaceholderText("切换下载方式前显示给用户的提示内容")
         self.download_mode_switch_notice_input.setFixedHeight(76)
         self.download_mode_switch_notice_input.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.custom_download_location_check = QCheckBox("自定义下载位置", form_frame)
+        self.custom_download_mode_combo = QComboBox(form_frame)
+        self.custom_download_mode_combo.addItem("全局下载目录 + 自定义子目录", "subdir")
+        self.custom_download_mode_combo.addItem("完全自定义目录", "absolute")
+        self.custom_download_path_input, self.custom_download_path_button = create_dialog_path_input(
+            form_frame, "选择目录", tooltip="不同软件建议使用各自的目录，避免更新页混淆安装包。"
+        )
         self.enabled_check = QCheckBox("启用这个下载项", form_frame)
         self.allow_powershell_check = QCheckBox("允许 BAT 脚本使用 PowerShell 联网", form_frame)
         self.notes_input = QTextEdit(form_frame)
@@ -282,6 +291,13 @@ class SoftwareItemDialog(FramelessDialog):
             path_row(self, "更新脚本", self.update_script_input, self.update_script_button)
         )
 
+        self.external_script_input, self.external_script_button = create_dialog_path_input(
+            parent, "选择脚本", tooltip="选择自己维护的 BAT、CMD 或 Python 脚本。"
+        )
+        self.update_stack_pages["external_script"][1].addLayout(
+            path_row(self, "外置脚本", self.external_script_input, self.external_script_button)
+        )
+
         self.check_process_check = QCheckBox("更新前检查进程", parent)
         self.check_process_check.setToolTip(
             "更新前检查软件是否正在运行。默认只提示用户关闭，不自动结束进程，避免误杀正在工作的程序。"
@@ -440,6 +456,9 @@ class SoftwareItemDialog(FramelessDialog):
         self.update_script_button.clicked.connect(
             lambda: self.resource_picker.choose_optional_script(self.update_script_input)
         )
+        self.external_script_button.clicked.connect(
+            lambda: self.resource_picker.choose_external_script(self.external_script_input)
+        )
         self.post_script_button.clicked.connect(
             lambda: self.resource_picker.choose_optional_script(self.post_script_input)
         )
@@ -448,6 +467,11 @@ class SoftwareItemDialog(FramelessDialog):
         self.version_file_button.clicked.connect(self.resource_picker.choose_version_file)
         self.version_script_button.clicked.connect(
             lambda: self.resource_picker.choose_version_script(self.version_script_input)
+        )
+        self.custom_download_location_check.toggled.connect(self._update_custom_download_location)
+        self.custom_download_mode_combo.currentIndexChanged.connect(self._update_custom_download_location)
+        self.custom_download_path_button.clicked.connect(
+            lambda: self.resource_picker.choose_directory_for(self.custom_download_path_input, "选择下载目录")
         )
         self.update_strategy_combo.currentIndexChanged.connect(self.visibility_controller.update_update_inputs)
         self.version_method_combo.currentIndexChanged.connect(self.visibility_controller.update_version_check_inputs)
@@ -486,6 +510,17 @@ class SoftwareItemDialog(FramelessDialog):
         self.download_mode_switch_notice_check.setEnabled(both_enabled)
         show_notice_input = both_enabled and self.download_mode_switch_notice_check.isChecked()
         set_layout_visible(self.download_mode_notice_row, show_notice_input)
+
+    def _update_custom_download_location(self):
+        """按开关和模式同步下载位置控件。"""
+        enabled = self.custom_download_location_check.isChecked()
+        absolute = self.custom_download_mode_combo.currentData() == "absolute"
+        set_layout_visible(self.custom_download_mode_row, enabled)
+        set_layout_visible(self.custom_download_path_row, enabled)
+        self.custom_download_path_button.setVisible(enabled and absolute)
+        self.custom_download_path_input.setPlaceholderText(
+            "例如 C:\\Downloads\\Browser" if absolute else "例如 浏览器\\Firefox"
+        )
 
     def _current_default_download_mode(self):
         """返回当前允许方式下有效的默认下载方式。"""
@@ -548,6 +583,17 @@ class SoftwareItemDialog(FramelessDialog):
         except ValueError as error:
             self._show_error(str(error))
             return
+        location = {
+            "enabled": self.custom_download_location_check.isChecked(),
+            "mode": self.custom_download_mode_combo.currentData(),
+            "path": self.custom_download_path_input.text().strip(),
+        }
+        location_error = validate_download_location(location)
+        if location_error:
+            self._show_error(location_error)
+            return
+        if location["enabled"] and location["mode"] == "absolute":
+            location["path"] = make_portable_path(self.config_manager.resolve_path(location["path"]))
         version_check_config = self.config_collector.collect_version_check_config()
         version_check_error = validate_version_check_config(version_check_config, self.config_manager)
         if version_check_error:
@@ -575,6 +621,7 @@ class SoftwareItemDialog(FramelessDialog):
                 ),
                 "switch_notice": self.download_mode_switch_notice_input.toPlainText().strip(),
             },
+            "download_location": location,
             "enabled": self.enabled_check.isChecked(),
             "allow_powershell_network_for_bat": self.allow_powershell_check.isChecked(),
             "invert_icon_dark_theme": self.invert_icon_check.isChecked(),

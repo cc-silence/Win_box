@@ -25,24 +25,24 @@ def build_basic_settings_ui(dialog, section):
     section.addLayout(form_row(dialog, "", dialog.invert_icon_check))
     section.addLayout(path_row(dialog, "获取脚本", dialog.script_input, dialog.script_button))
     download_mode_row = QHBoxLayout()
-    download_mode_row.setContentsMargins(76, 0, 0, 0)
-    download_mode_row.setSpacing(18)
+    download_mode_row.setContentsMargins(0, 0, 0, 0)
+    download_mode_row.setSpacing(4)
     download_mode_row.addWidget(dialog.direct_mode_check)
     download_mode_row.addWidget(dialog.proxy_mode_check)
     download_mode_row.addWidget(QLabel("默认", dialog))
     download_mode_row.addWidget(dialog.default_download_mode_combo)
+    download_mode_row.addWidget(dialog.download_mode_switch_notice_check)
     download_mode_row.addStretch()
     section.addLayout(form_row(dialog, "下载方式", download_mode_row))
 
-    # 提示开关属于下载方式的附属选项，左边缘与“直连”复选框保持一致，不能按普通
-    # 空标签行紧贴输入列显示，否则会比下载方式选项向左偏一档。
-    download_mode_notice_check_row = QHBoxLayout()
-    download_mode_notice_check_row.setContentsMargins(76, 0, 0, 0)
-    download_mode_notice_check_row.addWidget(dialog.download_mode_switch_notice_check)
-    download_mode_notice_check_row.addStretch()
-    section.addLayout(form_row(dialog, "", download_mode_notice_check_row))
     dialog.download_mode_notice_row = form_row(dialog, "提示内容", dialog.download_mode_switch_notice_input)
     section.addLayout(dialog.download_mode_notice_row)
+
+    section.addLayout(form_row(dialog, "", dialog.custom_download_location_check))
+    dialog.custom_download_mode_row = form_row(dialog, "位置模式", dialog.custom_download_mode_combo)
+    section.addLayout(dialog.custom_download_mode_row)
+    dialog.custom_download_path_row = path_row(dialog, "下载位置", dialog.custom_download_path_input, dialog.custom_download_path_button)
+    section.addLayout(dialog.custom_download_path_row)
 
     arch_row = QHBoxLayout()
     arch_row.setContentsMargins(76, 0, 0, 0)

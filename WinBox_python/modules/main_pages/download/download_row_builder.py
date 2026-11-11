@@ -109,7 +109,7 @@ class DownloadRowBuilder:
         status_item.setForeground(QColor(0, 0, 0, 0))
         self.set_row_item(row, 6, status_item, row_data)
         page.table.setCellWidget(row, 6, page._build_status_widget(row_data))
-        page.table.setRowHeight(row, page.scale_manager.px(54) if page.scale_manager else 54)
+        page.table.setRowHeight(row, page.scale_manager.px(40) if page.scale_manager else 40)
         page.table.setRowHidden(row, entry["category"] in page.collapsed_categories)
         page.rows.append(row_data)
         if software_id:
@@ -180,7 +180,7 @@ class DownloadRowBuilder:
         原位更新图片、标签尺寸和行高，不销毁名称控件、不改变任务与行顺序。
         """
         page = self._page
-        row_height = page.scale_manager.px(54) if page.scale_manager else 54
+        row_height = page.scale_manager.px(40) if page.scale_manager else 40
         for row_data in page.rows:
             if "node" not in row_data or "row" not in row_data:
                 continue

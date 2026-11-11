@@ -87,18 +87,23 @@ class CleanupController(QObject):
                 protected.append(Path(path))
         protected.extend(home/name for name in ("Downloads", "Desktop", "Documents", "Pictures", "Videos", "Music"))
         rules = load_rules(BASE_DIR/"bin/cleanup")
-        from modules.platform_services.cleanup_browser_paths import portable_firefox_cache_paths
         from .catalog import FileRule
-        rules["firefox"] += tuple(FileRule(path, ("*",), True) for path in portable_firefox_cache_paths())
-        self._custom_snapshot = self.paths_manager.load()
-        custom_roots = self.paths_manager.active_paths(self._custom_snapshot, containers=protected)
+        selected = lambda key: self._scan_keys is None or key in self._scan_keys
+        if selected("firefox"):
+            from modules.platform_services.cleanup_browser_paths import portable_firefox_cache_paths
+            rules["firefox"] += tuple(FileRule(path, ("*",), True) for path in portable_firefox_cache_paths())
+        self._custom_snapshot = None
+        custom_roots = ()
+        if selected("custom_paths"):
+            self._custom_snapshot = self.paths_manager.load()
+            custom_roots = self.paths_manager.active_paths(self._custom_snapshot, containers=protected)
         rules["custom_paths"] = tuple(FileRule(str(root), ("*",), True) for root in custom_roots)
         from .system_adapter import SystemCleanupAdapter
         from .downloaded_packages import DownloadedPackagePolicy, KEY
         policy = DownloadedPackagePolicy(busy=self._download_busy, enabled=self._scan_keys is None or KEY in self._scan_keys)
         return CleanupEngine(rules, variables, protected,
                              lambda names: bool(cleanup_processes_for_names(names)), SystemCleanupAdapter(self._scan_keys),
-                             custom_roots=custom_roots, file_policies={KEY: policy})
+                             custom_roots=custom_roots, file_policies={KEY: policy}, selected_keys=self._scan_keys)
 
     def _start(self, operation):
         if self.active:

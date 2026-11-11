@@ -2,8 +2,9 @@
 
 <html lang="en">
 <head>
+<meta http-equiv="X-UA-Compatible" content="IE=9" />
 
-<meta http-equiv="Content-Type" content="text/html">
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
 	<meta charset="UTF-8">
 	<!-- <meta name="Generator" content="EditPlus"> -->
 	<!-- <meta name="Author" content=""> -->
@@ -15,7 +16,7 @@
 		APPLICATIONNAME = "网卡管理器"
 		
 		ID = "NetManger"
-		MAXIMIZEBUTTON="no"
+		MAXIMIZEBUTTON="yes"
 		MINIMIZEBUTTON="yes"
 		APPLICATION = "yes"
 		VERSION = "1.2"
@@ -25,6 +26,35 @@
 	/>
 
 	
+<script language="javascript" data-module="startup.js">
+// 提权在页面构造前完成，网卡列表准备好后才显示窗口。
+var AdapterStartup = (function () {
+    window.moveTo(-32000, -32000);
+    try {
+        var application = document.getElementById("NetManger");
+        var commandLine = application.commandLine;
+        if (typeof commandLine !== "string" || !commandLine) throw new Error("无法读取 HTA 启动参数。");
+        if (!/(^|\s)\/elevated(\s|$)/i.test(commandLine)) {
+            var shell = new ActiveXObject("Shell.Application");
+            shell.ShellExecute("mshta.exe", commandLine + " /elevated", "", "runas", 4);
+            window.close();
+            return {allowed:false};
+        }
+        return {allowed:true, show:function () {
+            var scale = parseFloat(document.body.style.zoom) || 1;
+            var width = Math.min(Math.round(1100 * scale), screen.availWidth);
+            var height = Math.min(Math.round(460 * scale), screen.availHeight);
+            window.moveTo(Math.max(0, Math.round((screen.availWidth - width) / 2)), Math.max(0, Math.round((screen.availHeight - height) / 2)));
+            window.focus();
+        }};
+    } catch (error) {
+        window.alert("启动失败：" + (error.description || error.message || String(error)));
+        window.close();
+        return {allowed:false};
+    }
+}());
+
+</script>
 	<style>
 		body{
 			font-size: 14px;
@@ -88,635 +118,623 @@
 	
 	</style>
 
+<style data-module="ui.css">
+/* Display only: legacy script identifiers and button classes stay unchanged. */
+html, body { margin: 0; padding: 0; overflow: hidden; }
+body { font: 14px "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; color: #182337; background: #f3f5f9; }
+#netUiHeader { padding: 17px 18px 13px; }
+#netUiHeader strong { display: block; font-size: 21px; font-weight: 600; }
+#netUiHeader span { display: block; margin-top: 5px; color: #52647b; font-size: 12px; }
+#show_network { margin: 0 18px; overflow: auto; background: #fff; border: 1px solid #d8e0eb; border-radius: 8px; }
+table { width: 100%; min-width: 900px; margin: 0; border: 0; border-spacing: 0; border-collapse: separate; text-align: center; table-layout: fixed; }
+th { padding: 10px 8px; border: 0; border-bottom: 1px solid #d8e0eb; background: #eef2f8; color: #52647b; font-weight: 600; white-space: nowrap; }
+td { padding: 10px 8px; border: 0; border-bottom: 1px solid #e0e6ef; vertical-align: middle; word-wrap: break-word; }
+input, select { box-sizing: border-box; font: 14px "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; color: #182337; background: #fff; border: 1px solid #cbd5e3; border-radius: 5px; }
+input { height: 32px; margin: 0 5px 0 0; padding: 4px 9px; }
+input[type=button] { cursor: pointer; white-space: nowrap; }
+input[type=button]:hover, input[type=button]:focus, select:focus { border-color: #2164d9; }
+.Custom { width: 136px; height: 32px; margin-right: 5px; padding: 4px 6px; font-family: Consolas, monospace; background: #f5f7fb; }
+.BtnEnable { color: #2164d9; }
+.BtnDisable { color: #c52f3c; }
+.BtnInputEnable { color: #182337; }
+.BtnInputDisable { color: #8d99aa; background: #f1f4f8; }
+#stateBar { margin: 0; padding: 12px 18px 4px; background: transparent; line-height: 40px; }
+#stateBar input { margin-bottom: 4px; }
+#netUiLabel { display: inline; margin: 0 8px 0 8px; }
+#netUiSize { width: 72px; height: 32px; padding: 4px 6px; margin: 0 8px 4px 0; vertical-align: middle; }
+#ShowInfo { display: block; line-height: 22px; color: #b34239; }
+p { margin: 0; padding: 0 18px 10px; font-size: 12px; color: #52647b; text-align: left; font-style: normal; }
+body.netUiDark { background: #151b26; color: #edf2fa; }
+body.netUiDark #netUiHeader span, body.netUiDark p { color: #b1bfd2; }
+body.netUiDark #show_network { background: #202938; border-color: #3b485d; }
+body.netUiDark th { color: #b1bfd2; background: #192231; border-color: #3b485d; }
+body.netUiDark td { border-color: #3b485d; }
+body.netUiDark input, body.netUiDark select { color: #edf2fa; background: #202938; border-color: #48576d; }
+body.netUiDark .Custom { background: #151b26; }
+body.netUiDark .BtnEnable { color: #83b2ff; }
+body.netUiDark .BtnDisable { color: #ff929c; }
+body.netUiDark .BtnInputDisable { color: #8896aa; background: #192231; }
+body.netUiDark #ShowInfo { color: #ffb4a7; }
+
+</style>
+<style data-module="dialog.css">
+#netDialogMask { position:fixed; left:0; top:0; right:0; bottom:0; z-index:1000; background:#182337; opacity:0.18; }
+body.netDialogBody { height:100%; }
+#dialogHeader { position:absolute; left:0; right:0; top:0; height:64px; box-sizing:border-box; padding:18px 22px; border-bottom:1px solid #d8e0eb; }
+#dialogHeader h1 { margin:0; font-size:18px; line-height:27px; }
+#dialogContent { position:absolute; top:64px; bottom:72px; left:0; right:0; padding:18px 22px; overflow:auto; box-sizing:border-box; }
+#dialogText { white-space:pre-wrap; line-height:1.7; word-wrap:break-word; }
+#dialogText h2 { margin:16px 0 6px; font-size:15px; color:#2164d9; }
+#dialogText h2:first-child { margin-top:0; }
+#dialogText p { margin:0 0 10px; padding:0; font-size:14px; line-height:1.7; color:inherit; white-space:normal; }
+#dialogFooter { position:absolute; left:0; right:0; bottom:0; height:72px; box-sizing:border-box; padding:18px 22px; text-align:right; border-top:1px solid #d8e0eb; }
+#dialogFooter input { min-width:78px; margin-left:8px; margin-right:0; }
+input.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }
+#dialogProgress { height:5px; margin-top:20px; background:#2164d9; border-radius:3px; }
+body.netUiDark #dialogHeader, body.netUiDark #dialogFooter { border-color:#3b485d; }
+body.netUiDark #dialogText h2 { color:#83b2ff; }
+body.netUiDark input.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }
+
+</style>
 </head>
 
-<!-- 在win10中既使用 js 又使用 vbs 所以在定义回调的变量方法不一样，同时导致 传 this 会不同 -->
-<!-- 虽然这个 js 代码没有用到，但因着 下面定义 调用函数已经这样写了，如果删除此 js 还导致 this 不能正常传 -->
-<script language="javascript">
-	function $(tag, index){
-		var elems = document.getElementsByTagName(tag)
-		if (index) {
-			return elems[index]
-		}
-		else{
-			return elems[0]
-		}
-	}
-	
-	count = 0
-	function stateButton(t){
-		if (t.value == "已启用"){
-			t.value = "已禁用"
-		}
-		else{
-			t.value = "已启用"
-		}
-		
-		var bar = document.getElementsByName("stateBar")[0]
-		
-
-	}
-	
-</script>
-
-
-<SCRIPT LANGUAGE="VBScript" use="to move window offscreen so that it should not flicker">
-	X=top.screenleft
-	Y=top.screentop
-	
-	window.moveTo 4096, 4096
-</SCRIPT>
-<SCRIPT Language="VBScript" use="to Run As Administrator And window onload.">
-	If InStr(LCase(NetManger.commandLine), " /elevated") = 0 Then
-		createobject("Shell.Application").ShellExecute "mshta.exe", NetManger.commandLine & " /elevated", "", "runas", 4
-		self.close
-	else
-	
-		 width = 800
-		 height = 300
-		 window.resizeTo width, height
-		 ileft=(window.screen.width-width)/2
-		 itop=(window.screen.height-height)/2
-		window.moveTo ileft,itop
-		'dim a
-	End If
-
-</SCRIPT>
-
-<script language="VBScript">
-
-	' 使用正则对比字符，返回 true false
-	Function ReCompStr(pattern, str)
-		Dim re, res
-		Set re = New RegExp
-		re.Global = True
-		re.Pattern = pattern
-		res = re.Test(str)
-		Set re = Nothing
-		ReCompStr = res
-	End Function
-
-	Sub updateNetWork(dc_name, is_enable)
-		StrComputer="."
-		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\cimv2")
-
-		'取计算机名称
-		st = "select * from win32_NetworkAdapter where NetConnectionID = '" & dc_name & "'"
-		set nic=wmi.execquery(st)
-		
-		For Each n In nic
-			If is_enable Then
-				n.Enable()
-			Else
-				n.Disable()
-			End If
-		Next
-		Set wmi = Nothing
-	End Sub
-	
-	' 查询值是否在数组中
-	Function IndexArray(arr, v)
-		index = -1
-		For i=0 To UBound(arr)
-			if arr(i) = v then
-				index=i
-				Exit For
-			End If
-		Next
-		IndexArray = index
-	End Function
-	
-	Function Sleep(num)
-		set shell = CreateObject("WScript.Shell")
-		'cmd = "ping 127.0.0.1  -n " & num
-		'shell.run cmd, 0 , True
-	End Function
-	
-	' 禁用 或 启用 网卡的按钮
-	Sub onButtonState(this)
-		' 设备名在第几列
-		col = IndexArray(head_datas, "设备名")
-		' 找到父级，索引 第几列就是设备名了
-		dc_name = this.parentNode.parentNode.children(col).innerText
-		
-		If this.value = "已启用" Then
-			updateNetWork dc_name, false
-			'this.value = "已禁用"
-		Else
-			updateNetWork dc_name, true
-			'this.value = "已启用"
-		End If
-		update
-	End Sub
-
-	' 生成随机MAC
-	Function GenRandomMac()
-		Dim max, min
-		combine = ""
-		strarr = "abc678def9012345"
-		o_straar = "26ae"
-		For i=1 To 12
-			Randomize
-			num = (Int(100*Rnd) Mod 16) + 1
-
-			If i=2 Then
-				combine = combine & Mid(o_straar, (num Mod 4)+1, 1)
-			Else
-				combine = combine & Mid(strarr, num, 1)
-			End If
-			
-		Next
-		'window.alert(combine)
-		GenRandomMac = combine
-	End Function
-	
-	Function FormatNum(format, number)
-	' %04d  = 0001 = 0011 = 0111 = 1111 = 11111
-	' 如果大于要格式化的位，直接返回，不然就在前面补0
-		res = CStr(number)
-		If Len(CStr(number)) < format Then
-			res = String(format - Len(CStr(number)), "0") & CStr(number)
-		End If
-		FormatNum = res
-	End Function
-	
-	Sub onButtonMac(this)
-	
-		' 设备名在第几列
-		dc_col = IndexArray(head_datas, "设备名")
-		' 找到父级，索引 第几列就是设备名了
-		state_col = IndexArray(head_datas, "状态")
-		
-		dc_name = this.parentNode.parentNode.children(dc_col).innerText
-		
-		state_btn = this.parentNode.parentNode.children(state_col).children(0).value
-		'window.alert 
-		
-		Set std_wmi = GetObject("winmgmts:\\" & "." & "\root\StandardCimv2")
-		set NetAdapter = std_wmi.execquery("select * from MSFT_NetAdapter where Name like '" & dc_name & "'")
-		
-		is_wireless = True
-		For Each t In NetAdapter
-			If InStr(t.InterfaceName, "thernet") > 0 Then
-				is_wireless = False
-			End If
-		Next
-		Set std_wmi = Nothing
-		
-		If this.value = "固定" Then
-			If this.className = "BtnInputDisable" Then
-				window.alert "要固定的MAC尚未合法，没看到按钮是灰色的吗！"
-				Exit Sub
-			End If
-			mac = this.previousSibling.value
-			
-			If Len(mac) = 17 Then
-				mac = Replace(mac, Mid(mac, 3, 1))
-			End If
-		Else
-			mac = GenRandomMac()
-		End If
-
-		set shell = CreateObject("WScript.Shell")
-		
-		StrComputer="."
-		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\cimv2")
-		set nics= wmi.execquery("select * from win32_NetworkAdapter where NetConnectionID='" & dc_name & "'")
-		For Each n In nics
-			reg_path = "hklm\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\" & FormatNum(4, n.Index)
-			
-			cmd = "reg add " & reg_path & " /v NetworkAddress /t reg_sz /d " & mac & " /f"
-			
-			shell.Run cmd, 0 , True
-		Next
-		' 本身就启用着，就重启生效，禁用着就不重启了
-		If state_btn = "已启用" Then
-			updateNetWork dc_name, false
-			'Sleep 2
-			updateNetWork dc_name, true
-		Else
-			updateNetWork dc_name, true
-			'Sleep 1
-			updateNetWork dc_name, false
-		End If
-		Set wmi = Nothing
-		
-		update
-		
-		' 再验证一下是否真的改成功了，这个不验证其实也可以，验证了会拖慢点时间
-		Set std_wmi = GetObject("winmgmts:\\" & StrComputer & "\root\StandardCimv2")
-		set networks = std_wmi.execquery("select * from MSFT_NetAdapter where Name like '" & dc_name & "'")
-		
-		For Each net In networks
-			If net.NetworkAddresses(0) = net.PermanentAddress Then
-				window.alert "修改失败！现在是原始MAC"
-			Else
-				window.alert "修改完成！新的MAC是：" & mac
-			End If 
-		next
-		Set std_wmi = Nothing
-		
-	End Sub
-	
-	' vm、vbox、链路层拓扑发现响应程序、链路层拓扑发现映射器I/O驱动程序
-	enabledComp = Array("vmware_bridge", "oracle_VBoxNetLwf", "ms_rspndr", "ms_lltdio")	' 桥接设置需要开启的
-	netEnabledComp = Array("ms_tcpip", "ms_rspndr", "ms_lltdio")			' 联网设置需要开启的
-	omittedComp = Array("vmware_bridge", "oracle_VBoxNetLwf", "ms_lltdio")	' 忽略的组件，开不开无所谓的
-	
-	DNSPath = "SYSTEM\CurrentControlSet\Services\Tcpip\Parameters"
-	LMHOSTS = "SYSTEM\CurrentControlSet\Services\NetBT\Parameters"
-	TcpipIf = "SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\"
-	NetBT	= "SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\Tcpip_"
-	
-	HKEY_LOCAL_MACHINE = &H80000002
-	
-	Function SetNetBasicSecurity(guid)
-	
-		NetPath = TcpipIf & guid	'{xxxx-xxxxx-xxxxxx}
-		NetBios = NetBT & guid		 '{xxxx-xxxxx-xxxxxx}
-
-		Dim objReg
-
-		Set objReg = GetObject("winmgmts:\\.\root\default:StdRegProv")
-		Dim error_number, content
-		error_number = False
-		
-		' 在DNS中注册此连接的地址
-		If objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, NetPath, "RegistrationEnabled", 0) <> 0 Then
-			error_number = True
-			content = "DNS注册此连接的地址 设置失败" & vbNewLine
-		End If
-		
-		' 设置网卡的DNS
-		objReg.SetStringValue HKEY_LOCAL_MACHINE, NetPath, "NameServer", "8.8.8.8,8.8.4.4"
-		
-		' WINS 下的netbios设置
-		If objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, NetBios, "NetbiosOptions", 2) <> 0 Then
-			error_number = True
-			content = content & "WINS下的netbios设置 设置失败" & vbNewLine
-		End If
-		
-		' DNS 附加主DNS后缀的父后缀
-		call objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, DNSPath, "UseDomainNameDevolution", 0)
-		'禁用 WINS LMHOSTS
-		call objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, LMHOSTS, "EnableLMHOSTS", 0)
-
-		Set objReg=Nothing
-		SetNetBasicSecurity = content
-	End Function
-
-	Function IsNetBasicSecurity(guid)
-	
-		NetPath = TcpipIf & guid	'{xxxx-xxxxx-xxxxxx}
-		NetBios = NetBT & guid		 '{xxxx-xxxxx-xxxxxx}
-
-		Dim objReg
-
-		Set objReg = GetObject("winmgmts:\\.\root\default:StdRegProv")
-		Dim ok, content
-		ok = True
-		
-		' 在DNS中注册此连接的地址
-		call objReg.GetDWORDValue(HKEY_LOCAL_MACHINE, NetPath, "RegistrationEnabled", content)
-
-		If content <> 0 Then
-			ok = False
-		End If
-		
-		' 设置网卡的DNS
-		' objReg.SetStringValue HKEY_LOCAL_MACHINE, NetPath, "NameServer", "8.8.8.8,8.8.4.4"
-		
-		' WINS 下的netbios设置
-		content = Empty
-		call objReg.GetDWORDValue(HKEY_LOCAL_MACHINE, NetBios, "NetbiosOptions", content)
-		If content <> 2 Then ok = False End If
-		
-		' DNS 附加主DNS后缀的父后缀
-		content = Empty
-		call objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, DNSPath, "UseDomainNameDevolution", content)
-		If content <> 0 Then ok = False End If
-		
-		'禁用 WINS LMHOSTS
-		content = Empty
-		call objReg.SetDWORDValue(HKEY_LOCAL_MACHINE, LMHOSTS, "EnableLMHOSTS", content)
-		If content <> 0 Then ok = False End If
-		Set objReg=Nothing
-		IsNetBasicSecurity = ok
-	End Function
-	
-	Sub onButtonEnableLinkNet(this)
-		
-		' 设备名在第几列
-		dc_col = IndexArray(head_datas, "设备名")
-		dc_name = this.parentNode.parentNode.children(dc_col).innerText
-		
-		StrComputer="."
-		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\StandardCimv2")
-		set bind = wmi.execquery("select * from MSFT_NetAdapterBindingSettingData where Name like '" & dc_name & "'")
-		set nic = wmi.execquery("select * from MSFT_NetAdapter where Name like '" & dc_name & "'")
-		
-		For Each n In nic
-			call SetNetBasicSecurity(n.InterfaceGuid)
-		next
-		
-		For Each b In bind
-			If IndexArray(netEnabledComp, b.ComponentID) > -1 Then
-				' 开关IPV4，让设置注册表的内容生效
-				If b.ComponentID = "ms_tcpip" Then
-					b.Disable()
-					b.Enable()
-				End If
-				' 如果关着就开开
-				If Not b.Enabled Then b.Enable() End If
-			Else
-				If b.Enabled Then b.Disable() End If
-			End If
-
-		next
-		
-		Set wmi = Nothing
-		update
-	End Sub
-	
-	Sub onButtonBindSetting(this)
-		' 设备名在第几列
-		dc_col = IndexArray(head_datas, "设备名")
-		dc_name = this.parentNode.parentNode.children(dc_col).innerText
-		
-		StrComputer="."
-		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\StandardCimv2")
-		set bind = wmi.execquery("select * from MSFT_NetAdapterBindingSettingData where Name like '" & dc_name & "'")
-		set nic = wmi.execquery("select * from MSFT_NetAdapter where Name like '" & dc_name & "'")
-		
-		For Each n In nic
-			call SetNetBasicSecurity(n.InterfaceGuid)
-		next
-		
-		For Each b In bind
-			If IndexArray(enabledComp, b.ComponentID) <> -1 Then
-				b.Enable()
-			Else
-				b.Disable()
-			End If 
-		next
-		Set wmi = Nothing
-		update
-	End Sub
-	
-	'验证文本内的MAC是否合法
-	Sub ValidateInput(this)
-		mac = this.value
-		mac = Trim(mac)
-		this.nextSibling.className = "BtnInputDisable"
-		is_standard = True
-		If Len(mac) > 1 Then
-			If Not ( Len(mac)=12 And ReCompStr("[0-9a-fA-F]{12}", mac)) or (Len(mac)=17 And ReCompStr("[0-9a-fA-F]{2}([.:]{1}){5}", mac)) Then
-				ShowInfo.innerText = "目前MAC尚未合法（连续12位，或者以 : 分割）"
-				is_standard = False
-			End If
-		
-			nettype = IndexArray(head_datas, "类型")
-			nettype = this.parentNode.parentNode.children(nettype).innerText
-			
-			pattern = "[02468aceACE]{1}"
-			info = "以太网类型，MAC 第2位 需要是 0 或 偶数"
-			If nettype="1" Then
-				pattern = "[26aeAE]{1}"
-				info = "无线网类型，MAC 第2位需要为 26AE"
-			End If
-			If Not ReCompStr(pattern, Mid(mac, 2, 1)) Then
-				ShowInfo.innerText = info
-				is_standard = False
-			End If
-			
-			If is_standard Then
-				this.nextSibling.className = "BtnInputEnable"
-				ShowInfo.innerText = ""
-			End If
-			
-		End If
-	End Sub
-	
-	Sub update()
-		t_str = Timer
-		StrComputer="."
-		Set st_wmi = GetObject("winmgmts:\\" & StrComputer & "\root\StandardCimv2")
-		set networks = st_wmi.execquery("select * from MSFT_NetAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'" )
-		
-		GUIDs = ""
-		Set wmi = GetObject("winmgmts:\\" & StrComputer & "\root\cimv2")
-		Set test = wmi.execquery("select * from win32_NetworkAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'")
-		For Each n In test
-			GUIDs = GUIDs & n.GUID
-		Next
-		
-		set tbody = networkTable.getElementsByTagName("tbody")(0)
-		' 删除旧的节点，创建新的
-		For Each c in tbody.children
-			tbody.removeChild c
-		Next
-
-		For Each network In networks
-			'筛选不可用的网卡
-			
-			'window.alert TypeName(test)
-			If InStr(GUIDs, network.InterfaceGuid) Then
-			
-				set tr = document.createElement("tr")
-				tbody.appendChild(tr)
-				
-				set td = document.createElement("td")
-				tr.appendChild(td)
-				td.innerText = network.Name
-				
-				set td = document.createElement("td")
-				tr.appendChild(td)
-				show_mac = network.NetworkAddresses(0)
-				If show_mac = network.PermanentAddress Then
-					show_mac = show_mac & "(原)"
-				End If
-				td.innerText = show_mac
-
-				' 是否启用
-				set td = document.createElement("td")
-				tr.appendChild(td)
-
-				If network.State <> 3 Then
-					show_text = "已启用"
-					btn_class = "class=""BtnEnable"""
-				Else
-					show_text = "已禁用"
-					btn_class = "class=""BtnDisable"""
-				End If
-				
-				'set s = document.createElement("span")
-				's.innerText = show_text
-				's.onclick = "onButtonState"
-				'td.appendChild(s)
-
-				td.innerHTML =  "<input type=""button"" value=""" & show_text & """ onclick='onButtonState(this)' " & btn_class & "/>"
-
-				' 修改MAC
-				set td = document.createElement("td")
-				tr.appendChild(td)
-				
-				td.innerHTML =  "<input type=""button"" value=""随机"" onclick='onButtonMac(this)' />"
-				td.innerHTML = td.innerHTML &  "<input type=""text""  class=""Custom"" onkeyup=""ValidateInput(this)"" onblur=""ValidateInput(this)"" />"
-				td.innerHTML = td.innerHTML &  "<input type=""button"" value=""固定"" class=""BtnInputDisable"" onclick='onButtonMac(this)' />"
-				
-				' 桥接设置状态
-				set binds = st_wmi.execquery("select * from MSFT_NetAdapterBindingSettingData where Name like '" & network.Name & "'")
-
-				enflag = True
-				For Each b In binds
-					If IndexArray(enabledComp, b.ComponentID) = -1 Then
-						'b.DisplayName 显示的名字
-						If b.Enabled Then enflag = false End If
-					End If 
-				next
-				
-				set td = document.createElement("td")
-				tr.appendChild(td)
-				If enflag Then
-					td.innerText = "已设置"
-				Else
-					td.innerHTML =  "<input type=""button"" value=""未设置"" onclick='onButtonBindSetting(this)' />"
-				End If
-				
-				enflag = IsNetBasicSecurity(network.InterfaceGuid)
-				For Each b In binds
-					If IndexArray(netEnabledComp, b.ComponentID) < 0 Then
-						If b.Enabled Then enflag = false End If
-
-					Elseif b.ComponentID <> "ms_lltdio" Then
-						If Not b.Enabled Then enflag = false End If					
-					End If 
-					
-				next
-				
-				' 联网设置（开启IPV4）
-				
-				set td = document.createElement("td")
-				tr.appendChild(td)
-				If enflag Then
-					td.innerText = "已设置"
-				Else
-					td.innerHTML =  "<input type=""button"" value=""未设置"" onclick='onButtonEnableLinkNet(this)' />"
-				End If
-				
-				' 标识网卡类型（不一定准确）
-				'无线网为1， 以太网为 0
-				is_wireless = "1"
-				If InStr(network.InterfaceName, "thernet") > 0 Then
-					is_wireless = "0"
-				End If
-				
-				set td = document.createElement("td")
-				tr.appendChild(td)
-				td.innerText = is_wireless
-				
-			End If
-		Next
-		'window.alert Timer -t_str
-		'MsgBox networkTable.innerHTML
-		Set wmi = Nothing
-		Set st_wmi = Nothing
-		
-		ShowInfo.innerText = ""
-		
-	End Sub
-	
-	' 不清楚为什么设置不了
-	Sub setStateBar(str)
-
-		' 删除旧的节点，创建新的
-		For Each c in stateBar.children
-			stateBar.removeChild c
-		Next
-		
-		set a = document.createElement("li")
-		a.innerText str
-		tbody.appendChild(a)
-		
-	End Sub
-	
-	Function DelTMACReg()
-		sPath = "SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\"
-		Const HKEY_LOCAL_MACHINE = &H80000002
-		Set objReg = GetObject("winmgmts:\\.\root\default:StdRegProv")
-		objReg.EnumKey HKEY_LOCAL_MACHINE, sPath, arrProgID
-		dim t, del_num
-		del_num = 0
-		For Each strProgID In arrProgID
-			' 等于0，证明有此值
-			If objReg.GetStringValue(HKEY_LOCAL_MACHINE, sPath & strProgID, "OriginalNetworkAddress", t) = 0 Then
-				objReg.DeleteValue HKEY_LOCAL_MACHINE, sPath & strProgID, "OriginalNetworkAddress"
-				del_num = del_num + 1
-			End If
-		Next
-		
-		Set objReg = Nothing
-		If del_num <> 0 Then
-			window.alert "删除完成！"
-		Else
-			window.alert "没有TMAC相关的信息！不需要删除"
-		End If
-		
-	End Function
-	
-	Sub Instructions()
-		show_info = "桥接：会把vobx、vm、链路层发现、链路层IO 打勾，其余的去掉勾" & vbNewLine
-		show_info = show_info & "联网：会把 IPV4、链路层发现、链路层IO 打勾，其余的去掉勾" & vbNewLine
-		show_info = show_info & "          主机中不要使用联网，不然主机就有网络了！" & vbNewLine
-		window.alert show_info
-	End Sub
-	
-</script>
-	
-<script language="VBScript">
-	head_datas = Array("设备名", "MAC", "状态", "改MAC", "桥接", "联网", "类型")
-			
-	Sub CreateTabelFrame
-		
-		' 创建表头
-		set thead = document.createElement("thead")
-		networkTable.appendChild(thead)
-		set tr = document.createElement("tr")
-		thead.appendChild(tr)
-		
-		for each h_name in head_datas	
-			set th = document.createElement("th")'
-			tr.appendChild(th)
-			
-			th.innerText = h_name
-		next
-	End Sub
-	
-	' 窗口载入时做的设置
-	Sub Window_OnLoad
-		'window.resizeTo 640, 480
-		document.title = NetManger.APPLICATIONNAME & "-" & NetManger.Version
-		CreateTabelFrame()
-		update()
-	End Sub
-
-</script>
-
 <body>
+<div id="netUiHeader"><strong>网卡管理器</strong><span>每张网卡一行，沿用原版的启停、改 MAC、桥接和联网操作。</span></div>
+
 	
 	<div id="show_network">
-		<table id="networkTable">
+		<table id="networkTable"><colgroup><col width="15%" /><col width="18%" /><col width="9%" /><col width="32%" /><col width="10%" /><col width="10%" /><col width="6%" /></colgroup><tbody></tbody>
 		</table>
 	</div>
 	
 	<div id="stateBar" >
-		<input type="button" value="刷新" onclick="vbscript:update" />
-		<input type="button" value="删除TMAC信息" onclick="vbscript:DelTMACReg" />
-		<input type="button" value="使用说明" onclick="vbscript:Instructions" />
-		<span id="ShowInfo"></span>
+		<input type="button" value="刷新" id="netRefresh" />
+		<input type="button" value="删除TMAC信息" id="netDeleteTmac" />
+		<input type="button" value="使用说明" id="netInstructions" />
+		<span id="netUiLabel">界面大小</span><select id="netUiSize" title="整体调整界面文字、按钮和输入框大小。"><option>小</option><option selected="selected">中</option><option>大</option></select>
+        <input id="netUiTheme" type="button" value="切换明暗" />
+<span id="ShowInfo"></span>
 	</div>
 	
-	<p>注：此工具只运行在win8及以上平台</p>
+	<p id="netUiNote">注：此工具适用于 Windows 8.1、10、11</p>
 	
+<script language="javascript" data-module="core.js">
+/* 网卡系统接口：保留原版操作顺序和参数，不依赖 VBScript。 */
+var AdapterCore = (function () {
+    var CIM = "root\\cimv2", STANDARD = "root\\StandardCimv2";
+    var HIVE = 2147483650;
+    var DNS = "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
+    var LM = "SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters";
+    var TCP = DNS + "\\Interfaces\\";
+    var NETBT = "SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters\\Interfaces\\Tcpip_";
+    var CLASS = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}\\";
+    var BRIDGE = ["vmware_bridge", "oracle_VBoxNetLwf", "ms_rspndr", "ms_lltdio"];
+    var INTERNET = ["ms_tcpip", "ms_rspndr", "ms_lltdio"];
+    function contains(list, value) {
+        for (var i = 0; i < list.length; i++) if (list[i] === value) return true;
+        return false;
+    }
+    function values(value) {
+        return value == null ? [] : new VBArray(value).toArray();
+    }
+    function items(collection) {
+        var result = [], e = new Enumerator(collection);
+        for (; !e.atEnd(); e.moveNext()) result[result.length] = e.item();
+        return result;
+    }
+    function literal(value) {
+        return "'" + String(value).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
+    }
+    function errorText(error) {
+        var code = typeof error.number === "number" ? "0x" + (error.number >>> 0).toString(16).toUpperCase() + " - " : "";
+        return code + (error.description || error.message || String(error));
+    }
+    // 每次操作复用连接，结束后释放，不长期缓存设备对象。
+    function Session() { this.connections = {}; this.locator = null; this.registry = null; }
+    Session.prototype.service = function (space) {
+        if (!this.connections[space]) {
+            if (!this.locator) this.locator = new ActiveXObject("WbemScripting.SWbemLocator");
+            this.connections[space] = this.locator.ConnectServer(".", space);
+            this.connections[space].Security_.ImpersonationLevel = 3;
+        }
+        return this.connections[space];
+    };
+    Session.prototype.query = function (space, query) { return items(this.service(space).ExecQuery(query)); };
+    // 用显式输入输出参数代替 VBScript 的引用传参。
+    Session.prototype.reg = function (method, path, name, value) {
+        if (!this.registry) this.registry = this.service("root\\default").Get("StdRegProv");
+        var input = this.registry.Methods_.Item(method).InParameters.SpawnInstance_();
+        input.Properties_.Item("hDefKey").Value = HIVE;
+        input.Properties_.Item("sSubKeyName").Value = path;
+        if (name != null) input.Properties_.Item("sValueName").Value = name;
+        if (method === "SetDWORDValue") input.Properties_.Item("uValue").Value = value;
+        if (method === "SetStringValue") input.Properties_.Item("sValue").Value = value;
+        return this.registry.ExecMethod_(method, input);
+    };
+    Session.prototype.close = function () { this.registry = null; this.connections = {}; this.locator = null; };
+    function invoke(item, enable) { return item.ExecMethod_(enable ? "Enable" : "Disable").ReturnValue; }
+    function toggle(session, name, enable) {
+        var action = enable ? "启用" : "禁用";
+        try {
+            var nics = session.query(CIM, "select * from win32_NetworkAdapter where NetConnectionID = " + literal(name));
+            if (!nics.length) throw new Error("未找到该网卡，可能已被移除或改名。");
+            for (var i = 0; i < nics.length; i++) {
+                var code = invoke(nics[i], enable);
+                if (code == null) throw new Error("系统未返回有效的执行结果。");
+                if (code !== 0) throw new Error("系统返回错误码：" + code);
+            }
+        } catch (error) {
+            throw new Error("网卡「" + name + "」" + action + "失败。\n" + errorText(error) + "\n请确认以管理员身份运行，并检查网卡连接和驱动；请刷新确认当前状态。");
+        }
+    }
+    function setState(name, enable) {
+        var session = new Session();
+        try { toggle(session, name, enable); } finally { session.close(); }
+    }
+    // 输入检查、写入和验证共用同一个 MAC 格式化入口。
+    function normalizeMac(value) {
+        var mac = value == null ? "" : String(value).replace(/^\s+|\s+$/g, "");
+        if (/^[0-9a-f]{12}$/i.test(mac)) return mac.toUpperCase();
+        if (/^[0-9a-f]{2}([:.-])[0-9a-f]{2}(?:\1[0-9a-f]{2}){4}$/i.test(mac)) return mac.replace(/[:.-]/g, "").toUpperCase();
+        return "";
+    }
+    function validateMac(value, wireless) {
+        var mac = normalizeMac(value), message = "";
+        if (!mac) message = "MAC 格式不正确：请输入连续12位，或每2位用 :、-、. 分隔。";
+        else if (!(wireless ? /[26AE]/ : /[02468ACE]/).test(mac.charAt(1))) {
+            message = wireless ? "无线网类型，MAC 第2位需要为 26AE" : "以太网类型，MAC 第2位需要是 0 或偶数";
+        }
+        return {valid:message === "", mac:mac, message:message};
+    }
+    function randomMac() {
+        var chars = "abc678def9012345", local = "26ae", result = "";
+        for (var i = 0; i < 12; i++) {
+            var number = Math.floor(100 * Math.random()) % 16 + 1;
+            result += i === 1 ? local.charAt(number % 4) : chars.charAt(number - 1);
+        }
+        return result;
+    }
+    function setMac(name, mac, enabled) {
+        var parsed = validateMac(mac, false);
+        if (!parsed.valid) throw new Error(parsed.message);
+        mac = parsed.mac;
+        var session = new Session(), shell = null;
+        try {
+            var nics = session.query(CIM, "select * from win32_NetworkAdapter where NetConnectionID=" + literal(name));
+            if (!nics.length) throw new Error("未找到网卡「" + name + "」，未写入 MAC 配置。");
+            shell = new ActiveXObject("WScript.Shell");
+            for (var i = 0; i < nics.length; i++) {
+                var index = String(nics[i].Index);
+                while (index.length < 4) index = "0" + index;
+                var code = shell.Run("reg add hklm\\" + CLASS + index + " /v NetworkAddress /t reg_sz /d " + mac + " /f", 0, true);
+                if (code !== 0) throw new Error("网卡「" + name + "」 MAC 配置写入失败，系统错误码：" + code + "。请确认管理员权限和网卡驱动。");
+            }
+            // 原版已启用时先关后开，已禁用时先开后关。
+            toggle(session, name, !enabled);
+            toggle(session, name, enabled);
+            return mac;
+        } finally { shell = null; session.close(); }
+    }
+    // 仅当实际读到的地址与本次目标完全一致时才确认成功。
+    function verifyMac(name, expected) {
+        expected = normalizeMac(expected);
+        if (!expected) throw new Error("目标 MAC 格式不正确，无法验证。");
+        var session = new Session();
+        try {
+            var nics = session.query(STANDARD, "select * from MSFT_NetAdapter where Name = " + literal(name));
+            if (nics.length !== 1) throw new Error("无法唯一找到网卡「" + name + "」，不能确认 MAC 是否生效。请刷新后检查。");
+            var actual = normalizeMac(values(nics[0].NetworkAddresses)[0]);
+            if (!actual) throw new Error("未能读取网卡「" + name + "」的当前 MAC，不能确认修改生效。请刷新后检查。");
+            return {matches:actual === expected, actual:actual, expected:expected};
+        } finally { session.close(); }
+    }
+    function setSecurity(session, guid) {
+        session.reg("SetDWORDValue", TCP + guid, "RegistrationEnabled", 0);
+        session.reg("SetStringValue", TCP + guid, "NameServer", "8.8.8.8,8.8.4.4");
+        session.reg("SetDWORDValue", NETBT + guid, "NetbiosOptions", 2);
+        session.reg("SetDWORDValue", DNS, "UseDomainNameDevolution", 0);
+        session.reg("SetDWORDValue", LM, "EnableLMHOSTS", 0);
+    }
+    function isSecurity(session, guid) {
+        var registration = session.reg("GetDWORDValue", TCP + guid, "RegistrationEnabled");
+        var netbios = session.reg("GetDWORDValue", NETBT + guid, "NetbiosOptions");
+        // 刷新只读取当前设置，写入仍由桥接或联网操作执行。
+        var devolution = session.reg("GetDWORDValue", DNS, "UseDomainNameDevolution");
+        var lmhosts = session.reg("GetDWORDValue", LM, "EnableLMHOSTS");
+        return registration.ReturnValue === 0 && registration.uValue === 0 && netbios.ReturnValue === 0 && netbios.uValue === 2 &&
+            devolution.ReturnValue === 0 && devolution.uValue === 0 && lmhosts.ReturnValue === 0 && lmhosts.uValue === 0;
+    }
+    function profile(name, internet) {
+        var session = new Session();
+        try {
+            var bindings = session.query(STANDARD, "select * from MSFT_NetAdapterBindingSettingData where Name like " + literal(name));
+            var nics = session.query(STANDARD, "select * from MSFT_NetAdapter where Name like " + literal(name));
+            for (var i = 0; i < nics.length; i++) setSecurity(session, nics[i].InterfaceGuid);
+            for (var j = 0; j < bindings.length; j++) {
+                var item = bindings[j], wanted = contains(internet ? INTERNET : BRIDGE, item.ComponentID);
+                if (!internet) invoke(item, wanted);
+                else if (wanted) {
+                    if (item.ComponentID === "ms_tcpip") { invoke(item, false); invoke(item, true); }
+                    if (!item.Enabled) invoke(item, true);
+                } else if (item.Enabled) invoke(item, false);
+            }
+        } finally { session.close(); }
+    }
+    function snapshot() {
+        var session = new Session(), rows = [];
+        try {
+            var networks = session.query(STANDARD, "select * from MSFT_NetAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'");
+            var nics = session.query(CIM, "select * from win32_NetworkAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'");
+            var guids = "", i, j;
+            for (i = 0; i < nics.length; i++) guids += nics[i].GUID;
+            for (i = 0; i < networks.length; i++) {
+                var net = networks[i];
+                if (guids.indexOf(net.InterfaceGuid) < 0) continue;
+                var bindings = session.query(STANDARD, "select * from MSFT_NetAdapterBindingSettingData where Name like " + literal(net.Name));
+                var bridge = true, internet = isSecurity(session, net.InterfaceGuid);
+                for (j = 0; j < bindings.length; j++) {
+                    var item = bindings[j];
+                    if (!contains(BRIDGE, item.ComponentID) && item.Enabled) bridge = false;
+                    if (!contains(INTERNET, item.ComponentID)) { if (item.Enabled) internet = false; }
+                    else if (item.ComponentID !== "ms_lltdio" && !item.Enabled) internet = false;
+                }
+                var mac = values(net.NetworkAddresses)[0];
+                rows[rows.length] = {name:String(net.Name), mac:mac == null ? "" : String(mac), original:mac === net.PermanentAddress,
+                    enabled:net.State !== 3, wireless:String(net.InterfaceName).indexOf("thernet") < 0, bridge:bridge, internet:internet};
+            }
+            return rows;
+        } finally { session.close(); }
+    }
+    function deleteTmac() {
+        var session = new Session(), count = 0;
+        try {
+            var names = values(session.reg("EnumKey", CLASS, null).sNames);
+            for (var i = 0; i < names.length; i++) {
+                if (session.reg("GetStringValue", CLASS + names[i], "OriginalNetworkAddress").ReturnValue === 0) {
+                    session.reg("DeleteValue", CLASS + names[i], "OriginalNetworkAddress"); count++;
+                }
+            }
+            return count;
+        } finally { session.close(); }
+    }
+    return {setState:setState, randomMac:randomMac, setMac:setMac, verifyMac:verifyMac, profile:profile,
+        snapshot:snapshot, deleteTmac:deleteTmac, errorText:errorText, validateMac:validateMac};
+}());
+
+</script>
+<object id="netWorkerEvents" classid="clsid:75718C9A-F029-11d1-A1AC-00C04FB6C223" style="display:none"></object>
+<script language="javascript" data-module="resources.js">
+// Embedded resources: generated files belong to one task or one dialog only.
+var AdapterResources = (function () {
+    var workerText = "\u003c?xml version=\"1.0\" encoding=\"utf-16\"?>\n\u003cjob id=\"NetworkAdapterWorker\">\n\u003cscript language=\"JScript\">\u003c![CDATA[\n/* 网卡系统接口：保留原版操作顺序和参数，不依赖 VBScript。 */\nvar AdapterCore = (function () {\n    var CIM = \"root\\\\cimv2\", STANDARD = \"root\\\\StandardCimv2\";\n    var HIVE = 2147483650;\n    var DNS = \"SYSTEM\\\\CurrentControlSet\\\\Services\\\\Tcpip\\\\Parameters\";\n    var LM = \"SYSTEM\\\\CurrentControlSet\\\\Services\\\\NetBT\\\\Parameters\";\n    var TCP = DNS + \"\\\\Interfaces\\\\\";\n    var NETBT = \"SYSTEM\\\\CurrentControlSet\\\\Services\\\\NetBT\\\\Parameters\\\\Interfaces\\\\Tcpip_\";\n    var CLASS = \"SYSTEM\\\\CurrentControlSet\\\\Control\\\\Class\\\\{4d36e972-e325-11ce-bfc1-08002be10318}\\\\\";\n    var BRIDGE = [\"vmware_bridge\", \"oracle_VBoxNetLwf\", \"ms_rspndr\", \"ms_lltdio\"];\n    var INTERNET = [\"ms_tcpip\", \"ms_rspndr\", \"ms_lltdio\"];\n    function contains(list, value) {\n        for (var i = 0; i \u003c list.length; i++) if (list[i] === value) return true;\n        return false;\n    }\n    function values(value) {\n        return value == null ? [] : new VBArray(value).toArray();\n    }\n    function items(collection) {\n        var result = [], e = new Enumerator(collection);\n        for (; !e.atEnd(); e.moveNext()) result[result.length] = e.item();\n        return result;\n    }\n    function literal(value) {\n        return \"'\" + String(value).replace(/\\\\/g, \"\\\\\\\\\").replace(/'/g, \"\\\\'\") + \"'\";\n    }\n    function errorText(error) {\n        var code = typeof error.number === \"number\" ? \"0x\" + (error.number >>> 0).toString(16).toUpperCase() + \" - \" : \"\";\n        return code + (error.description || error.message || String(error));\n    }\n    // 每次操作复用连接，结束后释放，不长期缓存设备对象。\n    function Session() { this.connections = {}; this.locator = null; this.registry = null; }\n    Session.prototype.service = function (space) {\n        if (!this.connections[space]) {\n            if (!this.locator) this.locator = new ActiveXObject(\"WbemScripting.SWbemLocator\");\n            this.connections[space] = this.locator.ConnectServer(\".\", space);\n            this.connections[space].Security_.ImpersonationLevel = 3;\n        }\n        return this.connections[space];\n    };\n    Session.prototype.query = function (space, query) { return items(this.service(space).ExecQuery(query)); };\n    // 用显式输入输出参数代替 VBScript 的引用传参。\n    Session.prototype.reg = function (method, path, name, value) {\n        if (!this.registry) this.registry = this.service(\"root\\\\default\").Get(\"StdRegProv\");\n        var input = this.registry.Methods_.Item(method).InParameters.SpawnInstance_();\n        input.Properties_.Item(\"hDefKey\").Value = HIVE;\n        input.Properties_.Item(\"sSubKeyName\").Value = path;\n        if (name != null) input.Properties_.Item(\"sValueName\").Value = name;\n        if (method === \"SetDWORDValue\") input.Properties_.Item(\"uValue\").Value = value;\n        if (method === \"SetStringValue\") input.Properties_.Item(\"sValue\").Value = value;\n        return this.registry.ExecMethod_(method, input);\n    };\n    Session.prototype.close = function () { this.registry = null; this.connections = {}; this.locator = null; };\n    function invoke(item, enable) { return item.ExecMethod_(enable ? \"Enable\" : \"Disable\").ReturnValue; }\n    function toggle(session, name, enable) {\n        var action = enable ? \"启用\" : \"禁用\";\n        try {\n            var nics = session.query(CIM, \"select * from win32_NetworkAdapter where NetConnectionID = \" + literal(name));\n            if (!nics.length) throw new Error(\"未找到该网卡，可能已被移除或改名。\");\n            for (var i = 0; i \u003c nics.length; i++) {\n                var code = invoke(nics[i], enable);\n                if (code == null) throw new Error(\"系统未返回有效的执行结果。\");\n                if (code !== 0) throw new Error(\"系统返回错误码：\" + code);\n            }\n        } catch (error) {\n            throw new Error(\"网卡「\" + name + \"」\" + action + \"失败。\\n\" + errorText(error) + \"\\n请确认以管理员身份运行，并检查网卡连接和驱动；请刷新确认当前状态。\");\n        }\n    }\n    function setState(name, enable) {\n        var session = new Session();\n        try { toggle(session, name, enable); } finally { session.close(); }\n    }\n    // 输入检查、写入和验证共用同一个 MAC 格式化入口。\n    function normalizeMac(value) {\n        var mac = value == null ? \"\" : String(value).replace(/^\\s+|\\s+$/g, \"\");\n        if (/^[0-9a-f]{12}$/i.test(mac)) return mac.toUpperCase();\n        if (/^[0-9a-f]{2}([:.-])[0-9a-f]{2}(?:\\1[0-9a-f]{2}){4}$/i.test(mac)) return mac.replace(/[:.-]/g, \"\").toUpperCase();\n        return \"\";\n    }\n    function validateMac(value, wireless) {\n        var mac = normalizeMac(value), message = \"\";\n        if (!mac) message = \"MAC 格式不正确：请输入连续12位，或每2位用 :、-、. 分隔。\";\n        else if (!(wireless ? /[26AE]/ : /[02468ACE]/).test(mac.charAt(1))) {\n            message = wireless ? \"无线网类型，MAC 第2位需要为 26AE\" : \"以太网类型，MAC 第2位需要是 0 或偶数\";\n        }\n        return {valid:message === \"\", mac:mac, message:message};\n    }\n    function randomMac() {\n        var chars = \"abc678def9012345\", local = \"26ae\", result = \"\";\n        for (var i = 0; i \u003c 12; i++) {\n            var number = Math.floor(100 * Math.random()) % 16 + 1;\n            result += i === 1 ? local.charAt(number % 4) : chars.charAt(number - 1);\n        }\n        return result;\n    }\n    function setMac(name, mac, enabled) {\n        var parsed = validateMac(mac, false);\n        if (!parsed.valid) throw new Error(parsed.message);\n        mac = parsed.mac;\n        var session = new Session(), shell = null;\n        try {\n            var nics = session.query(CIM, \"select * from win32_NetworkAdapter where NetConnectionID=\" + literal(name));\n            if (!nics.length) throw new Error(\"未找到网卡「\" + name + \"」，未写入 MAC 配置。\");\n            shell = new ActiveXObject(\"WScript.Shell\");\n            for (var i = 0; i \u003c nics.length; i++) {\n                var index = String(nics[i].Index);\n                while (index.length \u003c 4) index = \"0\" + index;\n                var code = shell.Run(\"reg add hklm\\\\\" + CLASS + index + \" /v NetworkAddress /t reg_sz /d \" + mac + \" /f\", 0, true);\n                if (code !== 0) throw new Error(\"网卡「\" + name + \"」 MAC 配置写入失败，系统错误码：\" + code + \"。请确认管理员权限和网卡驱动。\");\n            }\n            // 原版已启用时先关后开，已禁用时先开后关。\n            toggle(session, name, !enabled);\n            toggle(session, name, enabled);\n            return mac;\n        } finally { shell = null; session.close(); }\n    }\n    // 仅当实际读到的地址与本次目标完全一致时才确认成功。\n    function verifyMac(name, expected) {\n        expected = normalizeMac(expected);\n        if (!expected) throw new Error(\"目标 MAC 格式不正确，无法验证。\");\n        var session = new Session();\n        try {\n            var nics = session.query(STANDARD, \"select * from MSFT_NetAdapter where Name = \" + literal(name));\n            if (nics.length !== 1) throw new Error(\"无法唯一找到网卡「\" + name + \"」，不能确认 MAC 是否生效。请刷新后检查。\");\n            var actual = normalizeMac(values(nics[0].NetworkAddresses)[0]);\n            if (!actual) throw new Error(\"未能读取网卡「\" + name + \"」的当前 MAC，不能确认修改生效。请刷新后检查。\");\n            return {matches:actual === expected, actual:actual, expected:expected};\n        } finally { session.close(); }\n    }\n    function setSecurity(session, guid) {\n        session.reg(\"SetDWORDValue\", TCP + guid, \"RegistrationEnabled\", 0);\n        session.reg(\"SetStringValue\", TCP + guid, \"NameServer\", \"8.8.8.8,8.8.4.4\");\n        session.reg(\"SetDWORDValue\", NETBT + guid, \"NetbiosOptions\", 2);\n        session.reg(\"SetDWORDValue\", DNS, \"UseDomainNameDevolution\", 0);\n        session.reg(\"SetDWORDValue\", LM, \"EnableLMHOSTS\", 0);\n    }\n    function isSecurity(session, guid) {\n        var registration = session.reg(\"GetDWORDValue\", TCP + guid, \"RegistrationEnabled\");\n        var netbios = session.reg(\"GetDWORDValue\", NETBT + guid, \"NetbiosOptions\");\n        // 刷新只读取当前设置，写入仍由桥接或联网操作执行。\n        var devolution = session.reg(\"GetDWORDValue\", DNS, \"UseDomainNameDevolution\");\n        var lmhosts = session.reg(\"GetDWORDValue\", LM, \"EnableLMHOSTS\");\n        return registration.ReturnValue === 0 && registration.uValue === 0 && netbios.ReturnValue === 0 && netbios.uValue === 2 &&\n            devolution.ReturnValue === 0 && devolution.uValue === 0 && lmhosts.ReturnValue === 0 && lmhosts.uValue === 0;\n    }\n    function profile(name, internet) {\n        var session = new Session();\n        try {\n            var bindings = session.query(STANDARD, \"select * from MSFT_NetAdapterBindingSettingData where Name like \" + literal(name));\n            var nics = session.query(STANDARD, \"select * from MSFT_NetAdapter where Name like \" + literal(name));\n            for (var i = 0; i \u003c nics.length; i++) setSecurity(session, nics[i].InterfaceGuid);\n            for (var j = 0; j \u003c bindings.length; j++) {\n                var item = bindings[j], wanted = contains(internet ? INTERNET : BRIDGE, item.ComponentID);\n                if (!internet) invoke(item, wanted);\n                else if (wanted) {\n                    if (item.ComponentID === \"ms_tcpip\") { invoke(item, false); invoke(item, true); }\n                    if (!item.Enabled) invoke(item, true);\n                } else if (item.Enabled) invoke(item, false);\n            }\n        } finally { session.close(); }\n    }\n    function snapshot() {\n        var session = new Session(), rows = [];\n        try {\n            var networks = session.query(STANDARD, \"select * from MSFT_NetAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'\");\n            var nics = session.query(CIM, \"select * from win32_NetworkAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'\");\n            var guids = \"\", i, j;\n            for (i = 0; i \u003c nics.length; i++) guids += nics[i].GUID;\n            for (i = 0; i \u003c networks.length; i++) {\n                var net = networks[i];\n                if (guids.indexOf(net.InterfaceGuid) \u003c 0) continue;\n                var bindings = session.query(STANDARD, \"select * from MSFT_NetAdapterBindingSettingData where Name like \" + literal(net.Name));\n                var bridge = true, internet = isSecurity(session, net.InterfaceGuid);\n                for (j = 0; j \u003c bindings.length; j++) {\n                    var item = bindings[j];\n                    if (!contains(BRIDGE, item.ComponentID) && item.Enabled) bridge = false;\n                    if (!contains(INTERNET, item.ComponentID)) { if (item.Enabled) internet = false; }\n                    else if (item.ComponentID !== \"ms_lltdio\" && !item.Enabled) internet = false;\n                }\n                var mac = values(net.NetworkAddresses)[0];\n                rows[rows.length] = {name:String(net.Name), mac:mac == null ? \"\" : String(mac), original:mac === net.PermanentAddress,\n                    enabled:net.State !== 3, wireless:String(net.InterfaceName).indexOf(\"thernet\") \u003c 0, bridge:bridge, internet:internet};\n            }\n            return rows;\n        } finally { session.close(); }\n    }\n    function deleteTmac() {\n        var session = new Session(), count = 0;\n        try {\n            var names = values(session.reg(\"EnumKey\", CLASS, null).sNames);\n            for (var i = 0; i \u003c names.length; i++) {\n                if (session.reg(\"GetStringValue\", CLASS + names[i], \"OriginalNetworkAddress\").ReturnValue === 0) {\n                    session.reg(\"DeleteValue\", CLASS + names[i], \"OriginalNetworkAddress\"); count++;\n                }\n            }\n            return count;\n        } finally { session.close(); }\n    }\n    return {setState:setState, randomMac:randomMac, setMac:setMac, verifyMac:verifyMac, profile:profile,\n        snapshot:snapshot, deleteTmac:deleteTmac, errorText:errorText, validateMac:validateMac};\n}());\n\n]]>\u003c/script>\n\u003cscript language=\"JScript\">\u003c![CDATA[\n// 后台任务入口：直接复用 core.js，不在界面线程运行系统操作。\n(function () {\n    var files = new ActiveXObject(\"Scripting.FileSystemObject\");\n    if (WScript.Arguments.length !== 1) WScript.Quit(2);\n    var requestPath = files.GetAbsolutePathName(WScript.Arguments.Item(0));\n    var folder = files.GetParentFolderName(requestPath);\n    if (files.GetFileName(requestPath) !== \"request.xml\" || files.GetFileName(files.GetParentFolderName(folder)) !== \"WinBoxNetAdapter\" || !/^job-[a-z0-9.]+$/i.test(files.GetFileName(folder))) WScript.Quit(2);\n    function xml() {\n        var doc = new ActiveXObject(\"Msxml2.DOMDocument.6.0\");\n        doc.async = false; doc.resolveExternals = false; doc.validateOnParse = false;\n        doc.setProperty(\"ProhibitDTD\", true);\n        return doc;\n    }\n    function text(parent, name, value) {\n        var node = parent.ownerDocument.createElement(name);\n        node.text = String(value); parent.appendChild(node); return node;\n    }\n    function get(doc, name) { var node = doc.selectSingleNode(\"/request/\" + name); return node ? node.text : \"\"; }\n    var result = xml(), root = result.createElement(\"result\"); result.appendChild(root);\n    var request = xml(), rows = null, message = \"\", success = false, changed = false, operation = \"\";\n    try {\n        if (!request.load(requestPath)) throw new Error(\"无法读取后台任务：\" + request.parseError.reason);\n        root.setAttribute(\"id\", request.documentElement.getAttribute(\"id\"));\n        operation = get(request, \"operation\");\n        var name = get(request, \"name\"), enabled = get(request, \"enabled\") === \"true\", mac = get(request, \"mac\");\n        if (operation === \"snapshot\") rows = AdapterCore.snapshot();\n        else if (operation === \"state\") { changed = true; AdapterCore.setState(name, enabled); message = \"网卡启停操作已执行，当前状态已刷新。\"; }\n        else if (operation === \"mac\") { changed = true; AdapterCore.setMac(name, mac, enabled); }\n        else if (operation === \"profile\") { changed = true; AdapterCore.profile(name, get(request, \"internet\") === \"true\"); message = \"设置操作已执行，当前结果已刷新。\"; }\n        else if (operation === \"tmac\") { changed = true; var count = AdapterCore.deleteTmac(); message = count ? \"已清理 \" + count + \" 项 TMAC 信息。\" : \"没有 TMAC 相关信息，无需删除。\"; }\n        else throw new Error(\"未知的后台操作。\");\n        if (rows === null) rows = AdapterCore.snapshot();\n        if (operation === \"mac\") {\n            var verified = AdapterCore.verifyMac(name, mac);\n            if (!verified.matches) throw new Error(\"MAC 修改尚未生效。\\n目标MAC：\" + verified.expected + \"\\n当前MAC：\" + verified.actual + \"\\n请确认网卡驱动是否支持修改 MAC。\");\n            message = \"修改完成！当前MAC是：\" + verified.actual;\n        }\n        success = true;\n    } catch (error) {\n        message = AdapterCore.errorText(error);\n        if (changed && rows === null) {\n            try { rows = AdapterCore.snapshot(); }\n            catch (refreshError) { message += \"\\n无法刷新当前状态：\" + AdapterCore.errorText(refreshError); }\n        }\n    }\n    root.setAttribute(\"ok\", success ? \"true\" : \"false\"); text(root, \"message\", message);\n    if (rows !== null) {\n        var list = result.createElement(\"rows\"); root.appendChild(list);\n        var fields = [\"name\", \"mac\", \"original\", \"enabled\", \"wireless\", \"bridge\", \"internet\"];\n        for (var i = 0; i \u003c rows.length; i++) {\n            var row = result.createElement(\"row\"); list.appendChild(row);\n            for (var j = 0; j \u003c fields.length; j++) text(row, fields[j], rows[i][fields[j]]);\n        }\n    }\n    try { result.save(files.BuildPath(folder, \"result.xml\")); }\n    catch (writeError) { WScript.Quit(3); }\n    request = null; result = null;\n    if (!files.FileExists(files.BuildPath(folder, \"owner\"))) {\n        try { files.DeleteFolder(folder, true); } catch (cleanupError) { WScript.Quit(4); }\n    }\n}());\n\n]]>\u003c/script>\n\u003c/job>\n";
+    var dialogText = "\u003c!doctype html>\u003chtml>\u003chead>\u003cmeta http-equiv=\"X-UA-Compatible\" content=\"IE=9\"/>\u003cmeta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-16\"/>\u003cstyle>\n/* Display only: legacy script identifiers and button classes stay unchanged. */\nhtml, body { margin: 0; padding: 0; overflow: hidden; }\nbody { font: 14px \"Microsoft YaHei UI\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif; color: #182337; background: #f3f5f9; }\n#netUiHeader { padding: 17px 18px 13px; }\n#netUiHeader strong { display: block; font-size: 21px; font-weight: 600; }\n#netUiHeader span { display: block; margin-top: 5px; color: #52647b; font-size: 12px; }\n#show_network { margin: 0 18px; overflow: auto; background: #fff; border: 1px solid #d8e0eb; border-radius: 8px; }\ntable { width: 100%; min-width: 900px; margin: 0; border: 0; border-spacing: 0; border-collapse: separate; text-align: center; table-layout: fixed; }\nth { padding: 10px 8px; border: 0; border-bottom: 1px solid #d8e0eb; background: #eef2f8; color: #52647b; font-weight: 600; white-space: nowrap; }\ntd { padding: 10px 8px; border: 0; border-bottom: 1px solid #e0e6ef; vertical-align: middle; word-wrap: break-word; }\ninput, select { box-sizing: border-box; font: 14px \"Microsoft YaHei UI\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif; color: #182337; background: #fff; border: 1px solid #cbd5e3; border-radius: 5px; }\ninput { height: 32px; margin: 0 5px 0 0; padding: 4px 9px; }\ninput[type=button] { cursor: pointer; white-space: nowrap; }\ninput[type=button]:hover, input[type=button]:focus, select:focus { border-color: #2164d9; }\n.Custom { width: 136px; height: 32px; margin-right: 5px; padding: 4px 6px; font-family: Consolas, monospace; background: #f5f7fb; }\n.BtnEnable { color: #2164d9; }\n.BtnDisable { color: #c52f3c; }\n.BtnInputEnable { color: #182337; }\n.BtnInputDisable { color: #8d99aa; background: #f1f4f8; }\n#stateBar { margin: 0; padding: 12px 18px 4px; background: transparent; line-height: 40px; }\n#stateBar input { margin-bottom: 4px; }\n#netUiLabel { display: inline; margin: 0 8px 0 8px; }\n#netUiSize { width: 72px; height: 32px; padding: 4px 6px; margin: 0 8px 4px 0; vertical-align: middle; }\n#ShowInfo { display: block; line-height: 22px; color: #b34239; }\np { margin: 0; padding: 0 18px 10px; font-size: 12px; color: #52647b; text-align: left; font-style: normal; }\nbody.netUiDark { background: #151b26; color: #edf2fa; }\nbody.netUiDark #netUiHeader span, body.netUiDark p { color: #b1bfd2; }\nbody.netUiDark #show_network { background: #202938; border-color: #3b485d; }\nbody.netUiDark th { color: #b1bfd2; background: #192231; border-color: #3b485d; }\nbody.netUiDark td { border-color: #3b485d; }\nbody.netUiDark input, body.netUiDark select { color: #edf2fa; background: #202938; border-color: #48576d; }\nbody.netUiDark .Custom { background: #151b26; }\nbody.netUiDark .BtnEnable { color: #83b2ff; }\nbody.netUiDark .BtnDisable { color: #ff929c; }\nbody.netUiDark .BtnInputDisable { color: #8896aa; background: #192231; }\nbody.netUiDark #ShowInfo { color: #ffb4a7; }\n\n\u003c/style>\u003cstyle>\n#netDialogMask { position:fixed; left:0; top:0; right:0; bottom:0; z-index:1000; background:#182337; opacity:0.18; }\nbody.netDialogBody { height:100%; }\n#dialogHeader { position:absolute; left:0; right:0; top:0; height:64px; box-sizing:border-box; padding:18px 22px; border-bottom:1px solid #d8e0eb; }\n#dialogHeader h1 { margin:0; font-size:18px; line-height:27px; }\n#dialogContent { position:absolute; top:64px; bottom:72px; left:0; right:0; padding:18px 22px; overflow:auto; box-sizing:border-box; }\n#dialogText { white-space:pre-wrap; line-height:1.7; word-wrap:break-word; }\n#dialogText h2 { margin:16px 0 6px; font-size:15px; color:#2164d9; }\n#dialogText h2:first-child { margin-top:0; }\n#dialogText p { margin:0 0 10px; padding:0; font-size:14px; line-height:1.7; color:inherit; white-space:normal; }\n#dialogFooter { position:absolute; left:0; right:0; bottom:0; height:72px; box-sizing:border-box; padding:18px 22px; text-align:right; border-top:1px solid #d8e0eb; }\n#dialogFooter input { min-width:78px; margin-left:8px; margin-right:0; }\ninput.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }\n#dialogProgress { height:5px; margin-top:20px; background:#2164d9; border-radius:3px; }\nbody.netUiDark #dialogHeader, body.netUiDark #dialogFooter { border-color:#3b485d; }\nbody.netUiDark #dialogText h2 { color:#83b2ff; }\nbody.netUiDark input.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }\n\n\u003c/style>\u003c/head>\u003cbody class=\"netDialogBody\">\u003cdiv id=\"dialogHeader\">\u003ch1 id=\"dialogTitle\">\u003c/h1>\u003c/div>\u003cdiv id=\"dialogContent\">\u003cdiv id=\"dialogText\">\u003c/div>\u003cdiv id=\"dialogProgress\" style=\"display:none\">\u003c/div>\u003c/div>\u003cdiv id=\"dialogFooter\">\u003cinput id=\"dialogCancel\" type=\"button\" value=\"取消\"/>\u003cinput id=\"dialogConfirm\" type=\"button\" class=\"dialogPrimary\" value=\"确定\"/>\u003cinput id=\"dialogClose\" type=\"button\" value=\"关闭\"/>\u003c/div>\u003cscript language=\"javascript\">\n// 独立弹窗：待确认、执行中、结果三种状态。\n(function(){\n    var args=window.dialogArguments, running=false, accepted=false;\n    function byId(id){return document.getElementById(id);}\n    function bodyText(text){byId(\"dialogText\").innerText=text;}\n    function busy(text){running=true;byId(\"dialogTitle\").innerText=\"设置中……\";bodyText(text||\"正在应用设置，请稍候。\");byId(\"dialogConfirm\").style.display=\"none\";byId(\"dialogCancel\").style.display=\"none\";byId(\"dialogClose\").style.display=\"none\";byId(\"dialogProgress\").style.display=\"block\";}\n    function finish(ok,text){running=false;byId(\"dialogTitle\").innerText=ok?\"操作完成\":\"操作未完成\";bodyText(text);byId(\"dialogProgress\").style.display=\"none\";byId(\"dialogClose\").style.display=\"inline-block\";byId(\"dialogClose\").focus();}\n    function confirm(){\n        if(accepted)return;accepted=true;busy(\"正在执行设置，网络连接可能短暂中断。请等待结果，不要关闭工具。\");\n        try{args.accept({busy:busy,finish:finish});}catch(error){finish(false,error.message||String(error));}\n    }\n    function resize(){var scale=args.scale||1;document.body.style.width=Math.floor(document.documentElement.clientWidth/scale)+\"px\";document.body.style.height=Math.floor(document.documentElement.clientHeight/scale)+\"px\";}\n    function init(){\n        if(!args){window.close();return;}\n        document.title=args.title;document.body.className=args.dark?\"netUiDark\":\"\";document.body.style.zoom=String(args.scale||1);\n        byId(\"dialogTitle\").innerText=args.title;\n        if(args.html)byId(\"dialogText\").innerHTML=args.html;else bodyText(args.text||\"\");\n        byId(\"dialogConfirm\").style.display=args.mode===\"confirm\"?\"inline-block\":\"none\";\n        byId(\"dialogCancel\").style.display=args.mode===\"confirm\"?\"inline-block\":\"none\";\n        byId(\"dialogClose\").style.display=args.mode===\"confirm\"?\"none\":\"inline-block\";\n        byId(\"dialogConfirm\").onclick=confirm;\n        byId(\"dialogCancel\").onclick=byId(\"dialogClose\").onclick=function(){window.close();};\n        resize();(args.mode===\"confirm\"?byId(\"dialogCancel\"):byId(\"dialogClose\")).focus();\n    }\n    window.onbeforeunload=function(){if(running)return \"设置正在执行，请等待完成后再关闭。\";};\n    window.onunload=function(){if(args&&args.closed)args.closed();args=null;};\n    window.onresize=resize;window.onload=init;\n}());\n\n\u003c/script>\u003c/body>\u003c/html>";
+    function write(files,path,text) {
+        var stream=files.CreateTextFile(path,true,true);
+        try { stream.Write(text); } finally { stream.Close(); }
+        return path;
+    }
+    function worker(files,folder) { return write(files,files.BuildPath(folder,"worker.wsf"),workerText); }
+    function dialog() {
+        var files=new ActiveXObject("Scripting.FileSystemObject");
+        var base=files.BuildPath(files.GetSpecialFolder(2),"WinBoxNetAdapter");
+        if(!files.FolderExists(base))files.CreateFolder(base);
+        var folder=files.BuildPath(base,"dialog-"+files.GetTempName());
+        files.CreateFolder(folder);
+        var resource={url:files.BuildPath(folder,"dialog.html"),dispose:function(){if(files.FolderExists(folder))files.DeleteFolder(folder,true);}};
+        try {write(files,resource.url,dialogText);return resource;}
+        catch(error){resource.dispose();throw error;}
+    }
+    return {worker:worker,dialog:dialog};
+}());
+
+</script>
+<script id="netTaskTransport" language="javascript" data-module="tasks.js">
+// 后台传输：系统进程结束事件通知完成，不使用定时轮询。
+var AdapterTasks = (function () {
+    var current = null, closing = false;
+    function xml() {
+        var doc = new ActiveXObject("Msxml2.DOMDocument.6.0");
+        doc.async = false; doc.resolveExternals = false; doc.validateOnParse = false;
+        doc.setProperty("ProhibitDTD", true); return doc;
+    }
+    function quote(value) { if (String(value).indexOf('"') >= 0) throw new Error("Invalid executable path"); return '"' + value + '"'; }
+    function get(parent, name) { var node = parent.selectSingleNode(name); return node ? node.text : ""; }
+    function readResult(task) {
+        var path = task.files.BuildPath(task.folder, "result.xml");
+        if (!task.files.FileExists(path)) throw new Error("后台任务未返回结果，可能已超时或被系统阻止。设置可能已部分执行，请刷新确认。");
+        if (task.files.GetFile(path).Size > 1048576) throw new Error("后台结果过大，已拒绝读取。");
+        var doc = xml();
+        if (!doc.load(path) || doc.documentElement.getAttribute("id") !== task.id) throw new Error("后台结果与当前任务不匹配。");
+        var output = {ok:doc.documentElement.getAttribute("ok") === "true", message:get(doc.documentElement, "message"), rows:null};
+        var list = doc.selectSingleNode("/result/rows");
+        if (list) {
+            output.rows = []; var nodes = list.selectNodes("row");
+            for (var i = 0; i < nodes.length; i++) {
+                var node = nodes.item(i);
+                output.rows[output.rows.length] = {name:get(node,"name"),mac:get(node,"mac"),original:get(node,"original")==="true",enabled:get(node,"enabled")==="true",wireless:get(node,"wireless")==="true",bridge:get(node,"bridge")==="true",internet:get(node,"internet")==="true"};
+            }
+        }
+        return output;
+    }
+    function release(task) {
+        if (task.timeout) window.clearTimeout(task.timeout);
+        var failure = null;
+        try { if (task.sink) task.sink.Cancel(); } catch (error) { failure = error; }
+        try { if (task.folder && task.files.FolderExists(task.folder)) task.files.DeleteFolder(task.folder, true); }
+        finally { task.service = null; task.sink = null; }
+        if (failure) throw failure;
+    }
+    function finish(task, output) {
+        if (current !== task) return;
+        current = null;
+        try { release(task); }
+        catch (error) { output.message += "\n临时文件清理失败：" + AdapterCore.errorText(error); }
+        if (!closing) task.callback(output);
+    }
+    function start(job, callback) {
+        if (current) throw new Error("上一个操作尚未完成。");
+        var task = {files:new ActiveXObject("Scripting.FileSystemObject"),callback:callback,pid:0,timeout:0}; current = task;
+        try {
+            var files = task.files, shell = new ActiveXObject("WScript.Shell");
+            var base = files.BuildPath(files.GetSpecialFolder(2), "WinBoxNetAdapter");
+            if (!files.FolderExists(base)) files.CreateFolder(base);
+            task.id = "job-" + files.GetTempName(); task.folder = files.BuildPath(base, task.id); files.CreateFolder(task.folder);
+            var marker = files.CreateTextFile(files.BuildPath(task.folder,"owner"),true,false); marker.Close();
+            var request = xml(), root = request.createElement("request"); request.appendChild(root); root.setAttribute("id",task.id);
+            var fields=["operation","name","enabled","mac","internet"];
+            for(var i=0;i<fields.length;i++) if(typeof job[fields[i]]!=="undefined") {var field=request.createElement(fields[i]);field.text=String(job[fields[i]]);root.appendChild(field);}
+            var path=files.BuildPath(task.folder,"request.xml"); request.save(path);
+            var worker = AdapterResources.worker(files,task.folder);
+            var executable=files.BuildPath(shell.ExpandEnvironmentStrings("%WINDIR%"),"System32\\wscript.exe");
+            task.service=new ActiveXObject("WbemScripting.SWbemLocator").ConnectServer(".","root\\cimv2");
+            task.service.Security_.ImpersonationLevel=3; task.sink=document.getElementById("netWorkerEvents").object;
+            task.service.ExecNotificationQueryAsync(task.sink,"SELECT * FROM Win32_ProcessStopTrace WHERE ProcessName='wscript.exe'");
+            var process=task.service.Get("Win32_Process"), input=process.Methods_.Item("Create").InParameters.SpawnInstance_();
+            var options=task.service.Get("Win32_ProcessStartup").SpawnInstance_(); options.ShowWindow=0;
+            input.CommandLine=quote(executable)+" //B //Nologo //T:90 "+quote(worker)+" "+quote(path); input.ProcessStartupInformation=options;
+            var created=process.ExecMethod_("Create",input);
+            if(created.ReturnValue!==0) throw new Error("无法启动后台任务，系统错误码："+created.ReturnValue);
+            task.pid=created.ProcessId;
+            // 一次性总超时保护，不用于轮询或延后执行操作。
+            task.timeout=window.setTimeout(function(){
+                if(current!==task)return;
+                try {var p=task.service.Get("Win32_Process.Handle='"+task.pid+"'");if(String(p.CommandLine).indexOf(path)>=0)p.Terminate();} catch(stopError) { /* The worker may already have exited. */ }
+                finish(task,{ok:false,message:"操作超时。设置可能已部分执行，请刷新检查网卡状态。",rows:null});
+            },95000);
+        } catch(error) { finish(task,{ok:false,message:AdapterCore.errorText(error),rows:null}); }
+    }
+    function stopped(event) {
+        var task=current;if(!task||Number(event.ProcessID)!==Number(task.pid))return;
+        var output;
+        try { output=readResult(task); }
+        catch(error){output={ok:false,message:AdapterCore.errorText(error),rows:null};}
+        finish(task,output);
+    }
+    function completed(code) {
+        if((code>>>0)===0x80041032)return;
+        if(current&&code!==0)finish(current,{ok:false,message:"后台事件通知失败：0x"+(code>>>0).toString(16),rows:null});
+    }
+    function dispose() {
+        closing=true;var task=current;current=null;if(!task)return;
+        if(task.timeout)window.clearTimeout(task.timeout);
+        try {task.sink.Cancel();} catch(error) { /* The subscription may have ended. */ }
+        var marker=task.files.BuildPath(task.folder,"owner");if(task.files.FileExists(marker))task.files.DeleteFile(marker,true);
+        task.service=null;task.sink=null;
+    }
+    return {start:start,processStopped:stopped,completed:completed,dispose:dispose,isRunning:function(){return current!==null;}};
+}());
+
+</script>
+<script id="netDialogsScript" language="javascript" data-module="dialogs.js">
+// 主窗口只管理一个对话框，确认、进度和结果在同一窗口内切换。
+var AdapterDialogs = (function () {
+    var child = null, mask = null, resource = null;
+    function closeMask() { if(mask&&mask.parentNode)mask.parentNode.removeChild(mask);mask=null;child=null; if(resource){var owned=resource;resource=null;owned.dispose();} }
+    function open(options) {
+        if(child&&!child.closed){child.focus();return false;}
+        var scale=parseFloat(document.body.style.zoom)||1;
+        mask=document.createElement("div");mask.id="netDialogMask";document.body.appendChild(mask);
+        options.scale=scale;options.dark=document.body.className==="netUiDark";
+        var closed=options.closed;
+        options.closed=function(){closeMask();if(closed)closed();};
+        try {
+            resource=AdapterResources.dialog();
+            var url=resource.url;
+            child=window.showModelessDialog(url,options,"dialogWidth:"+Math.min(Math.round(620*scale),screen.availWidth)+"px;dialogHeight:"+Math.min(Math.round((options.mode==='help'?620:360)*scale),screen.availHeight)+"px;center:yes;status:no;help:no;resizable:yes;scroll:no;");
+            return true;
+        } catch(error){closeMask();throw error;}
+    }
+    function confirm(title,text,accept,closed){return open({mode:"confirm",title:title,text:text,accept:accept,closed:closed});}
+    function result(title,text,closed){return open({mode:"result",title:title,text:text,closed:closed});}
+    function help(html){return open({mode:"help",title:"网卡管理器使用说明",html:html});}
+    function dispose(){if(child&&!child.closed)child.close();closeMask();}
+    return {confirm:confirm,result:result,help:help,dispose:dispose};
+}());
+
+</script>
+<script language="javascript" data-module="help.js">
+var AdapterHelp = '<h2>查看和刷新</h2><p>每张物理网卡一行。MAC 后面的“(原)”表示当前地址与设备原始地址一致。刷新只更新显示，不修改系统设置。类型 0 为以太网、1 为无线网，该标识仅供参考。</p>'+
+'<h2>启用或禁用</h2><p>点击“已启用”可禁用该网卡，点击“已禁用”可启用。禁用会中断该网卡的网络连接。修改前会请你确认。</p>'+
+'<h2>随机修改 MAC</h2><p>生成一个合法的本地管理地址，确认窗口会显示本次的目标地址。取消不会修改。确认后沿用原版的启停顺序让配置生效：已启用时先关后开，已禁用时先开后关。</p>'+
+'<h2>手动固定 MAC</h2><p>在输入框中填写地址，再点“固定”。支持 02123456789A、02:12:34:56:78:9A、02-12-34-56-78-9A 和 02.12.34.56.78.9A。以太网第2位需为偶数；无线网第2位需为 2、6、A 或 E。输入不合法时按钮显示为灰色。</p>'+
+'<h2>桥接设置</h2><p>“桥接”列的“未设置”用于切换到原版的桥接组件组合：启用 VMware 桥接、VirtualBox 过滤器和链路层发现组件，关闭其他绑定（包括 IPv4/IPv6）。会中断该网卡的普通联网，使用前请确认用途和相关虚拟机驱动已安装。</p>'+
+'<h2>联网设置</h2><p>“联网”列的“未设置”用于启用 IPv4 和链路层发现组件，关闭其他绑定（包括 IPv6 和虚拟机桥接组件），并重新启停 IPv4 使设置生效。这不代表网络一定可用，仍取决于网络环境。</p>'+
+'<h2>桥接与联网的共同修改</h2><p>沿用原版参数：DNS 改为 8.8.8.8 和 8.8.4.4，关闭该连接的 DNS 地址注册和 NetBIOS；同时关闭系统的 DNS 父后缀追加和 LMHOSTS 查找。后两项是系统级设置，不只影响当前网卡。</p>'+
+'<h2>删除 TMAC 信息</h2><p>清理各网卡中 TMAC 保存的原始地址信息。不会卸载 TMAC，也不会恢复当前 MAC。确认前请记录需要保留的原始地址。</p>'+
+'<h2>界面大小和主题</h2><p>小、中、大会一起调整文字和控件，并记住选择。“切换明暗”切换当前窗口主题，新打开的弹窗沿用当前字号和明暗风格。</p>'+
+'<h2>操作过程和结果</h2><p>修改前先确认，确认后在同一弹窗显示“设置中……”。后台操作期间不要关闭工具，以免设置只执行一部分。约 90 秒仍未完成会结束后台任务并提示超时，请刷新确认当前状态。只有实际 MAC 与目标一致才会报告修改完成；驱动不支持或无法读取时会显示原因。本工具没有一键恢复按钮，修改前请记录原始设置。适用于 Windows 8.1、10、11，需要管理员权限并允许 HTA 和 Windows 脚本运行。</p>';
+
+</script>
+<script language="javascript" for="netWorkerEvents" event="OnObjectReady(item,context)">AdapterTasks.processStopped(item);</script>
+<script language="javascript" for="netWorkerEvents" event="OnCompleted(code,errorObject,context)">AdapterTasks.completed(code);</script>
+<script language="javascript" data-module="app.js">
+/* 界面只负责确认、显示和任务结果，系统操作由后台执行。 */
+var AdapterApp = (function () {
+    var busy=false;
+    function byId(id){return document.getElementById(id);}
+    function error(error){AdapterDialogs.result("无法执行",AdapterCore.errorText(error));}
+    function textCell(row,text){var cell=document.createElement("td");cell.innerText=text;row.appendChild(cell);return cell;}
+    function button(cell,text,className,click){var control=document.createElement("input");control.type="button";control.value=text;control.className=className||"";control.onclick=function(){if(busy)return;try{click();}catch(e){error(e);}};cell.appendChild(control);return control;}
+    function validate(input,fixed,wireless){var result=AdapterCore.validateMac(input.value,wireless);fixed.className=result.valid?"BtnInputEnable":"BtnInputDisable";byId("ShowInfo").innerText=input.value?result.message:"";return result;}
+    function render(adapters){
+        var tbody=byId("networkTable").getElementsByTagName("tbody")[0];
+        while(tbody.firstChild)tbody.removeChild(tbody.firstChild);
+        for(var i=0;i<adapters.length;i++)addRow(tbody,adapters[i]);
+        byId("ShowInfo").innerText=adapters.length?"":"没有找到可管理的物理网卡。";
+    }
+    function ask(title,description,job){
+        if(busy||AdapterTasks.isRunning())return;busy=true;
+        try{
+            var opened=AdapterDialogs.confirm(title,description,function(dialog){
+                AdapterTasks.start(job,function(result){
+                    if(result.rows!==null)render(result.rows);
+                    dialog.finish(result.ok,result.message);
+                });
+            },function(){busy=AdapterTasks.isRunning();});
+            if(!opened)busy=false;
+        }catch(e){busy=false;error(e);}
+    }
+    function changeMac(adapter,value,random){
+        var parsed=AdapterCore.validateMac(value,adapter.wireless);if(!parsed.valid)throw new Error(parsed.message);
+        ask(random?"确认随机修改 MAC":"确认手动修改 MAC", "网卡："+adapter.name+"\n当前MAC："+adapter.mac+"\n目标MAC："+parsed.mac+"\n\n确认后会写入配置并按原版顺序启停该网卡，网络连接可能短暂中断。是否继续？",{operation:"mac",name:adapter.name,mac:parsed.mac,enabled:adapter.enabled});
+    }
+    function profile(adapter,internet){
+        ask(internet?"确认联网设置":"确认桥接设置","网卡："+adapter.name+"\n\n"+(internet?"启用 IPv4 和链路层发现组件，关闭其他绑定（包括 IPv6 和虚拟机桥接）。":"启用原版的虚拟机桥接和链路层发现组件，关闭其他绑定（包括 IPv4/IPv6）。")+"\nDNS 改为 8.8.8.8 和 8.8.4.4，关闭 DNS 地址注册和 NetBIOS，并关闭系统级 DNS 父后缀追加和 LMHOSTS 查找。\n\n会影响网络连接，是否继续？",{operation:"profile",name:adapter.name,internet:internet});
+    }
+    function addRow(tbody,adapter){
+        var row=document.createElement("tr");tbody.appendChild(row);textCell(row,adapter.name);textCell(row,adapter.mac+(adapter.original?"(原)":""));
+        button(textCell(row,""),adapter.enabled?"已启用":"已禁用",adapter.enabled?"BtnEnable":"BtnDisable",function(){
+            ask(adapter.enabled?"确认禁用网卡":"确认启用网卡","网卡："+adapter.name+"\n\n"+(adapter.enabled?"禁用后该网卡的网络连接将中断。":"将启用该网卡，并允许它建立网络连接。")+"\n是否继续？",{operation:"state",name:adapter.name,enabled:!adapter.enabled});
+        });
+        var cell=textCell(row,"");button(cell,"随机","",function(){changeMac(adapter,AdapterCore.randomMac(),true);});
+        var input=document.createElement("input");input.type="text";input.className="Custom";cell.appendChild(input);
+        var fixed=button(cell,"固定","BtnInputDisable",function(){var parsed=validate(input,fixed,adapter.wireless);if(!parsed.valid)throw new Error(parsed.message);changeMac(adapter,parsed.mac,false);});
+        input.onkeyup=input.onblur=function(){validate(input,fixed,adapter.wireless);};
+        cell=textCell(row,adapter.bridge?"已设置":"");if(!adapter.bridge)button(cell,"未设置","",function(){profile(adapter,false);});
+        cell=textCell(row,adapter.internet?"已设置":"");if(!adapter.internet)button(cell,"未设置","",function(){profile(adapter,true);});
+        textCell(row,adapter.wireless?"1":"0");
+    }
+    function refresh(initial){
+        if(busy)return;busy=true;byId("ShowInfo").innerText="正在刷新网卡……";
+        AdapterTasks.start({operation:"snapshot"},function(result){
+            busy=false;
+            if(result.rows!==null)render(result.rows);else byId("ShowInfo").innerText=result.message;
+            if(initial)AdapterStartup.show();
+            if(!result.ok)AdapterDialogs.result("刷新失败",result.message);
+        });
+    }
+    function createHeader(){var table=byId("networkTable");if(table.getElementsByTagName("thead").length)return;var head=document.createElement("thead"),row=document.createElement("tr");table.appendChild(head);head.appendChild(row);var labels=["设备名","MAC","状态","改MAC","桥接","联网","类型"];for(var i=0;i<labels.length;i++){var cell=document.createElement("th");cell.innerText=labels[i];row.appendChild(cell);}}
+    function init(){
+        try{
+            if(typeof AdapterStartup==="undefined"||!AdapterStartup.allowed)return;
+            if(typeof AdapterUi==="undefined"||typeof AdapterTasks==="undefined"||typeof AdapterDialogs==="undefined"||typeof AdapterCore==="undefined")throw new Error("网卡工具文件不完整，请重新获取完整的 HTA 文件。");
+            AdapterUi.init();var application=byId("NetManger"),version=application.getAttribute("VERSION");document.title=application.getAttribute("APPLICATIONNAME")+(version?"-"+version:"");
+            byId("netRefresh").onclick=function(){try{refresh(false);}catch(e){busy=false;error(e);}};
+            byId("netDeleteTmac").onclick=function(){ask("确认删除 TMAC 信息","将清理各网卡中 TMAC 保存的原始地址信息。\n这不会卸载 TMAC，也不会恢复当前 MAC。\n是否继续？",{operation:"tmac"});};
+            byId("netInstructions").onclick=function(){try{AdapterDialogs.help(AdapterHelp);}catch(e){error(e);}};
+            createHeader();refresh(true);
+        }catch(e){if(typeof AdapterStartup!=="undefined"&&AdapterStartup.allowed)AdapterStartup.show();window.alert("工具启动失败："+(e.message||String(e)));}
+    }
+    window.onbeforeunload=function(){if(typeof AdapterTasks!=="undefined"&&AdapterTasks.isRunning())return "设置仍在执行，请等待完成后再关闭。";};
+    window.onunload=function(){if(typeof AdapterTasks!=="undefined")AdapterTasks.dispose();if(typeof AdapterDialogs!=="undefined")AdapterDialogs.dispose();};
+    if(window.attachEvent)window.attachEvent("onload",init);else window.addEventListener("load",init,false);
+    return {refresh:function(){refresh(false);}};
+}());
+
+</script>
+<script language="javascript" data-module="ui.js">
+// UI only. Does not invoke adapter, binding, MAC or network registry operations.
+var AdapterUi = (function () {
+    var scales = [0.85, 1.0, 1.75];
+    var index = 1;
+    var dark = false;
+    var shell = null;
+    var files = null;
+    var arranging = false;
+    function byId(id) { return document.getElementById(id); }
+    function connectPreferences() {
+        if (!shell) shell = new ActiveXObject("WScript.Shell");
+        if (!files) files = new ActiveXObject("Scripting.FileSystemObject");
+    }
+    function preferencePath() {
+        connectPreferences();
+        return files.BuildPath(shell.ExpandEnvironmentStrings("%LOCALAPPDATA%"), "WinBox\\NetAdapterUiSize.txt");
+    }
+    function readSize() {
+        var path = preferencePath();
+        if (!files.FileExists(path)) return 1;
+        if (files.GetFile(path).Size > 16) return 1;
+        var stream = files.OpenTextFile(path, 1, false);
+        var text;
+        try { text = stream.ReadAll().replace(/^\s+|\s+$/g, ""); }
+        finally { stream.Close(); }
+        return /^[012]$/.test(text) ? parseInt(text, 10) : 1;
+    }
+    function saveSize() {
+        var path = preferencePath();
+        var folder = files.GetParentFolderName(path);
+        if (!files.FolderExists(folder)) files.CreateFolder(folder);
+        var stream = files.CreateTextFile(path, true, false);
+        try { stream.Write(String(index)); }
+        finally { stream.Close(); }
+    }
+    function preferenceError(error) {
+        byId("netUiSize").title = "尺寸已调整，但偏好未能读写：" + error.message;
+    }
+    function arrange() {
+        if (arranging) return;
+        arranging = true;
+        try {
+            var root = document.documentElement;
+            var width = root.clientWidth || document.body.clientWidth;
+            var height = root.clientHeight || document.body.clientHeight;
+            var scale = scales[index];
+            document.body.style.width = Math.max(1, Math.floor(width / scale)) + "px";
+            var header = byId("netUiHeader").offsetHeight;
+            var footer = byId("stateBar").offsetHeight;
+            var note = byId("netUiNote").offsetHeight;
+            byId("show_network").style.height = Math.max(80, Math.floor(height / scale - header - footer - note - 4)) + "px";
+        } finally { arranging = false; }
+    }
+    function applySize(resize, save) {
+        document.body.style.zoom = String(scales[index]);
+        if (resize) {
+            var width = Math.min(Math.round(1100 * scales[index]), screen.availWidth);
+            var height = Math.min(Math.round(460 * scales[index]), screen.availHeight);
+            window.resizeTo(width, height);
+        }
+        arrange();
+        if (save) {
+            try { saveSize(); } catch (error) { preferenceError(error); }
+        }
+    }
+    function applyTheme() {
+        document.body.className = dark ? "netUiDark" : "";
+    }
+    function init() {
+        try { index = readSize(); } catch (error) { preferenceError(error); }
+        byId("netUiSize").selectedIndex = index;
+        try {
+            connectPreferences();
+            dark = shell.RegRead("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\AppsUseLightTheme") === 0;
+        } catch (error) { dark = false; }
+        applyTheme();
+        byId("netUiSize").onchange = function () {
+            index = byId("netUiSize").selectedIndex;
+            if (index < 0 || index >= scales.length) index = 1;
+            applySize(true, true);
+        };
+        byId("netUiTheme").onclick = function () { dark = !dark; applyTheme(); };
+        applySize(true, false);
+    }
+    if (window.attachEvent) {
+        window.attachEvent("onresize", arrange);
+    } else {
+        window.addEventListener("resize", arrange, false);
+    }
+    return {init:init};
+}());
+
+</script>
 </body>
 </html>

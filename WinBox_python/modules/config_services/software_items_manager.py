@@ -184,7 +184,8 @@ class SoftwareItemsConfigManager:
                 normalize_field(node, "script", {"user_scripts"})
                 update = node.get("update")
                 if isinstance(update, dict):
-                    normalize_field(update, "update_script", {"user_scripts"})
+                    if update.get("strategy") != "external_script":
+                        normalize_field(update, "update_script", {"user_scripts"})
                     normalize_field(update, "post_script", {"user_scripts"})
                 version_check = node.get("version_check")
                 if isinstance(version_check, dict):
@@ -492,7 +493,14 @@ class SoftwareItemsConfigManager:
         prepared["rename_rules"] = [
             self._portable_rename_rule(value) for value in prepared.get("rename_rules", [])
         ]
-        if prepared.get("strategy") == "custom_script":
+        if prepared.get("strategy") == "external_script":
+            raw = str(prepared.get("update_script", "") or "").strip()
+            source = self.resolve_path(raw) if raw else None
+            if not source or not source.is_file() or source.suffix.lower() not in {".bat", ".cmd", ".py"}:
+                raise ValueError("外置更新脚本必须是存在的 BAT、CMD 或 Python 文件。")
+            prepared["update_script"] = self._portable_possible_path(str(source))
+            prepared["update_script_type"] = source.suffix.lower().lstrip(".")
+        elif prepared.get("strategy") == "custom_script":
             prepared["update_script"] = self.prepare_script_path(
                 prepared.get("update_script", ""),
                 "自定义更新脚本",

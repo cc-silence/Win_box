@@ -60,7 +60,7 @@ def build_download_page(window):
         container,
     )
     window.gradual_file_allocation_hint.hide()
-    window.download_dir_input.setToolTip("软件下载文件默认保存的位置。建议使用用户 Downloads 目录，换电脑后也能自动识别。")
+    window.download_dir_input.setToolTip("软件下载文件默认保存在桌面的 winbox下载 文件夹，也可以选择其他目录。")
     window.download_dir_button.setToolTip("选择软件下载保存目录。")
     window.use_aria2.setToolTip(
         "aria2 支持多线程、断点续传和重试，推荐开启。关闭后后续会使用 Python 备用下载逻辑。"

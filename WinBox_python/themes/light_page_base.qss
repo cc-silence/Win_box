@@ -521,3 +521,8 @@ QProgressBar#taskDialogProgressBar { min-height: 6px; max-height: 6px; border: n
 QProgressBar#taskDialogProgressBar::chunk { border-radius: 3px; }
 
 QSplitter#mainPageWorkspace::handle { background: transparent; border: none; image: none; }
+
+#softwareDownloadPage QHeaderView::section:horizontal:first,
+#softwareUpdatePage QHeaderView::section:horizontal:first { border-top-left-radius: 5px; }
+#softwareDownloadPage QHeaderView::section:horizontal:last,
+#softwareUpdatePage QHeaderView::section:horizontal:last { border-top-right-radius: 5px; }

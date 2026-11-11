@@ -61,9 +61,9 @@ class UpdatePageStyleManager:
             table.setFont(table_font)
             # 更新页软件图标由 QTableWidgetItem 绘制，比下载页 QLabel 图标更容易显小，缩放时保持略大尺寸。
             table.setIconSize(QSize(pm(26), pm(26)))
-            table.verticalHeader().setDefaultSectionSize(pm(52))
+            table.verticalHeader().setDefaultSectionSize(pm(48))
             for row in range(table.rowCount()):
-                table.setRowHeight(row, pm(54))
+                table.setRowHeight(row, pm(48))
             header = table.horizontalHeader()
             fit_to_viewport = getattr(header, "fit_to_viewport", None)
             if fit_to_viewport:

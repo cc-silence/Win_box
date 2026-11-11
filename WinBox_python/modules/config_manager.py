@@ -52,6 +52,7 @@ THEMES_DIR = BASE_DIR / "themes"
 
 APP_DIR_TOKEN = "{APP_DIR}"
 USER_DOWNLOADS_TOKEN = "{USER_DOWNLOADS}"
+USER_DESKTOP_TOKEN = "{USER_DESKTOP}"
 USER_HOME_TOKEN = "{USER_HOME}"
 WINBOX_DOWNLOAD_DIR_NAME = "winbox下载"
 APP_RESOURCE_ROOTS = {"images", "user_scripts", "bin", "themes", "config"}
@@ -79,7 +80,8 @@ def bool_value(value):
 def winbox_download_root_dir():
     # WinBox 的下载根目录独立放在用户 Downloads 下，避免和其他软件的下载文件混在一起。
     # 具体软件会继续放到“winbox下载\软件名称”子目录，方便后续更新界面按软件名识别安装包。
-    return user_downloads_dir() / WINBOX_DOWNLOAD_DIR_NAME
+    from modules.platform_services.windows_user_paths import current_user_desktop
+    return current_user_desktop() / WINBOX_DOWNLOAD_DIR_NAME
 
 
 def resolve_portable_path(value):
@@ -89,6 +91,9 @@ def resolve_portable_path(value):
     if not text:
         return Path()
     text = text.replace(APP_DIR_TOKEN, str(BASE_DIR))
+    if USER_DESKTOP_TOKEN in text:
+        from modules.platform_services.windows_user_paths import current_user_desktop
+        text = text.replace(USER_DESKTOP_TOKEN, str(current_user_desktop()))
     text = text.replace(USER_DOWNLOADS_TOKEN, str(user_downloads_dir()))
     text = text.replace(USER_HOME_TOKEN, str(Path.home()))
     path = Path(text).expanduser()
@@ -316,7 +321,7 @@ class DownloadConfigManager:
     # 后续下载队列、软件配置、日志模块都可以按这个方式继续拆分自己的配置文件。
     DEFAULTS = {
         "download": {
-            "download_dir": f"{USER_DOWNLOADS_TOKEN}\\{WINBOX_DOWNLOAD_DIR_NAME}",
+            "download_dir": f"{USER_DESKTOP_TOKEN}\\{WINBOX_DOWNLOAD_DIR_NAME}",
             "use_aria2": "true",
             "retry_times": "3",
             "retry_interval": "5",
@@ -434,7 +439,7 @@ class DownloadConfigManager:
         # 用户在设置里选择的是“基础目录”，WinBox 最终总是在它下面使用 winbox下载。
         # 如果用户已经选到了 winbox下载 本身，就不重复追加，避免出现 winbox下载\winbox下载。
         text = str(value or "").strip()
-        if not text or text == USER_DOWNLOADS_TOKEN:
+        if not text:
             return self.default_download_dir()
 
         resolved = self.resolve_path(text)
@@ -444,7 +449,12 @@ class DownloadConfigManager:
 
     def portable_download_dir(self, value):
         # 保存下载目录时也走同一套规范化规则，确保配置文件里记录的是最终实际使用目录。
-        return self.portable_path(self.normalized_download_dir(value))
+        from modules.platform_services.windows_user_paths import current_user_desktop
+        path = self.normalized_download_dir(value)
+        desktop_relative = _relative_to(path.resolve(strict=False), current_user_desktop().resolve(strict=False))
+        if desktop_relative is not None:
+            return _join_token(USER_DESKTOP_TOKEN, desktop_relative)
+        return self.portable_path(path)
 
     @staticmethod
     def bool_value(value):

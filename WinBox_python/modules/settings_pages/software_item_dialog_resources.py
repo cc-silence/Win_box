@@ -63,6 +63,17 @@ class SoftwareItemDialogResourcePicker:
         if file_path:
             line_edit.setText(file_path)
 
+    def choose_external_script(self, line_edit):
+        """选择由用户维护的外置脚本。"""
+        dialog = self._dialog
+        file_path, _ = QFileDialog.getOpenFileName(
+            dialog, "选择外置更新脚本",
+            self.resource_start_dir(line_edit.text(), dialog.config_manager.update_script_dir()),
+            "脚本 (*.bat *.cmd *.py);;所有文件 (*.*)",
+        )
+        if file_path:
+            line_edit.setText(file_path)
+
     def choose_restart_exe(self):
         """选择更新后启动的程序。"""
         dialog = self._dialog

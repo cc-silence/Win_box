@@ -224,6 +224,8 @@ class SoftwareUpdatePage(QFrame):
         self.rows = []
         self.row_by_id = {}
         records = self.scanner.scan()
+        for item in self.scanner.invalid_download_locations:
+            self._append_info(f"{item['name']}：下载位置无效：{item['error']}", level="error")
         valid_positions = {item.get("id") for item in self.position_items}
         default_position = self.update_settings_manager.default_position_id()
         self._append_incomplete_download_warnings()
@@ -351,6 +353,9 @@ class SoftwareUpdatePage(QFrame):
             return
         update_config = self.software_manager.normalize_update_config(row_data.get('node', {}).get('update', {}))
         strategy = update_config.get('strategy', 'download_only')
+        if strategy == "external_script":
+            self._start_update_after_preflight(row_data, update_config, strategy)
+            return
         self._preflight.begin(
             row_data,
             package_path,
@@ -420,6 +425,8 @@ class SoftwareUpdatePage(QFrame):
         返回值：使用 ``安装Windows补丁.py`` 时返回 True，否则返回 False。
         副作用：只解析配置中的脚本路径，不启动脚本、不修改界面或配置。
         """
+        if update_config.get("strategy") == "external_script":
+            return False
         script_value = str(update_config.get("update_script", "") or "")
         script_path = self.software_manager.resolve_path(script_value) if script_value else None
         return bool(script_path and script_path.name == "安装Windows补丁.py")
@@ -455,7 +462,9 @@ class SoftwareUpdatePage(QFrame):
             self._active_update_id = None
             self._append_info(f"更新任务结束，耗时 {elapsed // 60} 分 {elapsed % 60} 秒。")
         row_data = self.row_by_id.get(software_id)
-        self._set_rows_status(software_id, STATUS_SUCCESS if success else STATUS_FAILED)
+        external_started = bool(success and row_data and
+                                row_data.get("node", {}).get("update", {}).get("strategy") == "external_script")
+        self._set_rows_status(software_id, "external_started" if external_started else (STATUS_SUCCESS if success else STATUS_FAILED))
         if row_data:
             if log_path:
                 self._update_log_paths[software_id] = Path(log_path)

@@ -436,10 +436,17 @@ class SoftwareDownloadPage(QFrame):
         “检测更新”状态的状态栏，不覆盖下载中、等待、暂停、完成或失败等任务状态。
         调用限制：目录扫描会访问文件系统，应只在列表加载、配置刷新等低频入口调用。
         """
-        scan_targets = [
-            (row_data.get("id", ""), row_data.get("node", {}), self._software_download_dir(row_data))
-            for row_data in self.rows
-        ]
+        config = self.download_manager.load(migrate=False)
+        download_root = self.download_manager.normalized_download_dir(config.get("download", "download_dir", fallback=""))
+        scan_targets = []
+        for row_data in self.rows:
+            node = row_data.get("node", {})
+            try:
+                directory = software_download_directory(self.download_manager, node.get("name", ""), node=node, download_root=download_root)
+            except (ValueError, OSError) as exc:
+                self._append_info(f"{node.get('name', '')}：下载位置无效：{exc}", level="error")
+                continue
+            scan_targets.append((row_data.get("id", ""), node, directory))
         packages_by_id = self.package_scanner.scan_completed_packages(scan_targets)
         for row_data in self.rows:
             packages = packages_by_id.get(row_data.get("id", ""), [])
@@ -594,7 +601,8 @@ class SoftwareDownloadPage(QFrame):
     def open_download_dir(self):
         """打开下载根目录。"""
         from modules.platform_services.windows_shortcuts import open_folder_in_explorer
-        directory = self.download_manager.normalized_download_dir("")
+        config = self.download_manager.load(migrate=False)
+        directory = self.download_manager.normalized_download_dir(config.get("download", "download_dir", fallback=""))
         open_folder_in_explorer(directory)
         self._append_info(f"已打开下载根目录：{directory}", level="success")
 
@@ -644,7 +652,7 @@ class SoftwareDownloadPage(QFrame):
     def _software_download_dir(self, row_data):
         # 下载、更新扫描和右键打开目录统一使用服务层路径规则，避免名称含非法字符时指向不同目录。
         name = row_data["node"].get("name", "未命名软件")
-        return software_download_directory(self.download_manager, name)
+        return software_download_directory(self.download_manager, name, node=row_data.get("node", {}))
 
     def _append_info(self, text, level="info"):
         """委托给 InfoPanel.append_info。保留此方法避免修改其他调用方。"""

@@ -141,6 +141,9 @@ class SystemCleanupPage(QFrame):
             return
         self._acknowledged_running = set()
         keys = self.table.checked_keys()
+        if not keys:
+            self.status.setText("请先勾选需要扫描的清理项目。")
+            return
         self._start_preflight(keys, "scan")
 
     def _start_preflight(self, keys, intent):
@@ -161,7 +164,9 @@ class SystemCleanupPage(QFrame):
         self.status.setText("正在准备扫描…")
         self.summary.setText("扫描中…")
         self._updating = True
-        self.table.reset_stats("待扫描")
+        self.table.reset_stats("未勾选，未扫描")
+        for key in self.table.checked_keys():
+            self.table.items[key].setText(3, "待扫描")
         self._updating = False
         self.controller.scan(self.table.checked_keys())
         self._sync_buttons()
@@ -219,6 +224,8 @@ class SystemCleanupPage(QFrame):
                 leaf.setToolTip(column,item.get("detail") or item["state"])
             self._updating = False
             self.status.setText(f"扫描 {value['completed']}/{value['total']}：{value['title']}")
+            if value.get("folder"):
+                self.status.setText(self.status.text() + f" · 已检查 {value['checked']} 项\n{value['folder']}")
         else:
             result = value["result"]
             self.status.setText(f"正在清理：{value['title']} · 已处理 {result['processed']}/{result['total']}")

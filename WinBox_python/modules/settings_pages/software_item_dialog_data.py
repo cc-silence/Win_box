@@ -10,6 +10,11 @@ def validate_update_config(update, config_manager):
     strategy = update.get("strategy", "download_only")
     if strategy in {"extract_copy", "multi_target_copy"} and not update.get("target_dirs"):
         return "当前更新方式需要至少填写一个目标位置。"
+    if strategy == "external_script":
+        raw = str(update.get("update_script", "") or "").strip()
+        source = config_manager.resolve_path(raw) if raw else None
+        if not source or not source.is_file() or source.suffix.lower() not in {".bat", ".cmd", ".py"}:
+            return "请选择存在的 BAT、CMD 或 Python 外置更新脚本。"
     if strategy == "custom_script":
         message = validate_script_path(update.get("update_script"), "自定义更新脚本", config_manager)
         if message:

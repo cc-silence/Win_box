@@ -66,7 +66,7 @@ class UpdateWorker(QObject):
             # 进度回调只活在本次运行时配置里，不写回软件 JSON；脚本标记行由此实时进界面。
             update_config["_progress_callback"] = lambda text: self.progress.emit(sid, text)
             strategy = update_config.get("strategy", "download_only")
-            is_vmware_update = self._is_vmware_update(update_config)
+            is_vmware_update = strategy != "external_script" and self._is_vmware_update(update_config)
             reboot_state_before = pending_reboot_state() if is_vmware_update else {}
             target_dir_raw = update_config.get("target_dir", "")
             target_dir = self.config_manager.resolve_path(target_dir_raw) if target_dir_raw else None
@@ -84,7 +84,7 @@ class UpdateWorker(QObject):
                 name,
                 software_id=sid,
             )
-            if success and update_config.get("run_post_script"):
+            if success and strategy != "external_script" and update_config.get("run_post_script"):
                 post_success, post_message = self._run_post_script(update_config, package_path)
                 if not post_success:
                     success = False
@@ -101,7 +101,7 @@ class UpdateWorker(QObject):
             # 也避免后置脚本需要读取安装包时文件已被删除。
             if (
                 success
-                and strategy != "download_only"
+                and strategy not in {"download_only", "external_script"}
                 and update_config.get("cleanup_archive")
                 and package_path.is_file()
             ):
@@ -114,7 +114,8 @@ class UpdateWorker(QObject):
 
             elapsed = time.monotonic() - worker_started_at
             write_update_log(update_config, f"安装 worker 总耗时：{elapsed:.3f} 秒")
-            write_update_log(update_config, f"最终结果：{'成功' if success else '失败'}；{message}")
+            result_label = "脚本已打开" if success and strategy == "external_script" else ("成功" if success else "失败")
+            write_update_log(update_config, f"最终结果：{result_label}；{message}")
             if success:
                 cleanup_update_workspace(update_config)
             if log_path:

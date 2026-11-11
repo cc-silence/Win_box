@@ -24,12 +24,6 @@ echo.
 echo [%SOFTWARE_NAME%] 更新后处理
 echo 主程序：%FIREFOX_EXE%
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$desk=[Environment]::GetFolderPath('Desktop'); $lnk=Join-Path $desk 'Firefox ESR.lnk'; $target=$env:FIREFOX_EXE; $ws=New-Object -ComObject WScript.Shell; $s=$ws.CreateShortcut($lnk); $s.TargetPath=$target; $s.WorkingDirectory=(Split-Path $target); $s.IconLocation=$target + ',0'; $s.Save()" >nul 2>nul
-if errorlevel 1 (
-    echo 桌面快捷方式创建失败，可手动从安装目录启动 Firefox。
-    exit /b 1
-)
-
-echo 已创建 Firefox ESR 桌面快捷方式。
-echo Firefox ESR 后置处理完成。
+rem 快捷方式统一由主更新脚本创建，不额外添加绕过多开入口的图标。
+echo Firefox ESR 后置检查完成。
 exit /b 0

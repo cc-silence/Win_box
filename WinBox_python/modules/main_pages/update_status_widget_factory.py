@@ -28,7 +28,7 @@ def install_update_status_cell(page, row_data):
     container = QFrame(table)
     container.setObjectName("updateStatusCell")
     layout = QHBoxLayout(container)
-    layout.setContentsMargins(4, 4, 4, 4)
+    layout.setContentsMargins(4, 1, 4, 1)
     layout.setSpacing(4)
 
     if status == "no_plan":
@@ -69,6 +69,9 @@ def install_update_status_cell(page, row_data):
             )
             stop_btn.setProperty("downloadStatus", "download_failed")
             layout.addWidget(stop_btn)
+    elif status == "external_started":
+        layout.addWidget(_status_label(page, "脚本已打开", status, table))
+        layout.addWidget(_mini_button(page, "重新打开", lambda checked=False, rd=row_data: page.start_update(rd)))
     elif status == "success":
         restart_exe = row_data.get("node", {}).get("update", {}).get("restart_exe", "")
         restart_path = page.software_manager.resolve_path(restart_exe) if restart_exe else None

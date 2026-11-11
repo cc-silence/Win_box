@@ -26,7 +26,7 @@ class SoftwareItemDialogVisibilityController:
         """根据当前更新策略刷新更新方案区域。"""
         dialog = self._dialog
         strategy = dialog.update_strategy_combo.currentData() or "download_only"
-        actions_visible = strategy != "download_only"
+        actions_visible = strategy not in {"download_only", "external_script"}
         strategy_changed = getattr(dialog, "_active_update_strategy", None) != strategy
         if strategy_changed:
             strategy_info = UPDATE_STRATEGIES.get(strategy, UPDATE_STRATEGIES["download_only"])
@@ -35,7 +35,7 @@ class SoftwareItemDialogVisibilityController:
             )
             dialog.update_warning_label.setText(f"注意：{strategy_info['risk']}")
             dialog.update_strategy_stack.setCurrentWidget(dialog.update_stack_pages[strategy][0])
-            dialog.update_strategy_stack.setVisible(actions_visible)
+            dialog.update_strategy_stack.setVisible(strategy != "download_only")
             dialog.update_actions_separator.setVisible(actions_visible)
             dialog.update_actions_frame.setVisible(actions_visible)
             dialog._active_update_strategy = strategy

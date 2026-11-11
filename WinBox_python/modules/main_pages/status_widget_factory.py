@@ -150,7 +150,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
     container.setMinimumWidth(0)
     container.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
     layout = QHBoxLayout(container)
-    layout.setContentsMargins(4, 4, 4, 4)
+    layout.setContentsMargins(4, 2, 4, 2)
     layout.setSpacing(4)
     mini_sz = mini_button_scale(scale_manager)
     signature = row_data.get("_download_signature")
