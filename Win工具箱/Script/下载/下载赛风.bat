@@ -1,5 +1,6 @@
 :版本:01
-@echo off & cd /d %~dp0
+@echo off & cd /d "%~dp0"
+if /i "%~1"=="--self-test" goto :ParserSelfTest
 
 SetLocal EnableDelayedExpansion
 title %~n0 & color 0a
@@ -10,6 +11,11 @@ set thisMonth=00
 
 :: 初始化检查
 call :SelfCheck
+for %%F in ("%~dp0bin\resolve_official_download.ps1" "%~dp0bin\confirm_with_countdown.ps1" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe") do if not exist "%%~F" (
+    echo 缺少下载依赖：%%~F
+    pause
+    exit /b 1
+)
 :: 读取下载保存位置
 for /f "tokens=1* delims==" %%D in ('type "%~dp0bin\config.ini"') do if /i "%%D"=="downloadDir" set "downloadDir=%%~E"
 if not defined downloadDir set "downloadDir=%userprofile%\Downloads\软件下载%date0%"
@@ -50,12 +56,13 @@ cls
 
 :: 获取自由门最新版本号
 call :psiphonVersion
+if errorlevel 1 exit /b 1
 
 ping 127.1 -n 2 >nul
 cls
 echo.
 
-set urlpsiphon=https://psiphon.ca/psiphon3.exe
+set "urlpsiphon=%download_url%"
 
 :: 调用 wget 开始下载
 if not exist "%~dp0%thisMonth%\" mkdir "%thisMonth%"
@@ -90,38 +97,49 @@ exit
 
 :: #========== 获取 赛风 版本信息 ==========#
 :psiphonVersion
-
-:: 下载赛风版本网页
-if exist "releases" del /f /q "releases" >nul 2>nul
-del /f /q temp* >nul 2>nul
-del /f /q download.html* >nul 2>nul
-%proxyWget% --user-agent=%userAgent% --tries=10 https://psiphon.ca/zh/download.html --no-check-certificate
-
-:: 检测是否已下载
-ren download.html releases >nul 2>nul
-dir /b /a-d releases >nul 2>nul && (echo 赛风版本显示网页已下载！ & ping -n 1 127.0.0.1 >nul) || (echo 赛风版本显示网页下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :psiphonVersion)
-
-:: 获取赛风下载文件名
-for /F "delims=" %%A in ('type releases ^| findstr /i "psiphon3.exe"') do (
-        echo psiphon3.exe >temp3.txt
-        goto next)
-
-if not exist temp3.txt (echo 赛风版本显示网页下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :psiphonVersion)
-
-:next
-set final_num=psiphon3.exe
-
-if exist "releases" del /f /q "releases" >nul 2>nul
-del /f /q temp* >nul 2>nul
-del /f /q download.html* >nul 2>nul
-
+set "final_num="
+set "download_url="
+set "versionPage=%temp%\WinToolbox-Psiphon-%random%-%random%.html"
+set "versionResult=%versionPage%.txt"
+%proxyWget% --user-agent=%userAgent% --tries=3 --timeout=20 -O "%versionPage%" https://psiphon.ca/zh/download.html --no-check-certificate
+if errorlevel 1 goto :VersionFailed
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\resolve_official_download.ps1" -Product Psiphon -HtmlPath "%versionPage%" >"%versionResult%"
+if errorlevel 1 goto :VersionFailed
+for /f "usebackq tokens=1* delims==" %%A in ("%versionResult%") do (
+    if "%%A"=="final_num" set "final_num=%%B"
+    if "%%A"=="download_url" set "download_url=%%B"
+)
+if not defined final_num goto :VersionFailed
+if not defined download_url goto :VersionFailed
+del /f /q "%versionPage%" "%versionResult%" >nul 2>nul
 echo.
-echo.检测到要下载的赛风最新版本号为%final_num%
+echo 检测到赛风官方 Windows 下载文件：%final_num%
 echo.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "是否继续下载，10秒后自动开始下载" -DefaultChoice Y -Seconds 10
-if %errorlevel%==1 exit
+set "confirmExit=%errorlevel%"
+if "%confirmExit%"=="1" (
+    echo 已取消下载。
+    pause
+    exit /b 1
+)
+if not "%confirmExit%"=="0" (
+    echo 下载确认工具运行失败，请检查 PowerShell 和 bin\confirm_with_countdown.ps1。
+    pause
+    exit /b 1
+)
+exit /b 0
 
-goto :eof
+:VersionFailed
+echo 获取赛风官方下载信息失败，请检查网络和代理设置。
+echo 诊断网页："%versionPage%"
+echo 解析结果："%versionResult%"
+pause
+exit /b 1
+
+:ParserSelfTest
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\resolve_official_download.ps1" -SelfTest
+exit /b %errorlevel%
+
 :: #===== psiphon ===== 获取版本信息结束 ==========#
 
 :: #========== 检查是否存在同名文件 ==========#

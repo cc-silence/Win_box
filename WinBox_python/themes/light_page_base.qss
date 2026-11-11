@@ -91,6 +91,11 @@ QTableWidget#softwareUpdateTable::item {
     outline: 0;
 }
 
+QTableWidget#softwareDownloadTable::item {
+    padding-top: 2px;
+    padding-bottom: 2px;
+}
+
 QTableWidget#softwareDownloadTable::item:focus,
 QTableWidget#softwareUpdateTable::item:focus {
     outline: none;
@@ -160,6 +165,11 @@ QLabel[downloadStatus="ready_download"] {
     padding: 5px 10px;
     font: __BODY_PT__pt "Segoe UI";
     outline: 0;
+}
+
+QTableWidget#softwareDownloadTable #downloadStatusActionButton,
+QTableWidget#softwareDownloadTable QPushButton#downloadStatusLabel {
+    min-height: 22px;
 }
 
 #downloadStatusActionButton:hover,

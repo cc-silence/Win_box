@@ -117,7 +117,7 @@ echo.
 echo 接下来系统修改sid并会自动重启，请耐心等待至修改结束！
 timeout /t 5 /nobreak >nul
 
-call "%~dp0sid\更改SID.bat"
+call "%~dp0sid\setSID.bat"
 
 
 goto :eof

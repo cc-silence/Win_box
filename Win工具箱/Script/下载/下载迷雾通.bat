@@ -1,5 +1,6 @@
 :版本:01
-@echo off & cd /d %~dp0
+@echo off & cd /d "%~dp0"
+if /i "%~1"=="--self-test" goto :ParserSelfTest
 
 SetLocal EnableDelayedExpansion
 title %~n0 & color 0a
@@ -10,6 +11,11 @@ set thisMonth=00
 
 :: 初始化检查
 call :SelfCheck
+for %%F in ("%~dp0bin\resolve_official_download.ps1" "%~dp0bin\confirm_with_countdown.ps1" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe") do if not exist "%%~F" (
+    echo 缺少下载依赖：%%~F
+    pause
+    exit /b 1
+)
 :: 读取下载保存位置
 for /f "tokens=1* delims==" %%D in ('type "%~dp0bin\config.ini"') do if /i "%%D"=="downloadDir" set "downloadDir=%%~E"
 if not defined downloadDir set "downloadDir=%userprofile%\Downloads\软件下载%date0%"
@@ -49,12 +55,13 @@ cls
 
 :: 获取迷雾通最新版本号
 call :gephVersion
+if errorlevel 1 exit /b 1
 
 ping 127.1 -n 2 >nul
 cls
 echo.
 
-set urlgeph=https://dl.geph.io/geph-releases/windows-stable/%final_num%/geph-windows-setup.exe
+set "urlgeph=%download_url%"
 
 :: 调用 wget 开始下载
 if not exist "%~dp0%thisMonth%\" mkdir "%thisMonth%"
@@ -85,40 +92,49 @@ goto :eof
 
 :: #========== 获取 geph 版本信息 ==========#
 :gephVersion
-
-:: 下载迷雾通版本网页
-if exist "releases" del /f /q "releases" >nul 2>nul
-del /f /q temp* >nul 2>nul
-%proxyWget% --user-agent=%userAgent% --tries=10 https://geph.io/zhs/ --no-check-certificate
-
-:: 检测是否已下载
-ren index.html releases >nul 2>nul
-dir /b /a-d releases >nul 2>nul && (echo 迷雾通版本显示网页已下载！ & ping -n 1 127.0.0.1 >nul) || (echo 迷雾通版本显示网页下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :gephVersion)
-
-:: 获取迷雾通最新版本号
-for /F "tokens=3 delims=<>" %%A in ('type releases ^| findstr /i "<a class=.download-box svelte-hq7bev. href=.https://dl.geph.io/geph-releases/windows-stable"') do (
-        echo %%A >>temp3.txt)
-
-if not exist temp3.txt (echo 迷雾通版本显示网页下载失败，将重新下载！ & ping -n 3 127.0.0.1 >nul &goto :gephVersion)
-
-for /F "tokens=* delims= " %%i in ('type temp3.txt ^| findstr /i "href=.https://dl.geph.io"') do (
-    echo %%i >>temp4.txt)
-
-:next
-for /F "tokens=5 delims=/" %%m in (temp4.txt) do (
-set final_num=%%m
+set "final_num="
+set "download_url="
+set "versionPage=%temp%\WinToolbox-Geph-%random%-%random%.html"
+set "versionResult=%versionPage%.txt"
+%proxyWget% --user-agent=%userAgent% --tries=3 --timeout=20 -O "%versionPage%" https://geph.io/zhs --no-check-certificate
+if errorlevel 1 goto :VersionFailed
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\resolve_official_download.ps1" -Product Geph -HtmlPath "%versionPage%" >"%versionResult%"
+if errorlevel 1 goto :VersionFailed
+for /f "usebackq tokens=1* delims==" %%A in ("%versionResult%") do (
+    if "%%A"=="final_num" set "final_num=%%B"
+    if "%%A"=="download_url" set "download_url=%%B"
 )
-
-if exist "releases" del /f /q "releases" >nul 2>nul
-del /f /q temp* >nul 2>nul
-
+if not defined final_num goto :VersionFailed
+if not defined download_url goto :VersionFailed
+del /f /q "%versionPage%" "%versionResult%" >nul 2>nul
 echo.
-echo.检测到要下载的 迷雾通最新版本号为%final_num%
+echo 检测到要下载的 迷雾通最新版本号为 %final_num%
 echo.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\confirm_with_countdown.ps1" -Message "是否继续下载，10秒后自动开始下载" -DefaultChoice Y -Seconds 10
-if %errorlevel%==1 exit
+set "confirmExit=%errorlevel%"
+if "%confirmExit%"=="1" (
+    echo 已取消下载。
+    pause
+    exit /b 1
+)
+if not "%confirmExit%"=="0" (
+    echo 下载确认工具运行失败，请检查 PowerShell 和 bin\confirm_with_countdown.ps1。
+    pause
+    exit /b 1
+)
+exit /b 0
 
-goto :eof
+:VersionFailed
+echo 获取迷雾通官方下载信息失败，请检查网络和代理设置。
+echo 诊断网页："%versionPage%"
+echo 解析结果："%versionResult%"
+pause
+exit /b 1
+
+:ParserSelfTest
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\resolve_official_download.ps1" -SelfTest
+exit /b %errorlevel%
+
 :: #===== geph ===== 获取版本信息结束 ==========#
 
 

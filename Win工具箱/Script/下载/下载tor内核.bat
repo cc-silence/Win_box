@@ -216,7 +216,7 @@ for /F "tokens=1-3 delims==:" %%A in ('type "%~dp0bin\config.ini"') do (
 echo.
 echo.正在设置代理...
 set http_proxy=http://%ip%:%port%
-set https_proxy=https://%ip%:%port%
+set https_proxy=http://%ip%:%port%
 echo.
 echo %http_proxy%
 echo %https_proxy%
@@ -240,8 +240,10 @@ set "urlTor64="
 set "urlTor32="
 set "final_num="
 set "num="
-"%~dp0bin\curl\curl.exe" --fail --location --silent --show-error --connect-timeout 10 --max-time 30 --retry 1 --output "%torPage%" "https://download.torproject.org/tor/"
-if errorlevel 1 goto :TorVersionFailed
+set "torConnectionLog=%torPage%.connection.log"
+"%~dp0bin\curl\curl.exe" -k --fail --location --silent --show-error --connect-timeout 10 --max-time 30 --retry 1 --output "%torPage%" "https://download.torproject.org/tor/" 2>"%torConnectionLog%"
+set "torCurlExit=%errorlevel%"
+if not "%torCurlExit%"=="0" goto :TorConnectionFailed
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\resolve_tor_bundle.ps1" -HtmlPath "%torPage%" > "%torLinks%"
 if errorlevel 1 goto :TorVersionFailed
 for /f "usebackq tokens=1* delims==" %%A in ("%torLinks%") do (
@@ -253,7 +255,7 @@ for /f "usebackq tokens=1* delims==" %%A in ("%torLinks%") do (
 if not defined final_num goto :TorVersionFailed
 if not defined num goto :TorVersionFailed
 if not defined urlTor64 if not defined urlTor32 goto :TorVersionFailed
-del /f /q "%torPage%" "%torLinks%" >nul 2>nul
+del /f /q "%torPage%" "%torLinks%" "%torConnectionLog%" >nul 2>nul
 
 ::查看所安装的tor内核版本
 set pth=C:\software\simproxy\proxy\tor\tor
@@ -297,8 +299,16 @@ if %errorlevel%==1 (
 goto :eof
 :: #===== Tor内核 ===== 获取版本信息结束 ==========#
 
+:TorConnectionFailed
+echo 连接 Tor 官网失败，连接工具错误码：%torCurlExit%
+if "%torCurlExit%"=="35" echo 安全连接建立失败，请检查代理是否可用，或更换代理节点后重试。
+if exist "%torConnectionLog%" type "%torConnectionLog%"
+echo 连接诊断日志："%torConnectionLog%"
+pause
+exit /b 1
+
 :TorVersionFailed
-echo 获取 Tor 官方内核版本失败，请检查网络和代理设置。
+echo Tor 官网已连接，但版本解析失败，请检查诊断网页是否为正常下载页。
 echo 诊断文件：%torPage%
 echo 解析结果：%torLinks%
 pause
