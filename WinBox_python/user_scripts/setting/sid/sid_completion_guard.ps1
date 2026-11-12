@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('Capture','Complete')][string]$Action,
+    [ValidateSet('Capture','Complete','Choose')][string]$Action,
     [ValidateSet('Single','Move')][string]$Context = 'Single',
     [string]$TargetSid,
     [switch]$SelfTest
@@ -62,7 +62,7 @@ function Confirm-ProtectCleanup {
         throw 'Cannot display the Protect cleanup countdown or read a choice. Protect was preserved.'
     }
     [Console]::WriteLine('')
-    [Console]::WriteLine('清理 Protect 可能导致已保存的密码和登录信息无法读取。')
+    [Console]::WriteLine('sid修改成功，接下来清理 Protect。')
     [Console]::WriteLine('按 Y 立即清理；按 N 保留；10 秒后自动清理。')
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $previous = -1
@@ -120,6 +120,10 @@ try {
         }
         Write-Output 'SID completion guard self-test OK'
         exit 0
+    }
+    if ($Action -eq 'Choose') {
+        if (Confirm-ProtectCleanup) { exit 0 }
+        exit 2
     }
     $now = Get-CurrentSnapshot
     if ($Context -eq 'Move' -and $Action -eq 'Capture') {

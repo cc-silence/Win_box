@@ -60,7 +60,18 @@ def artifacts(archive, folder, payload, previous=None):
     """\u6309\u6587\u4ef6\u538b\u7f29\u5e76\u53bb\u91cd\uff1b\u4ece\u7ebf\u4e0a\u7b7e\u540d\u76ee\u5f55\u627f\u63a5\u5386\u53f2\u548c\u5220\u9664\u96c6\u5408\u3002"""
     previous=previous or {}; folder=Path(folder); entries=[]; objects={}
     blob_dir=folder/"blobs"; blob_dir.mkdir(parents=True,exist_ok=True)
+    official_configs = {}
     with zipfile.ZipFile(archive) as zipped:
+        from modules.app_update_services.official_config_merge import CONFIG_NAMES
+        for name in CONFIG_NAMES:
+            path = "WinBox/config/" + name
+            if path in zipped.namelist():
+                info = zipped.getinfo(path)
+                if info.file_size > 2_000_000:
+                    raise ValueError("Official configuration too large: " + name)
+                official_configs[name] = json.loads(zipped.read(info).decode("utf-8-sig"))
+        if official_configs and set(official_configs) != set(CONFIG_NAMES):
+            raise ValueError("Incomplete official configuration snapshot")
         defaults = json.loads(zipped.read("WinBox/"+BASELINE)).get("defaults", {}) if "WinBox/"+BASELINE in zipped.namelist() else {}
         seen=set()
         for info in zipped.infolist():
@@ -108,6 +119,8 @@ def artifacts(archive, folder, payload, previous=None):
             migrations.append({"version":payload["version"],"file":name,"defaults":values})
     catalog={"schema":1,"version":payload["version"],"resource_revision":payload.get("resource_revision",0),"files":sorted(entries,key=lambda e:e["path"]),
              "retired":[],"retired_candidates":sorted(retired),"retired_hashes":retired_hashes,"history":history,"migrations":migrations}
+    if official_configs:
+        catalog["official_configs"] = official_configs
     data=canonical(catalog)
     if len(data)>MAX_CATALOG_BYTES: raise ValueError("Release catalog exceeds history limit")
     sha=hashlib.sha256(data).hexdigest(); path=folder/(sha+".json"); path.write_bytes(data)

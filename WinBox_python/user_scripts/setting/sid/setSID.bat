@@ -28,18 +28,6 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist "%~dp0sid_completion_guard.ps1" (
-    echo 缺少 SID 核验文件，不能开始修改 SID。
-    pause
-    exit /b 1
-)
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0sid_completion_guard.ps1" -Action Capture -Context Move
-if errorlevel 1 (
-    echo 无法记录当前账户信息，本次尚未开始修改 SID，Protect 未清理。
-    pause
-    exit /b 1
-)
-
 ::查询原始SID
 for /f "tokens=6-9 delims=-_" %%a in ('reg query HKU') do if not "%%d"=="" set SID=S-1-5-21-%%a-%%b-%%c-%%d
 ECHO 修改前SID：%SID% >C:\showSid.txt

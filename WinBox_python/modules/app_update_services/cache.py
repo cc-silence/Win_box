@@ -18,7 +18,7 @@ def cleanup_stage(stage,remove_metadata=False):
     catalog=parse_catalog((stage/"catalog.json").read_bytes(),release)
     from modules.platform_services.app_update_runtime import cleanup_runtime
     pending=not cleanup_runtime(stage)
-    paths=[]
+    paths=[stage/"WinBoxUpdater.exe",stage/"WinBoxUpdateWorker.exe"]
     for item in catalog["files"]:paths.extend([stage/(item["sha256"]+".file"),stage/(item["blob_sha256"]+".z")])
     backup=stage/"backup"
     if backup.is_symlink():raise ValueError("Linked backup cache")
@@ -31,6 +31,13 @@ def cleanup_stage(stage,remove_metadata=False):
         try:backup.rmdir()
         except OSError:pending=True
     if remove_metadata and not pending:
+        merge_journal=stage/"official-config-merge.json"
+        if merge_journal.exists():
+            if merge_journal.is_symlink() or merge_journal.stat().st_size>12_000_000: raise ValueError("Invalid configuration merge journal")
+            merge_state=json.loads(merge_journal.read_text(encoding="utf-8")).get("state")
+            if merge_state!="complete": return False
+            try: merge_journal.unlink()
+            except OSError: pending=True
         for name in ("WinBoxUpdater.exe","WinBoxUpdateWorker.exe","job.json","progress.json","result.json","ui-process.json","ui.log","use.lock","retirement.json"):
             try:(stage/name).unlink(missing_ok=True)
             except OSError:pending=True

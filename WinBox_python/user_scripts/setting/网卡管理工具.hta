@@ -41,7 +41,7 @@ var AdapterStartup = (function () {
             return {allowed:false};
         }
         return {allowed:true, show:function () {
-            var scale = parseFloat(document.body.style.zoom) || 1;
+            var scale = AdapterScale.current();
             var width = Math.min(Math.round(1100 * scale), screen.availWidth);
             var height = Math.min(Math.round(460 * scale), screen.availHeight);
             window.moveTo(Math.max(0, Math.round((screen.availWidth - width) / 2)), Math.max(0, Math.round((screen.availHeight - height) / 2)));
@@ -121,31 +121,35 @@ var AdapterStartup = (function () {
 <style data-module="ui.css">
 /* Display only: legacy script identifiers and button classes stay unchanged. */
 html, body { margin: 0; padding: 0; overflow: hidden; }
-body { font: 14px "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; color: #182337; background: #f3f5f9; }
-#netUiHeader { padding: 17px 18px 13px; }
-#netUiHeader strong { display: block; font-size: 21px; font-weight: 600; }
-#netUiHeader span { display: block; margin-top: 5px; color: #52647b; font-size: 12px; }
-#show_network { margin: 0 18px; overflow: auto; background: #fff; border: 1px solid #d8e0eb; border-radius: 8px; }
+body { font: 18.666667px "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; color: #182337; background: #f3f5f9; }
+#show_network { margin: 12px 12px 0; overflow: auto; background: #fff; border: 1px solid #d8e0eb; border-radius: 8px; }
 table { width: 100%; min-width: 900px; margin: 0; border: 0; border-spacing: 0; border-collapse: separate; text-align: center; table-layout: fixed; }
-th { padding: 10px 8px; border: 0; border-bottom: 1px solid #d8e0eb; background: #eef2f8; color: #52647b; font-weight: 600; white-space: nowrap; }
-td { padding: 10px 8px; border: 0; border-bottom: 1px solid #e0e6ef; vertical-align: middle; word-wrap: break-word; }
-input, select { box-sizing: border-box; font: 14px "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; color: #182337; background: #fff; border: 1px solid #cbd5e3; border-radius: 5px; }
-input { height: 32px; margin: 0 5px 0 0; padding: 4px 9px; }
+th { padding: 6px 4px; border: 0; border-bottom: 1px solid #d8e0eb; background: #eef2f8; color: #52647b; font-weight: 600; white-space: nowrap; }
+td { padding: 6px 4px; border: 0; border-bottom: 1px solid #e0e6ef; vertical-align: middle; word-wrap: break-word; }
+input, select { box-sizing: border-box; font: 18.666667px "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; color: #182337; background: #fff; border: 1px solid #cbd5e3; border-radius: 5px; }
+input { height: 42.666667px; margin: 0 3px 0 0; padding: 3px 6px; }
 input[type=button] { cursor: pointer; white-space: nowrap; }
 input[type=button]:hover, input[type=button]:focus, select:focus { border-color: #2164d9; }
-.Custom { width: 136px; height: 32px; margin-right: 5px; padding: 4px 6px; font-family: Consolas, monospace; background: #f5f7fb; }
+.Custom { width: 152px; height: 42.666667px; margin-right: 3px; padding: 3px 4px; font-family: Consolas, monospace; background: #f5f7fb; }
 .BtnEnable { color: #2164d9; }
 .BtnDisable { color: #c52f3c; }
 .BtnInputEnable { color: #182337; }
 .BtnInputDisable { color: #8d99aa; background: #f1f4f8; }
-#stateBar { margin: 0; padding: 12px 18px 4px; background: transparent; line-height: 40px; }
-#stateBar input { margin-bottom: 4px; }
-#netUiLabel { display: inline; margin: 0 8px 0 8px; }
-#netUiSize { width: 72px; height: 32px; padding: 4px 6px; margin: 0 8px 4px 0; vertical-align: middle; }
-#ShowInfo { display: block; line-height: 22px; color: #b34239; }
-p { margin: 0; padding: 0 18px 10px; font-size: 12px; color: #52647b; text-align: left; font-style: normal; }
+#stateBar { margin: 0; padding: 8px 12px 3px; background: transparent; line-height: 48px; }
+#stateBar input { margin-bottom: 3px; }
+#netUiLabel { display: inline; margin: 0 5px 0 5px; }
+#netUiSizeBox { display:inline-block; position:relative; box-sizing:border-box; width:82px; height:42.666667px; margin:0 5px 3px 0; vertical-align:middle; background:#fff; border:1px solid #cbd5e3; border-radius:5px; }
+#netUiSizeText { display:block; padding:0 28px 0 10px; line-height:40.666667px; white-space:nowrap; }
+#netUiSizeArrow { position:absolute; right:10px; top:50%; width:0; height:0; margin-top:-2px; border:5px solid transparent; border-top-color:#52647b; border-bottom:0; }
+#netUiSize { position:absolute; top:0; left:0; width:100%; height:100%; margin:0; padding:0; border:0; opacity:0; filter:alpha(opacity=0); cursor:pointer; }
+#netUiSizeBox:hover, #netUiSizeBox.netUiSizeFocus { border-color:#2164d9; }
+body.netUiDark #netUiSizeBox { background:#202938; border-color:#48576d; }
+body.netUiDark #netUiSizeArrow { border-top-color:#b1bfd2; }
+body.netUiDark #netUiSizeBox:hover, body.netUiDark #netUiSizeBox.netUiSizeFocus { border-color:#83b2ff; }
+#ShowInfo { display: block; line-height: 28px; color: #b34239; }
+p { margin: 0; padding: 0 12px 6px; font-size: 16px; color: #52647b; text-align: left; font-style: normal; }
 body.netUiDark { background: #151b26; color: #edf2fa; }
-body.netUiDark #netUiHeader span, body.netUiDark p { color: #b1bfd2; }
+body.netUiDark p { color: #b1bfd2; }
 body.netUiDark #show_network { background: #202938; border-color: #3b485d; }
 body.netUiDark th { color: #b1bfd2; background: #192231; border-color: #3b485d; }
 body.netUiDark td { border-color: #3b485d; }
@@ -160,17 +164,17 @@ body.netUiDark #ShowInfo { color: #ffb4a7; }
 <style data-module="dialog.css">
 #netDialogMask { position:fixed; left:0; top:0; right:0; bottom:0; z-index:1000; background:#182337; opacity:0.18; }
 body.netDialogBody { height:100%; }
-#dialogHeader { position:absolute; left:0; right:0; top:0; height:64px; box-sizing:border-box; padding:18px 22px; border-bottom:1px solid #d8e0eb; }
-#dialogHeader h1 { margin:0; font-size:18px; line-height:27px; }
-#dialogContent { position:absolute; top:64px; bottom:72px; left:0; right:0; padding:18px 22px; overflow:auto; box-sizing:border-box; }
+#dialogHeader { position:absolute; left:0; right:0; top:0; height:64px; box-sizing:border-box; padding:12px 14px; border-bottom:1px solid #d8e0eb; }
+#dialogHeader h1 { margin:0; font-size:24px; line-height:36px; }
+#dialogContent { position:absolute; top:64px; bottom:72px; left:0; right:0; padding:12px 14px; overflow:auto; box-sizing:border-box; }
 #dialogText { white-space:pre-wrap; line-height:1.7; word-wrap:break-word; }
-#dialogText h2 { margin:16px 0 6px; font-size:15px; color:#2164d9; }
+#dialogText h2 { margin:10px 0 4px; font-size:20px; color:#2164d9; }
 #dialogText h2:first-child { margin-top:0; }
-#dialogText p { margin:0 0 10px; padding:0; font-size:14px; line-height:1.7; color:inherit; white-space:normal; }
-#dialogFooter { position:absolute; left:0; right:0; bottom:0; height:72px; box-sizing:border-box; padding:18px 22px; text-align:right; border-top:1px solid #d8e0eb; }
-#dialogFooter input { min-width:78px; margin-left:8px; margin-right:0; }
+#dialogText p { margin:0 0 6px; padding:0; font-size:18.666667px; line-height:1.7; color:inherit; white-space:normal; }
+#dialogFooter { position:absolute; left:0; right:0; bottom:0; height:72px; box-sizing:border-box; padding:12px 14px; text-align:right; border-top:1px solid #d8e0eb; }
+#dialogFooter input { min-width:78px; margin-left:5px; margin-right:0; }
 input.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }
-#dialogProgress { height:5px; margin-top:20px; background:#2164d9; border-radius:3px; }
+#dialogProgress { height:5px; margin-top:12px; background:#2164d9; border-radius:3px; }
 body.netUiDark #dialogHeader, body.netUiDark #dialogFooter { border-color:#3b485d; }
 body.netUiDark #dialogText h2 { color:#83b2ff; }
 body.netUiDark input.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }
@@ -179,10 +183,7 @@ body.netUiDark input.dialogPrimary { background:#2164d9; border-color:#2164d9; c
 </head>
 
 <body>
-<div id="netUiHeader"><strong>网卡管理器</strong><span>每张网卡一行，沿用原版的启停、改 MAC、桥接和联网操作。</span></div>
-
-	
-	<div id="show_network">
+<div id="show_network">
 		<table id="networkTable"><colgroup><col width="15%" /><col width="18%" /><col width="9%" /><col width="32%" /><col width="10%" /><col width="10%" /><col width="6%" /></colgroup><tbody></tbody>
 		</table>
 	</div>
@@ -191,7 +192,7 @@ body.netUiDark input.dialogPrimary { background:#2164d9; border-color:#2164d9; c
 		<input type="button" value="刷新" id="netRefresh" />
 		<input type="button" value="删除TMAC信息" id="netDeleteTmac" />
 		<input type="button" value="使用说明" id="netInstructions" />
-		<span id="netUiLabel">界面大小</span><select id="netUiSize" title="整体调整界面文字、按钮和输入框大小。"><option>小</option><option selected="selected">中</option><option>大</option></select>
+		<span id="netUiLabel">界面大小</span><span id="netUiSizeBox"><span id="netUiSizeText" aria-hidden="true">小</span><span id="netUiSizeArrow" aria-hidden="true"></span><select id="netUiSize" title="整体调整界面文字、按钮和输入框大小。"><option selected="selected">小</option><option>中</option><option>大</option></select></span>
         <input id="netUiTheme" type="button" value="切换明暗" />
 <span id="ShowInfo"></span>
 	</div>
@@ -403,11 +404,40 @@ var AdapterCore = (function () {
 
 </script>
 <object id="netWorkerEvents" classid="clsid:75718C9A-F029-11d1-A1AC-00C04FB6C223" style="display:none"></object>
+<script language="javascript" data-module="scale.js">
+// Scale original CSS dimensions once per selection, including native dialogs.
+var AdapterScale = (function () {
+    var originals = null, current = 1;
+    function capture() {
+        originals = [];
+        for (var i=0;i<document.styleSheets.length;i++) {
+            var rules=document.styleSheets[i].cssRules||document.styleSheets[i].rules;
+            for(var j=0;j<rules.length;j++) if(rules[j].style) {
+                originals[originals.length]={style:rules[j].style,text:rules[j].style.cssText};
+            }
+        }
+    }
+    function apply(value) {
+        var scale=Number(value);
+        if(!isFinite(scale)||scale<0.5||scale>3)throw new Error("Invalid interface scale");
+        if(!originals)capture();
+        if(current===scale)return;
+        for(var i=0;i<originals.length;i++) {
+            originals[i].style.cssText=originals[i].text.replace(/(-?(?:\d*\.)?\d+)px\b/gi,function(match,pixels){
+                return String(Math.round(Number(pixels)*scale*100)/100)+"px";
+            });
+        }
+        current=scale;
+    }
+    return {apply:apply,current:function(){return current;}};
+}());
+
+</script>
 <script language="javascript" data-module="resources.js">
 // Embedded resources: generated files belong to one task or one dialog only.
 var AdapterResources = (function () {
     var workerText = "\u003c?xml version=\"1.0\" encoding=\"utf-16\"?>\n\u003cjob id=\"NetworkAdapterWorker\">\n\u003cscript language=\"JScript\">\u003c![CDATA[\n/* 网卡系统接口：保留原版操作顺序和参数，不依赖 VBScript。 */\nvar AdapterCore = (function () {\n    var CIM = \"root\\\\cimv2\", STANDARD = \"root\\\\StandardCimv2\";\n    var HIVE = 2147483650;\n    var DNS = \"SYSTEM\\\\CurrentControlSet\\\\Services\\\\Tcpip\\\\Parameters\";\n    var LM = \"SYSTEM\\\\CurrentControlSet\\\\Services\\\\NetBT\\\\Parameters\";\n    var TCP = DNS + \"\\\\Interfaces\\\\\";\n    var NETBT = \"SYSTEM\\\\CurrentControlSet\\\\Services\\\\NetBT\\\\Parameters\\\\Interfaces\\\\Tcpip_\";\n    var CLASS = \"SYSTEM\\\\CurrentControlSet\\\\Control\\\\Class\\\\{4d36e972-e325-11ce-bfc1-08002be10318}\\\\\";\n    var BRIDGE = [\"vmware_bridge\", \"oracle_VBoxNetLwf\", \"ms_rspndr\", \"ms_lltdio\"];\n    var INTERNET = [\"ms_tcpip\", \"ms_rspndr\", \"ms_lltdio\"];\n    function contains(list, value) {\n        for (var i = 0; i \u003c list.length; i++) if (list[i] === value) return true;\n        return false;\n    }\n    function values(value) {\n        return value == null ? [] : new VBArray(value).toArray();\n    }\n    function items(collection) {\n        var result = [], e = new Enumerator(collection);\n        for (; !e.atEnd(); e.moveNext()) result[result.length] = e.item();\n        return result;\n    }\n    function literal(value) {\n        return \"'\" + String(value).replace(/\\\\/g, \"\\\\\\\\\").replace(/'/g, \"\\\\'\") + \"'\";\n    }\n    function errorText(error) {\n        var code = typeof error.number === \"number\" ? \"0x\" + (error.number >>> 0).toString(16).toUpperCase() + \" - \" : \"\";\n        return code + (error.description || error.message || String(error));\n    }\n    // 每次操作复用连接，结束后释放，不长期缓存设备对象。\n    function Session() { this.connections = {}; this.locator = null; this.registry = null; }\n    Session.prototype.service = function (space) {\n        if (!this.connections[space]) {\n            if (!this.locator) this.locator = new ActiveXObject(\"WbemScripting.SWbemLocator\");\n            this.connections[space] = this.locator.ConnectServer(\".\", space);\n            this.connections[space].Security_.ImpersonationLevel = 3;\n        }\n        return this.connections[space];\n    };\n    Session.prototype.query = function (space, query) { return items(this.service(space).ExecQuery(query)); };\n    // 用显式输入输出参数代替 VBScript 的引用传参。\n    Session.prototype.reg = function (method, path, name, value) {\n        if (!this.registry) this.registry = this.service(\"root\\\\default\").Get(\"StdRegProv\");\n        var input = this.registry.Methods_.Item(method).InParameters.SpawnInstance_();\n        input.Properties_.Item(\"hDefKey\").Value = HIVE;\n        input.Properties_.Item(\"sSubKeyName\").Value = path;\n        if (name != null) input.Properties_.Item(\"sValueName\").Value = name;\n        if (method === \"SetDWORDValue\") input.Properties_.Item(\"uValue\").Value = value;\n        if (method === \"SetStringValue\") input.Properties_.Item(\"sValue\").Value = value;\n        return this.registry.ExecMethod_(method, input);\n    };\n    Session.prototype.close = function () { this.registry = null; this.connections = {}; this.locator = null; };\n    function invoke(item, enable) { return item.ExecMethod_(enable ? \"Enable\" : \"Disable\").ReturnValue; }\n    function toggle(session, name, enable) {\n        var action = enable ? \"启用\" : \"禁用\";\n        try {\n            var nics = session.query(CIM, \"select * from win32_NetworkAdapter where NetConnectionID = \" + literal(name));\n            if (!nics.length) throw new Error(\"未找到该网卡，可能已被移除或改名。\");\n            for (var i = 0; i \u003c nics.length; i++) {\n                var code = invoke(nics[i], enable);\n                if (code == null) throw new Error(\"系统未返回有效的执行结果。\");\n                if (code !== 0) throw new Error(\"系统返回错误码：\" + code);\n            }\n        } catch (error) {\n            throw new Error(\"网卡「\" + name + \"」\" + action + \"失败。\\n\" + errorText(error) + \"\\n请确认以管理员身份运行，并检查网卡连接和驱动；请刷新确认当前状态。\");\n        }\n    }\n    function setState(name, enable) {\n        var session = new Session();\n        try { toggle(session, name, enable); } finally { session.close(); }\n    }\n    // 输入检查、写入和验证共用同一个 MAC 格式化入口。\n    function normalizeMac(value) {\n        var mac = value == null ? \"\" : String(value).replace(/^\\s+|\\s+$/g, \"\");\n        if (/^[0-9a-f]{12}$/i.test(mac)) return mac.toUpperCase();\n        if (/^[0-9a-f]{2}([:.-])[0-9a-f]{2}(?:\\1[0-9a-f]{2}){4}$/i.test(mac)) return mac.replace(/[:.-]/g, \"\").toUpperCase();\n        return \"\";\n    }\n    function validateMac(value, wireless) {\n        var mac = normalizeMac(value), message = \"\";\n        if (!mac) message = \"MAC 格式不正确：请输入连续12位，或每2位用 :、-、. 分隔。\";\n        else if (!(wireless ? /[26AE]/ : /[02468ACE]/).test(mac.charAt(1))) {\n            message = wireless ? \"无线网类型，MAC 第2位需要为 26AE\" : \"以太网类型，MAC 第2位需要是 0 或偶数\";\n        }\n        return {valid:message === \"\", mac:mac, message:message};\n    }\n    function randomMac() {\n        var chars = \"abc678def9012345\", local = \"26ae\", result = \"\";\n        for (var i = 0; i \u003c 12; i++) {\n            var number = Math.floor(100 * Math.random()) % 16 + 1;\n            result += i === 1 ? local.charAt(number % 4) : chars.charAt(number - 1);\n        }\n        return result;\n    }\n    function setMac(name, mac, enabled) {\n        var parsed = validateMac(mac, false);\n        if (!parsed.valid) throw new Error(parsed.message);\n        mac = parsed.mac;\n        var session = new Session(), shell = null;\n        try {\n            var nics = session.query(CIM, \"select * from win32_NetworkAdapter where NetConnectionID=\" + literal(name));\n            if (!nics.length) throw new Error(\"未找到网卡「\" + name + \"」，未写入 MAC 配置。\");\n            shell = new ActiveXObject(\"WScript.Shell\");\n            for (var i = 0; i \u003c nics.length; i++) {\n                var index = String(nics[i].Index);\n                while (index.length \u003c 4) index = \"0\" + index;\n                var code = shell.Run(\"reg add hklm\\\\\" + CLASS + index + \" /v NetworkAddress /t reg_sz /d \" + mac + \" /f\", 0, true);\n                if (code !== 0) throw new Error(\"网卡「\" + name + \"」 MAC 配置写入失败，系统错误码：\" + code + \"。请确认管理员权限和网卡驱动。\");\n            }\n            // 原版已启用时先关后开，已禁用时先开后关。\n            toggle(session, name, !enabled);\n            toggle(session, name, enabled);\n            return mac;\n        } finally { shell = null; session.close(); }\n    }\n    // 仅当实际读到的地址与本次目标完全一致时才确认成功。\n    function verifyMac(name, expected) {\n        expected = normalizeMac(expected);\n        if (!expected) throw new Error(\"目标 MAC 格式不正确，无法验证。\");\n        var session = new Session();\n        try {\n            var nics = session.query(STANDARD, \"select * from MSFT_NetAdapter where Name = \" + literal(name));\n            if (nics.length !== 1) throw new Error(\"无法唯一找到网卡「\" + name + \"」，不能确认 MAC 是否生效。请刷新后检查。\");\n            var actual = normalizeMac(values(nics[0].NetworkAddresses)[0]);\n            if (!actual) throw new Error(\"未能读取网卡「\" + name + \"」的当前 MAC，不能确认修改生效。请刷新后检查。\");\n            return {matches:actual === expected, actual:actual, expected:expected};\n        } finally { session.close(); }\n    }\n    function setSecurity(session, guid) {\n        session.reg(\"SetDWORDValue\", TCP + guid, \"RegistrationEnabled\", 0);\n        session.reg(\"SetStringValue\", TCP + guid, \"NameServer\", \"8.8.8.8,8.8.4.4\");\n        session.reg(\"SetDWORDValue\", NETBT + guid, \"NetbiosOptions\", 2);\n        session.reg(\"SetDWORDValue\", DNS, \"UseDomainNameDevolution\", 0);\n        session.reg(\"SetDWORDValue\", LM, \"EnableLMHOSTS\", 0);\n    }\n    function isSecurity(session, guid) {\n        var registration = session.reg(\"GetDWORDValue\", TCP + guid, \"RegistrationEnabled\");\n        var netbios = session.reg(\"GetDWORDValue\", NETBT + guid, \"NetbiosOptions\");\n        // 刷新只读取当前设置，写入仍由桥接或联网操作执行。\n        var devolution = session.reg(\"GetDWORDValue\", DNS, \"UseDomainNameDevolution\");\n        var lmhosts = session.reg(\"GetDWORDValue\", LM, \"EnableLMHOSTS\");\n        return registration.ReturnValue === 0 && registration.uValue === 0 && netbios.ReturnValue === 0 && netbios.uValue === 2 &&\n            devolution.ReturnValue === 0 && devolution.uValue === 0 && lmhosts.ReturnValue === 0 && lmhosts.uValue === 0;\n    }\n    function profile(name, internet) {\n        var session = new Session();\n        try {\n            var bindings = session.query(STANDARD, \"select * from MSFT_NetAdapterBindingSettingData where Name like \" + literal(name));\n            var nics = session.query(STANDARD, \"select * from MSFT_NetAdapter where Name like \" + literal(name));\n            for (var i = 0; i \u003c nics.length; i++) setSecurity(session, nics[i].InterfaceGuid);\n            for (var j = 0; j \u003c bindings.length; j++) {\n                var item = bindings[j], wanted = contains(internet ? INTERNET : BRIDGE, item.ComponentID);\n                if (!internet) invoke(item, wanted);\n                else if (wanted) {\n                    if (item.ComponentID === \"ms_tcpip\") { invoke(item, false); invoke(item, true); }\n                    if (!item.Enabled) invoke(item, true);\n                } else if (item.Enabled) invoke(item, false);\n            }\n        } finally { session.close(); }\n    }\n    function snapshot() {\n        var session = new Session(), rows = [];\n        try {\n            var networks = session.query(STANDARD, \"select * from MSFT_NetAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'\");\n            var nics = session.query(CIM, \"select * from win32_NetworkAdapter where PNPDeviceID like 'PCI%' OR PNPDeviceID like 'USB%'\");\n            var guids = \"\", i, j;\n            for (i = 0; i \u003c nics.length; i++) guids += nics[i].GUID;\n            for (i = 0; i \u003c networks.length; i++) {\n                var net = networks[i];\n                if (guids.indexOf(net.InterfaceGuid) \u003c 0) continue;\n                var bindings = session.query(STANDARD, \"select * from MSFT_NetAdapterBindingSettingData where Name like \" + literal(net.Name));\n                var bridge = true, internet = isSecurity(session, net.InterfaceGuid);\n                for (j = 0; j \u003c bindings.length; j++) {\n                    var item = bindings[j];\n                    if (!contains(BRIDGE, item.ComponentID) && item.Enabled) bridge = false;\n                    if (!contains(INTERNET, item.ComponentID)) { if (item.Enabled) internet = false; }\n                    else if (item.ComponentID !== \"ms_lltdio\" && !item.Enabled) internet = false;\n                }\n                var mac = values(net.NetworkAddresses)[0];\n                rows[rows.length] = {name:String(net.Name), mac:mac == null ? \"\" : String(mac), original:mac === net.PermanentAddress,\n                    enabled:net.State !== 3, wireless:String(net.InterfaceName).indexOf(\"thernet\") \u003c 0, bridge:bridge, internet:internet};\n            }\n            return rows;\n        } finally { session.close(); }\n    }\n    function deleteTmac() {\n        var session = new Session(), count = 0;\n        try {\n            var names = values(session.reg(\"EnumKey\", CLASS, null).sNames);\n            for (var i = 0; i \u003c names.length; i++) {\n                if (session.reg(\"GetStringValue\", CLASS + names[i], \"OriginalNetworkAddress\").ReturnValue === 0) {\n                    session.reg(\"DeleteValue\", CLASS + names[i], \"OriginalNetworkAddress\"); count++;\n                }\n            }\n            return count;\n        } finally { session.close(); }\n    }\n    return {setState:setState, randomMac:randomMac, setMac:setMac, verifyMac:verifyMac, profile:profile,\n        snapshot:snapshot, deleteTmac:deleteTmac, errorText:errorText, validateMac:validateMac};\n}());\n\n]]>\u003c/script>\n\u003cscript language=\"JScript\">\u003c![CDATA[\n// 后台任务入口：直接复用 core.js，不在界面线程运行系统操作。\n(function () {\n    var files = new ActiveXObject(\"Scripting.FileSystemObject\");\n    if (WScript.Arguments.length !== 1) WScript.Quit(2);\n    var requestPath = files.GetAbsolutePathName(WScript.Arguments.Item(0));\n    var folder = files.GetParentFolderName(requestPath);\n    if (files.GetFileName(requestPath) !== \"request.xml\" || files.GetFileName(files.GetParentFolderName(folder)) !== \"WinBoxNetAdapter\" || !/^job-[a-z0-9.]+$/i.test(files.GetFileName(folder))) WScript.Quit(2);\n    function xml() {\n        var doc = new ActiveXObject(\"Msxml2.DOMDocument.6.0\");\n        doc.async = false; doc.resolveExternals = false; doc.validateOnParse = false;\n        doc.setProperty(\"ProhibitDTD\", true);\n        return doc;\n    }\n    function text(parent, name, value) {\n        var node = parent.ownerDocument.createElement(name);\n        node.text = String(value); parent.appendChild(node); return node;\n    }\n    function get(doc, name) { var node = doc.selectSingleNode(\"/request/\" + name); return node ? node.text : \"\"; }\n    var result = xml(), root = result.createElement(\"result\"); result.appendChild(root);\n    var request = xml(), rows = null, message = \"\", success = false, changed = false, operation = \"\";\n    try {\n        if (!request.load(requestPath)) throw new Error(\"无法读取后台任务：\" + request.parseError.reason);\n        root.setAttribute(\"id\", request.documentElement.getAttribute(\"id\"));\n        operation = get(request, \"operation\");\n        var name = get(request, \"name\"), enabled = get(request, \"enabled\") === \"true\", mac = get(request, \"mac\");\n        if (operation === \"snapshot\") rows = AdapterCore.snapshot();\n        else if (operation === \"state\") { changed = true; AdapterCore.setState(name, enabled); message = \"网卡启停操作已执行，当前状态已刷新。\"; }\n        else if (operation === \"mac\") { changed = true; AdapterCore.setMac(name, mac, enabled); }\n        else if (operation === \"profile\") { changed = true; AdapterCore.profile(name, get(request, \"internet\") === \"true\"); message = \"设置操作已执行，当前结果已刷新。\"; }\n        else if (operation === \"tmac\") { changed = true; var count = AdapterCore.deleteTmac(); message = count ? \"已清理 \" + count + \" 项 TMAC 信息。\" : \"没有 TMAC 相关信息，无需删除。\"; }\n        else throw new Error(\"未知的后台操作。\");\n        if (rows === null) rows = AdapterCore.snapshot();\n        if (operation === \"mac\") {\n            var verified = AdapterCore.verifyMac(name, mac);\n            if (!verified.matches) throw new Error(\"MAC 修改尚未生效。\\n目标MAC：\" + verified.expected + \"\\n当前MAC：\" + verified.actual + \"\\n请确认网卡驱动是否支持修改 MAC。\");\n            message = \"修改完成！当前MAC是：\" + verified.actual;\n        }\n        success = true;\n    } catch (error) {\n        message = AdapterCore.errorText(error);\n        if (changed && rows === null) {\n            try { rows = AdapterCore.snapshot(); }\n            catch (refreshError) { message += \"\\n无法刷新当前状态：\" + AdapterCore.errorText(refreshError); }\n        }\n    }\n    root.setAttribute(\"ok\", success ? \"true\" : \"false\"); text(root, \"message\", message);\n    if (rows !== null) {\n        var list = result.createElement(\"rows\"); root.appendChild(list);\n        var fields = [\"name\", \"mac\", \"original\", \"enabled\", \"wireless\", \"bridge\", \"internet\"];\n        for (var i = 0; i \u003c rows.length; i++) {\n            var row = result.createElement(\"row\"); list.appendChild(row);\n            for (var j = 0; j \u003c fields.length; j++) text(row, fields[j], rows[i][fields[j]]);\n        }\n    }\n    try { result.save(files.BuildPath(folder, \"result.xml\")); }\n    catch (writeError) { WScript.Quit(3); }\n    request = null; result = null;\n    if (!files.FileExists(files.BuildPath(folder, \"owner\"))) {\n        try { files.DeleteFolder(folder, true); } catch (cleanupError) { WScript.Quit(4); }\n    }\n}());\n\n]]>\u003c/script>\n\u003c/job>\n";
-    var dialogText = "\u003c!doctype html>\u003chtml>\u003chead>\u003cmeta http-equiv=\"X-UA-Compatible\" content=\"IE=9\"/>\u003cmeta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-16\"/>\u003cstyle>\n/* Display only: legacy script identifiers and button classes stay unchanged. */\nhtml, body { margin: 0; padding: 0; overflow: hidden; }\nbody { font: 14px \"Microsoft YaHei UI\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif; color: #182337; background: #f3f5f9; }\n#netUiHeader { padding: 17px 18px 13px; }\n#netUiHeader strong { display: block; font-size: 21px; font-weight: 600; }\n#netUiHeader span { display: block; margin-top: 5px; color: #52647b; font-size: 12px; }\n#show_network { margin: 0 18px; overflow: auto; background: #fff; border: 1px solid #d8e0eb; border-radius: 8px; }\ntable { width: 100%; min-width: 900px; margin: 0; border: 0; border-spacing: 0; border-collapse: separate; text-align: center; table-layout: fixed; }\nth { padding: 10px 8px; border: 0; border-bottom: 1px solid #d8e0eb; background: #eef2f8; color: #52647b; font-weight: 600; white-space: nowrap; }\ntd { padding: 10px 8px; border: 0; border-bottom: 1px solid #e0e6ef; vertical-align: middle; word-wrap: break-word; }\ninput, select { box-sizing: border-box; font: 14px \"Microsoft YaHei UI\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif; color: #182337; background: #fff; border: 1px solid #cbd5e3; border-radius: 5px; }\ninput { height: 32px; margin: 0 5px 0 0; padding: 4px 9px; }\ninput[type=button] { cursor: pointer; white-space: nowrap; }\ninput[type=button]:hover, input[type=button]:focus, select:focus { border-color: #2164d9; }\n.Custom { width: 136px; height: 32px; margin-right: 5px; padding: 4px 6px; font-family: Consolas, monospace; background: #f5f7fb; }\n.BtnEnable { color: #2164d9; }\n.BtnDisable { color: #c52f3c; }\n.BtnInputEnable { color: #182337; }\n.BtnInputDisable { color: #8d99aa; background: #f1f4f8; }\n#stateBar { margin: 0; padding: 12px 18px 4px; background: transparent; line-height: 40px; }\n#stateBar input { margin-bottom: 4px; }\n#netUiLabel { display: inline; margin: 0 8px 0 8px; }\n#netUiSize { width: 72px; height: 32px; padding: 4px 6px; margin: 0 8px 4px 0; vertical-align: middle; }\n#ShowInfo { display: block; line-height: 22px; color: #b34239; }\np { margin: 0; padding: 0 18px 10px; font-size: 12px; color: #52647b; text-align: left; font-style: normal; }\nbody.netUiDark { background: #151b26; color: #edf2fa; }\nbody.netUiDark #netUiHeader span, body.netUiDark p { color: #b1bfd2; }\nbody.netUiDark #show_network { background: #202938; border-color: #3b485d; }\nbody.netUiDark th { color: #b1bfd2; background: #192231; border-color: #3b485d; }\nbody.netUiDark td { border-color: #3b485d; }\nbody.netUiDark input, body.netUiDark select { color: #edf2fa; background: #202938; border-color: #48576d; }\nbody.netUiDark .Custom { background: #151b26; }\nbody.netUiDark .BtnEnable { color: #83b2ff; }\nbody.netUiDark .BtnDisable { color: #ff929c; }\nbody.netUiDark .BtnInputDisable { color: #8896aa; background: #192231; }\nbody.netUiDark #ShowInfo { color: #ffb4a7; }\n\n\u003c/style>\u003cstyle>\n#netDialogMask { position:fixed; left:0; top:0; right:0; bottom:0; z-index:1000; background:#182337; opacity:0.18; }\nbody.netDialogBody { height:100%; }\n#dialogHeader { position:absolute; left:0; right:0; top:0; height:64px; box-sizing:border-box; padding:18px 22px; border-bottom:1px solid #d8e0eb; }\n#dialogHeader h1 { margin:0; font-size:18px; line-height:27px; }\n#dialogContent { position:absolute; top:64px; bottom:72px; left:0; right:0; padding:18px 22px; overflow:auto; box-sizing:border-box; }\n#dialogText { white-space:pre-wrap; line-height:1.7; word-wrap:break-word; }\n#dialogText h2 { margin:16px 0 6px; font-size:15px; color:#2164d9; }\n#dialogText h2:first-child { margin-top:0; }\n#dialogText p { margin:0 0 10px; padding:0; font-size:14px; line-height:1.7; color:inherit; white-space:normal; }\n#dialogFooter { position:absolute; left:0; right:0; bottom:0; height:72px; box-sizing:border-box; padding:18px 22px; text-align:right; border-top:1px solid #d8e0eb; }\n#dialogFooter input { min-width:78px; margin-left:8px; margin-right:0; }\ninput.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }\n#dialogProgress { height:5px; margin-top:20px; background:#2164d9; border-radius:3px; }\nbody.netUiDark #dialogHeader, body.netUiDark #dialogFooter { border-color:#3b485d; }\nbody.netUiDark #dialogText h2 { color:#83b2ff; }\nbody.netUiDark input.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }\n\n\u003c/style>\u003c/head>\u003cbody class=\"netDialogBody\">\u003cdiv id=\"dialogHeader\">\u003ch1 id=\"dialogTitle\">\u003c/h1>\u003c/div>\u003cdiv id=\"dialogContent\">\u003cdiv id=\"dialogText\">\u003c/div>\u003cdiv id=\"dialogProgress\" style=\"display:none\">\u003c/div>\u003c/div>\u003cdiv id=\"dialogFooter\">\u003cinput id=\"dialogCancel\" type=\"button\" value=\"取消\"/>\u003cinput id=\"dialogConfirm\" type=\"button\" class=\"dialogPrimary\" value=\"确定\"/>\u003cinput id=\"dialogClose\" type=\"button\" value=\"关闭\"/>\u003c/div>\u003cscript language=\"javascript\">\n// 独立弹窗：待确认、执行中、结果三种状态。\n(function(){\n    var args=window.dialogArguments, running=false, accepted=false;\n    function byId(id){return document.getElementById(id);}\n    function bodyText(text){byId(\"dialogText\").innerText=text;}\n    function busy(text){running=true;byId(\"dialogTitle\").innerText=\"设置中……\";bodyText(text||\"正在应用设置，请稍候。\");byId(\"dialogConfirm\").style.display=\"none\";byId(\"dialogCancel\").style.display=\"none\";byId(\"dialogClose\").style.display=\"none\";byId(\"dialogProgress\").style.display=\"block\";}\n    function finish(ok,text){running=false;byId(\"dialogTitle\").innerText=ok?\"操作完成\":\"操作未完成\";bodyText(text);byId(\"dialogProgress\").style.display=\"none\";byId(\"dialogClose\").style.display=\"inline-block\";byId(\"dialogClose\").focus();}\n    function confirm(){\n        if(accepted)return;accepted=true;busy(\"正在执行设置，网络连接可能短暂中断。请等待结果，不要关闭工具。\");\n        try{args.accept({busy:busy,finish:finish});}catch(error){finish(false,error.message||String(error));}\n    }\n    function resize(){var scale=args.scale||1;document.body.style.width=Math.floor(document.documentElement.clientWidth/scale)+\"px\";document.body.style.height=Math.floor(document.documentElement.clientHeight/scale)+\"px\";}\n    function init(){\n        if(!args){window.close();return;}\n        document.title=args.title;document.body.className=args.dark?\"netUiDark\":\"\";document.body.style.zoom=String(args.scale||1);\n        byId(\"dialogTitle\").innerText=args.title;\n        if(args.html)byId(\"dialogText\").innerHTML=args.html;else bodyText(args.text||\"\");\n        byId(\"dialogConfirm\").style.display=args.mode===\"confirm\"?\"inline-block\":\"none\";\n        byId(\"dialogCancel\").style.display=args.mode===\"confirm\"?\"inline-block\":\"none\";\n        byId(\"dialogClose\").style.display=args.mode===\"confirm\"?\"none\":\"inline-block\";\n        byId(\"dialogConfirm\").onclick=confirm;\n        byId(\"dialogCancel\").onclick=byId(\"dialogClose\").onclick=function(){window.close();};\n        resize();(args.mode===\"confirm\"?byId(\"dialogCancel\"):byId(\"dialogClose\")).focus();\n    }\n    window.onbeforeunload=function(){if(running)return \"设置正在执行，请等待完成后再关闭。\";};\n    window.onunload=function(){if(args&&args.closed)args.closed();args=null;};\n    window.onresize=resize;window.onload=init;\n}());\n\n\u003c/script>\u003c/body>\u003c/html>";
+    var dialogText = "\u003c!doctype html>\u003chtml>\u003chead>\u003cmeta http-equiv=\"X-UA-Compatible\" content=\"IE=9\"/>\u003cmeta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-16\"/>\u003cstyle>\n/* Display only: legacy script identifiers and button classes stay unchanged. */\nhtml, body { margin: 0; padding: 0; overflow: hidden; }\nbody { font: 18.666667px \"Microsoft YaHei UI\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif; color: #182337; background: #f3f5f9; }\n#show_network { margin: 12px 12px 0; overflow: auto; background: #fff; border: 1px solid #d8e0eb; border-radius: 8px; }\ntable { width: 100%; min-width: 900px; margin: 0; border: 0; border-spacing: 0; border-collapse: separate; text-align: center; table-layout: fixed; }\nth { padding: 6px 4px; border: 0; border-bottom: 1px solid #d8e0eb; background: #eef2f8; color: #52647b; font-weight: 600; white-space: nowrap; }\ntd { padding: 6px 4px; border: 0; border-bottom: 1px solid #e0e6ef; vertical-align: middle; word-wrap: break-word; }\ninput, select { box-sizing: border-box; font: 18.666667px \"Microsoft YaHei UI\", \"Microsoft YaHei\", \"Segoe UI\", sans-serif; color: #182337; background: #fff; border: 1px solid #cbd5e3; border-radius: 5px; }\ninput { height: 42.666667px; margin: 0 3px 0 0; padding: 3px 6px; }\ninput[type=button] { cursor: pointer; white-space: nowrap; }\ninput[type=button]:hover, input[type=button]:focus, select:focus { border-color: #2164d9; }\n.Custom { width: 152px; height: 42.666667px; margin-right: 3px; padding: 3px 4px; font-family: Consolas, monospace; background: #f5f7fb; }\n.BtnEnable { color: #2164d9; }\n.BtnDisable { color: #c52f3c; }\n.BtnInputEnable { color: #182337; }\n.BtnInputDisable { color: #8d99aa; background: #f1f4f8; }\n#stateBar { margin: 0; padding: 8px 12px 3px; background: transparent; line-height: 48px; }\n#stateBar input { margin-bottom: 3px; }\n#netUiLabel { display: inline; margin: 0 5px 0 5px; }\n#netUiSize { width: 72px; height: 42.666667px; padding: 3px 4px; margin: 0 5px 3px 0; vertical-align: middle; }\n#ShowInfo { display: block; line-height: 28px; color: #b34239; }\np { margin: 0; padding: 0 12px 6px; font-size: 16px; color: #52647b; text-align: left; font-style: normal; }\nbody.netUiDark { background: #151b26; color: #edf2fa; }\nbody.netUiDark p { color: #b1bfd2; }\nbody.netUiDark #show_network { background: #202938; border-color: #3b485d; }\nbody.netUiDark th { color: #b1bfd2; background: #192231; border-color: #3b485d; }\nbody.netUiDark td { border-color: #3b485d; }\nbody.netUiDark input, body.netUiDark select { color: #edf2fa; background: #202938; border-color: #48576d; }\nbody.netUiDark .Custom { background: #151b26; }\nbody.netUiDark .BtnEnable { color: #83b2ff; }\nbody.netUiDark .BtnDisable { color: #ff929c; }\nbody.netUiDark .BtnInputDisable { color: #8896aa; background: #192231; }\nbody.netUiDark #ShowInfo { color: #ffb4a7; }\n\n\u003c/style>\u003cstyle>\n#netDialogMask { position:fixed; left:0; top:0; right:0; bottom:0; z-index:1000; background:#182337; opacity:0.18; }\nbody.netDialogBody { height:100%; }\n#dialogHeader { position:absolute; left:0; right:0; top:0; height:64px; box-sizing:border-box; padding:12px 14px; border-bottom:1px solid #d8e0eb; }\n#dialogHeader h1 { margin:0; font-size:24px; line-height:36px; }\n#dialogContent { position:absolute; top:64px; bottom:72px; left:0; right:0; padding:12px 14px; overflow:auto; box-sizing:border-box; }\n#dialogText { white-space:pre-wrap; line-height:1.7; word-wrap:break-word; }\n#dialogText h2 { margin:10px 0 4px; font-size:20px; color:#2164d9; }\n#dialogText h2:first-child { margin-top:0; }\n#dialogText p { margin:0 0 6px; padding:0; font-size:18.666667px; line-height:1.7; color:inherit; white-space:normal; }\n#dialogFooter { position:absolute; left:0; right:0; bottom:0; height:72px; box-sizing:border-box; padding:12px 14px; text-align:right; border-top:1px solid #d8e0eb; }\n#dialogFooter input { min-width:78px; margin-left:5px; margin-right:0; }\ninput.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }\n#dialogProgress { height:5px; margin-top:12px; background:#2164d9; border-radius:3px; }\nbody.netUiDark #dialogHeader, body.netUiDark #dialogFooter { border-color:#3b485d; }\nbody.netUiDark #dialogText h2 { color:#83b2ff; }\nbody.netUiDark input.dialogPrimary { background:#2164d9; border-color:#2164d9; color:white; }\n\n\u003c/style>\u003c/head>\u003cbody class=\"netDialogBody\">\u003cdiv id=\"dialogHeader\">\u003ch1 id=\"dialogTitle\">\u003c/h1>\u003c/div>\u003cdiv id=\"dialogContent\">\u003cdiv id=\"dialogText\">\u003c/div>\u003cdiv id=\"dialogProgress\" style=\"display:none\">\u003c/div>\u003c/div>\u003cdiv id=\"dialogFooter\">\u003cinput id=\"dialogCancel\" type=\"button\" value=\"取消\"/>\u003cinput id=\"dialogConfirm\" type=\"button\" class=\"dialogPrimary\" value=\"确定\"/>\u003cinput id=\"dialogClose\" type=\"button\" value=\"关闭\"/>\u003c/div>\u003cscript language=\"javascript\">\n// Scale original CSS dimensions once per selection, including native dialogs.\nvar AdapterScale = (function () {\n    var originals = null, current = 1;\n    function capture() {\n        originals = [];\n        for (var i=0;i\u003cdocument.styleSheets.length;i++) {\n            var rules=document.styleSheets[i].cssRules||document.styleSheets[i].rules;\n            for(var j=0;j\u003crules.length;j++) if(rules[j].style) {\n                originals[originals.length]={style:rules[j].style,text:rules[j].style.cssText};\n            }\n        }\n    }\n    function apply(value) {\n        var scale=Number(value);\n        if(!isFinite(scale)||scale\u003c0.5||scale>3)throw new Error(\"Invalid interface scale\");\n        if(!originals)capture();\n        if(current===scale)return;\n        for(var i=0;i\u003coriginals.length;i++) {\n            originals[i].style.cssText=originals[i].text.replace(/(-?(?:\\d*\\.)?\\d+)px\\b/gi,function(match,pixels){\n                return String(Math.round(Number(pixels)*scale*100)/100)+\"px\";\n            });\n        }\n        current=scale;\n    }\n    return {apply:apply,current:function(){return current;}};\n}());\n\n\u003c/script>\u003cscript language=\"javascript\">\n// 独立弹窗：待确认、执行中、结果三种状态。\n(function(){\n    var args=window.dialogArguments, running=false, accepted=false;\n    function byId(id){return document.getElementById(id);}\n    function bodyText(text){byId(\"dialogText\").innerText=text;}\n    function busy(text){running=true;byId(\"dialogTitle\").innerText=\"设置中……\";bodyText(text||\"正在应用设置，请稍候。\");byId(\"dialogConfirm\").style.display=\"none\";byId(\"dialogCancel\").style.display=\"none\";byId(\"dialogClose\").style.display=\"none\";byId(\"dialogProgress\").style.display=\"block\";}\n    function finish(ok,text){running=false;byId(\"dialogTitle\").innerText=ok?\"操作完成\":\"操作未完成\";bodyText(text);byId(\"dialogProgress\").style.display=\"none\";byId(\"dialogClose\").style.display=\"inline-block\";byId(\"dialogClose\").focus();}\n    function confirm(){\n        if(accepted)return;accepted=true;busy(\"正在执行设置，网络连接可能短暂中断。请等待结果，不要关闭工具。\");\n        try{args.accept({busy:busy,finish:finish});}catch(error){finish(false,error.message||String(error));}\n    }\n    function resize(){document.body.style.width=document.documentElement.clientWidth+\"px\";document.body.style.height=document.documentElement.clientHeight+\"px\";}\n    function init(){\n        if(!args){window.close();return;}\n        document.title=args.title;document.body.className=args.dark?\"netUiDark\":\"\";AdapterScale.apply(args.scale||1);\n        byId(\"dialogTitle\").innerText=args.title;\n        if(args.html)byId(\"dialogText\").innerHTML=args.html;else bodyText(args.text||\"\");\n        byId(\"dialogConfirm\").style.display=args.mode===\"confirm\"?\"inline-block\":\"none\";\n        byId(\"dialogCancel\").style.display=args.mode===\"confirm\"?\"inline-block\":\"none\";\n        byId(\"dialogClose\").style.display=args.mode===\"confirm\"?\"none\":\"inline-block\";\n        byId(\"dialogConfirm\").onclick=confirm;\n        byId(\"dialogCancel\").onclick=byId(\"dialogClose\").onclick=function(){window.close();};\n        resize();(args.mode===\"confirm\"?byId(\"dialogCancel\"):byId(\"dialogClose\")).focus();\n    }\n    window.onbeforeunload=function(){if(running)return \"设置正在执行，请等待完成后再关闭。\";};\n    window.onunload=function(){if(args&&args.closed)args.closed();args=null;};\n    window.onresize=resize;window.onload=init;\n}());\n\n\u003c/script>\u003c/body>\u003c/html>";
     function write(files,path,text) {
         var stream=files.CreateTextFile(path,true,true);
         try { stream.Write(text); } finally { stream.Close(); }
@@ -532,7 +562,7 @@ var AdapterDialogs = (function () {
     function closeMask() { if(mask&&mask.parentNode)mask.parentNode.removeChild(mask);mask=null;child=null; if(resource){var owned=resource;resource=null;owned.dispose();} }
     function open(options) {
         if(child&&!child.closed){child.focus();return false;}
-        var scale=parseFloat(document.body.style.zoom)||1;
+        var scale=AdapterScale.current();
         mask=document.createElement("div");mask.id="netDialogMask";document.body.appendChild(mask);
         options.scale=scale;options.dark=document.body.className==="netUiDark";
         var closed=options.closed;
@@ -645,8 +675,8 @@ var AdapterApp = (function () {
 <script language="javascript" data-module="ui.js">
 // UI only. Does not invoke adapter, binding, MAC or network registry operations.
 var AdapterUi = (function () {
-    var scales = [0.85, 1.0, 1.75];
-    var index = 1;
+    var scales = [1.15, 1.4, 1.75];
+    var index = 0;
     var dark = false;
     var shell = null;
     var files = null;
@@ -662,13 +692,13 @@ var AdapterUi = (function () {
     }
     function readSize() {
         var path = preferencePath();
-        if (!files.FileExists(path)) return 1;
-        if (files.GetFile(path).Size > 16) return 1;
+        if (!files.FileExists(path)) return 0;
+        if (files.GetFile(path).Size > 16) return 0;
         var stream = files.OpenTextFile(path, 1, false);
         var text;
         try { text = stream.ReadAll().replace(/^\s+|\s+$/g, ""); }
         finally { stream.Close(); }
-        return /^[012]$/.test(text) ? parseInt(text, 10) : 1;
+        return /^[012]$/.test(text) ? parseInt(text, 10) : 0;
     }
     function saveSize() {
         var path = preferencePath();
@@ -688,21 +718,22 @@ var AdapterUi = (function () {
             var root = document.documentElement;
             var width = root.clientWidth || document.body.clientWidth;
             var height = root.clientHeight || document.body.clientHeight;
-            var scale = scales[index];
-            document.body.style.width = Math.max(1, Math.floor(width / scale)) + "px";
-            var header = byId("netUiHeader").offsetHeight;
+            document.body.style.width = Math.max(1, width) + "px";
+            var region = byId("show_network");
+            var top = parseFloat(region.currentStyle.marginTop) || 0;
             var footer = byId("stateBar").offsetHeight;
             var note = byId("netUiNote").offsetHeight;
-            byId("show_network").style.height = Math.max(80, Math.floor(height / scale - header - footer - note - 4)) + "px";
+            byId("show_network").style.height = Math.max(80, Math.floor(height - top - footer - note - 4)) + "px";
         } finally { arranging = false; }
     }
-    function applySize(resize, save) {
-        document.body.style.zoom = String(scales[index]);
-        if (resize) {
-            var width = Math.min(Math.round(1100 * scales[index]), screen.availWidth);
-            var height = Math.min(Math.round(460 * scales[index]), screen.availHeight);
-            window.resizeTo(width, height);
-        }
+    function syncSizeLabel() {
+        var select = byId("netUiSize");
+        byId("netUiSizeText").innerText = select.options[index].text;
+    }
+    function applySize(save) {
+        syncSizeLabel();
+        AdapterScale.apply(scales[index]);
+        window.resizeTo(Math.min(Math.round(1100 * scales[index]), screen.availWidth), Math.min(Math.round(460 * scales[index]), screen.availHeight));
         arrange();
         if (save) {
             try { saveSize(); } catch (error) { preferenceError(error); }
@@ -721,11 +752,13 @@ var AdapterUi = (function () {
         applyTheme();
         byId("netUiSize").onchange = function () {
             index = byId("netUiSize").selectedIndex;
-            if (index < 0 || index >= scales.length) index = 1;
-            applySize(true, true);
+            if (index < 0 || index >= scales.length) index = 0;
+            applySize(true);
         };
+        byId("netUiSize").onfocus = function () { byId("netUiSizeBox").className = "netUiSizeFocus"; };
+        byId("netUiSize").onblur = function () { byId("netUiSizeBox").className = ""; };
         byId("netUiTheme").onclick = function () { dark = !dark; applyTheme(); };
-        applySize(true, false);
+        applySize(false);
     }
     if (window.attachEvent) {
         window.attachEvent("onresize", arrange);

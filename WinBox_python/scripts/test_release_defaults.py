@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 from scripts import build_release as build, release_pipeline as pipeline
-from scripts.release_config import CONFIG_FILES, release_config_datas, validate_defaults, verify_release_config
+from scripts.release_config import CONFIG_FILES, OFFICIAL_CONFIG_FILES, release_config_datas, validate_defaults, verify_release_config
 
 class ReleaseDefaultsTests(unittest.TestCase):
     def setUp(self):
@@ -15,13 +15,16 @@ class ReleaseDefaultsTests(unittest.TestCase):
         self.root=Path(self.temp.name)
         shutil.copytree(build.ROOT_DIR/"release_defaults",self.root/"release_defaults")
         (self.root/"config").mkdir()
+        for name in OFFICIAL_CONFIG_FILES:
+            shutil.copy2(self.root/"release_defaults/config"/name,self.root/"config"/name)
         (self.root/"config/settings.ini").write_text("[ui]\ntheme=private\n",encoding="utf-8")
         (self.root/"config/private.bak").write_text("must never ship",encoding="utf-8")
 
     def test_resources_never_collect_runtime_config_or_backup(self):
         entries=release_config_datas(self.root)
         self.assertEqual(len(entries),len(CONFIG_FILES))
-        self.assertTrue(all("release_defaults" in source for source,_ in entries))
+        for source,_ in entries:
+            self.assertEqual("release_defaults" not in source, Path(source).name in OFFICIAL_CONFIG_FILES)
         self.assertFalse(any("private.bak" in source for source,_ in entries))
         before=entries
         (self.root/"config/settings.ini").write_text("[ui]\ntheme=changed\n",encoding="utf-8")
@@ -48,6 +51,7 @@ class ReleaseDefaultsTests(unittest.TestCase):
             (self.root/"config/settings.ini").write_text("[ui]\ntheme=other\n",encoding="utf-8")
             self.assertEqual(before,pipeline.source_inventory(build))
             self.assertTrue(any(name.startswith("release_defaults/") for name in before))
+            self.assertTrue(all("config/"+name in before for name in OFFICIAL_CONFIG_FILES))
             path=self.root/"release_defaults/config/settings.ini"
             path.write_text(path.read_text(encoding="utf-8")+"\n",encoding="utf-8")
             self.assertNotEqual(before,pipeline.source_inventory(build))

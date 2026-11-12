@@ -71,6 +71,7 @@ try {
     Write-Host ''
     Write-Host $intro -ForegroundColor White -BackgroundColor Black
     Write-Host '请先保存手头的文件。' -ForegroundColor White -BackgroundColor Black
+    Write-Host '重启后请重新登录当前账户。' -ForegroundColor White -BackgroundColor Black
     Write-Host ''
     foreach ($line in $instructions) { Write-Host $line -ForegroundColor Yellow -BackgroundColor Black }
     Write-Host ''

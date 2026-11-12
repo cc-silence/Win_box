@@ -99,6 +99,9 @@ class ReleasePipelineTests(unittest.TestCase):
             root = Path(temporary)
             package = root / "WinBox"
             shutil.copytree(build.ROOT_DIR / "release_defaults/config", package / "config")
+            from scripts.release_config import official_config_sources
+            for name, source in official_config_sources(build.ROOT_DIR).items():
+                shutil.copy2(source, package / "config" / name)
             required = package / "WinBox.exe"
             required.write_bytes(b"fixture")
             with patch.object(build, "DIST_DIR", root), patch.object(build, "PACKAGE_DIR", package), \

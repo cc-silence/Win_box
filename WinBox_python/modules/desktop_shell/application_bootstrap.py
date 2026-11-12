@@ -110,6 +110,9 @@ def run_desktop_application(main_window_factory, argv=None, background=False, ap
     single_instance = SingleInstanceController(activate_existing_window, app)
     if not single_instance.acquire():
         return 0
+    from modules.app_update_services.official_config_install import apply_completed_update
+    if apply_completed_update(BASE_DIR):
+        migrate_portable_config_paths()
     app.aboutToQuit.connect(single_instance.close)
     app.aboutToQuit.connect(_close_firewall_authorization)
 

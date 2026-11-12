@@ -28,6 +28,10 @@ def source_inventory(build):
             if path.is_file():
                 stat = path.stat()
                 result[relative.as_posix()] = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    from scripts.release_config import official_config_sources
+    for path in official_config_sources(build.ROOT_DIR).values():
+        stat = path.stat()
+        result[path.relative_to(build.ROOT_DIR).as_posix()] = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     return result
 
 

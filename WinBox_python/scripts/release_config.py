@@ -63,10 +63,43 @@ def validate_defaults(root):
         inspect(_value(path))
     return base
 
+OFFICIAL_CONFIG_FILES = ("software_items.json", "update_settings.json", "quick_settings.json", "command_items.json")
+
+
+def official_config_sources(root):
+    """Validate the publisher-maintained configuration before including it in a release."""
+    from modules.app_update_services.official_config_merge import CONFIG_NAMES, merge_config
+    if tuple(CONFIG_NAMES) != OFFICIAL_CONFIG_FILES:
+        raise ValueError("Official configuration inventory mismatch")
+    sources = {}
+    def inspect(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in {"_winbox", "winbox_meta"}:
+                    raise ValueError("Official configuration contains user write metadata")
+                if key.casefold() in {"password", "private_key", "passphrase", "secret", "private_key_path", "trusted_host_fingerprints"} and item and not (key.casefold() == "password" and isinstance(item, bool)):
+                    raise ValueError("Official configuration contains identity state: " + key)
+                inspect(item)
+        elif isinstance(value, list):
+            for item in value: inspect(item)
+        elif isinstance(value, str) and re.search(r"(?i)[a-z]:[\\/]users[\\/]", value):
+            raise ValueError("Official configuration contains a machine user path")
+    for name in OFFICIAL_CONFIG_FILES:
+        path = Path(root) / "config" / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Missing official configuration: " + name)
+        data = _value(path)
+        inspect(data)
+        merge_config(name, {}, data)
+        sources[name] = path
+    return sources
+
+
 def release_config_datas(root):
     """为 PyInstaller 返回显式默认配置清单，不收集运行目录的备份或任何新文件。"""
     base = validate_defaults(root)
-    return [(str(base / name), (Path("config") / Path(name).parent).as_posix()) for name in CONFIG_FILES]
+    official = official_config_sources(root)
+    return [(str(official.get(name, base / name)), (Path("config") / Path(name).parent).as_posix()) for name in CONFIG_FILES]
 
 def verify_release_config(config, root):
     """逐文件比较最终目录或 ZIP 与固定默认值，防止构建自检写入个人设置。"""
@@ -74,6 +107,7 @@ def verify_release_config(config, root):
     names = _files(config)
     if names != set(CONFIG_FILES):
         raise ValueError(f"Release config inventory differs from defaults: missing={sorted(set(CONFIG_FILES)-names)}, extra={sorted(names-set(CONFIG_FILES))}")
+    official = official_config_sources(root)
     for name in CONFIG_FILES:
-        if _value(config / name) != _value(base / name):
+        if _value(config / name) != _value(official.get(name, base / name)):
             raise ValueError(f"Release configuration differs from fixed defaults: {name}")

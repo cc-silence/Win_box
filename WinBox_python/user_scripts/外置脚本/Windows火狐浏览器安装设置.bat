@@ -1,3 +1,5 @@
+@echo off
+chcp 936 >nul 2>&1
 :版本:261029
 :: bat 代码规范 － 20231006
 :: 函数名使用小驼峰 如：readConfig
