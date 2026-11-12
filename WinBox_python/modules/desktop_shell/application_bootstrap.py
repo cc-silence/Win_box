@@ -86,8 +86,6 @@ def run_desktop_application(main_window_factory, argv=None, background=False, ap
         if recover_interrupted_update(BASE_DIR):
             return 0
     set_windows_app_id()
-    # 必须在页面构造前修复跨电脑复制的随包路径，避免首帧仍读取旧电脑资源。
-    migrate_portable_config_paths()
     app = QApplication(argv)
     install_interaction_guards(app)
     install_path_drop_support(app)
@@ -97,6 +95,8 @@ def run_desktop_application(main_window_factory, argv=None, background=False, ap
     if SMOKE_TEST_ARG in argv:
         return _run_smoke_test(app, main_window_factory, argv)
 
+    # Repair portable paths before constructing the normal UI, without changing smoke-test inputs.
+    migrate_portable_config_paths()
     runtime = None
 
     def activate_existing_window():
@@ -111,7 +111,22 @@ def run_desktop_application(main_window_factory, argv=None, background=False, ap
     if not single_instance.acquire():
         return 0
     from modules.app_update_services.official_config_install import apply_completed_update
-    if apply_completed_update(BASE_DIR):
+    while True:
+        try:
+            config_merged = apply_completed_update(BASE_DIR)
+            break
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).exception("Official configuration merge failed")
+            from modules.common_widgets.common_dialogs import ConfirmDialog
+            message = ("\u66f4\u65b0\u5df2\u5b89\u88c5\uff0c\u4f46\u914d\u7f6e\u5408\u5e76\u5931\u8d25\uff0c\u65e7\u914d\u7f6e\u4f1a\u5c3d\u529b\u4fdd\u7559\u6216\u6062\u590d\u3002\n"
+                       "\u539f\u56e0\uff1a" + str(exc) + "\n\u8bf7\u68c0\u67e5\u914d\u7f6e\u6587\u4ef6\u548c\u5199\u5165\u6743\u9650\uff0c\u7136\u540e\u91cd\u8bd5\u3002")
+            dialog = ConfirmDialog("\u914d\u7f6e\u5408\u5e76\u5931\u8d25", message,
+                                   yes_text="\u91cd\u8bd5", no_text="\u9000\u51fa")
+            if not dialog.exec():
+                single_instance.close()
+                return 1
+    if config_merged:
         migrate_portable_config_paths()
     app.aboutToQuit.connect(single_instance.close)
     app.aboutToQuit.connect(_close_firewall_authorization)

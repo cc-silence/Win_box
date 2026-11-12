@@ -1,4 +1,4 @@
-// Retain one alpha and two stable versions; preserve shared and unknown objects.
+// Retain one alpha and one stable version; preserve shared and unknown objects.
 import {compareVersions,versionKey} from "./release_policy.mjs";
 import {STORAGE_BUDGET,STORAGE_RESERVE} from "./storage_budget.mjs";
 export {STORAGE_BUDGET,STORAGE_RESERVE};
@@ -39,7 +39,7 @@ export function planReleaseCleanup({objects,catalogs,protectedKeys=[],protectedV
   }
   const versions=[...groups.keys()].sort(compareVersions);
   const keep=new Set([...protectedVersions,
-    ...versions.filter(alphaVersion).slice(-1),...versions.filter(stableVersion).slice(-2)]);
+    ...versions.filter(alphaVersion).slice(-1),...versions.filter(stableVersion).slice(-1)]);
   const selected=new Map(),removedVersions=[];
   const add=key=>{
     if(!protectedSet.has(key)&&inventory.has(key)&&!selected.has(key))selected.set(key,inventory.get(key));
@@ -57,7 +57,7 @@ export function planReleaseCleanup({objects,catalogs,protectedKeys=[],protectedV
     }
     afterBytes=beforeBytes-[...selected.values()].reduce((sum,item)=>sum+item.Size,0);
   }
-  return {beforeBytes,afterBytes,addedBytes,budgetBytes:STORAGE_BUDGET,retention:{alpha:1,stable:2},
+  return {beforeBytes,afterBytes,addedBytes,budgetBytes:STORAGE_BUDGET,retention:{alpha:1,stable:1},
     fits:afterBytes+addedBytes+STORAGE_RESERVE<=STORAGE_BUDGET,
     protectedVersions:[...keep],removedVersions,objects:[...selected.values()],
     reclaimedBytes:beforeBytes-afterBytes};

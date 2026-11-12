@@ -46,7 +46,7 @@ class OfficialConfigTests(unittest.TestCase):
         self.assertTrue(apply_snapshot(self.root,self.stage,self.latest,'a'*64))
         def read(n): return json.loads((self.root/'config'/n).read_text(encoding='utf-8'))
         software=read('software_items.json');self.assertEqual(software['ui_scale'],125)
-        items=software['items'][0]['children'];self.assertEqual([x['id'] for x in items],['browser','user','new'])
+        items=software['items'][0]['children'];self.assertEqual([x['id'] for x in items],['browser','new','user'])
         self.assertEqual(items[0]['name'],'new')
         for name in ('quick_settings.json','command_items.json'):
             values={x['id']:x['name'] for x in read(name)['items']};self.assertEqual(values,{'official':'new','custom':'user'})
@@ -54,6 +54,35 @@ class OfficialConfigTests(unittest.TestCase):
         self.assertEqual(update['package_scan']['custom_extensions'],['.cab','.custom'])
         self.assertFalse(apply_snapshot(self.root,self.stage,self.latest,'a'*64))
         self.assertEqual(json.loads((self.stage/'official-config-merge.json').read_text(encoding='utf-8'))['state'],'complete')
+
+    def test_moves_official_item_and_preserves_nested_custom_items(self):
+        local = {'items': [{'id':'a','type':'folder','children':[{'id':'app','type':'software'},
+                 {'id':'user','type':'software'}, {'id':'retired','type':'folder','children':[{'id':'kept','type':'software'}]}]},
+                 {'id':'b','type':'folder','children':[]}]}
+        official = {'items':[{'id':'a','type':'folder','children':[]},
+                    {'id':'b','type':'folder','children':[{'id':'app','type':'software','name':'new'}]}]}
+        result = merge_config('software_items.json', local, official, ['retired'])['items']
+        self.assertEqual([x['id'] for x in result[0]['children']], ['user','kept'])
+        self.assertEqual([x['id'] for x in result[1]['children']], ['app'])
+        self.assertEqual(result[1]['children'][0]['name'], 'new')
+
+    def test_moved_official_folder_inside_custom_folder_keeps_its_custom_child(self):
+        local={'items':[{'id':'custom-folder','type':'folder','children':[{'id':'official-folder','type':'folder','children':[{'id':'custom-child','type':'software'}]}]}]}
+        official={'items':[{'id':'official-folder','type':'folder','children':[]}]}
+        result=merge_config('software_items.json',local,official)['items']
+        self.assertEqual(result[0]['children'][0]['id'],'custom-child')
+        self.assertEqual(result[1]['id'],'custom-folder')
+        self.assertEqual(result[1]['children'],[])
+
+    def test_retired_official_items_are_removed_but_custom_survives(self):
+        for name in ('quick_settings.json','command_items.json','update_settings.json'):
+            local = {'items':[{'id':'removed'},{'id':'user'}]}
+            official = {'items':[{'id':'new'}]}
+            if name == 'update_settings.json':
+                local = {'display_positions':local}; official = {'display_positions':official}
+            result = merge_config(name, local, official, ['removed'])
+            items = result['display_positions']['items'] if name == 'update_settings.json' else result['items']
+            self.assertEqual({item['id'] for item in items}, {'user','new'})
 
     def test_failure_rolls_back_exact_originals_and_can_retry(self):
         from modules.app_update_services import official_config_install as impl
@@ -99,6 +128,22 @@ class OfficialConfigTests(unittest.TestCase):
         self.assertTrue((stage/'manifest.json').exists())
         self.assertTrue((stage/'journal.json').exists())
 
+    def test_cache_retains_latest_completed_and_rollback_records(self):
+        from modules.app_update_services.cache import prune_completed
+        cache=self.root/'.winbox-update'; cache.mkdir()
+        stages=[]
+        for number,state in enumerate(('complete','complete','rolled_back','applying'),1):
+            stage=cache/(str(number)*64);stage.mkdir()
+            atomic_json(stage/'journal.json',{'state':state,'entries':[]})
+            os.utime(stage,(number,number));stages.append(stage)
+        with patch('modules.app_update_services.cache.cleanup_stage',return_value=True) as cleanup:
+            prune_completed(self.root)
+        calls={call.args[0].name[0]:call.kwargs['remove_metadata'] for call in cleanup.call_args_list}
+        self.assertEqual(calls,{'1':True,'2':False,'3':False})
+        atomic_json(cache/'active.json',{'stage':stages[3].name})
+        with patch('modules.app_update_services.cache.cleanup_stage') as cleanup:
+            prune_completed(self.root);cleanup.assert_not_called()
+
     def test_old_client_completed_stage_is_verified_and_merged(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives import serialization
@@ -118,7 +163,7 @@ class OfficialConfigTests(unittest.TestCase):
             self.assertTrue(apply_completed_update(self.root))
             self.assertFalse(apply_completed_update(self.root))
         items=json.loads((self.root/'config/software_items.json').read_text(encoding='utf-8'))['items'][0]['children']
-        self.assertEqual([x['id'] for x in items],['browser','user','new'])
+        self.assertEqual([x['id'] for x in items],['browser','new','user'])
 
 
 if __name__=='__main__':unittest.main()

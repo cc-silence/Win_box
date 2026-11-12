@@ -38,9 +38,11 @@ from modules.quick_settings.quick_settings_resource_service import (
 from modules.settings_pages.dialog_form_helpers import create_dialog_path_input, form_row, path_row
 from modules.settings_pages.quick_settings_resource_picker import QuickSettingsResourcePicker
 from modules.settings_pages.quick_settings_separator_dialog import QuickSettingsSeparatorDialog
+from modules.settings_pages.quick_settings_confirmation_editor import QuickSettingsConfirmationEditor
 from modules.settings_pages.software_item_dialog_data import resolve_text_path
 from modules.settings_pages.settings_widgets import (
     create_dialog_ok_cancel_buttons,
+    create_settings_button,
     create_hint_label,
     create_separator,
     create_settings_scroll_page,
@@ -127,6 +129,7 @@ class QuickSettingsEditDialog(FramelessDialog):
     def __init__(self, parent=None, item: Optional[QuickSettingsItem] = None):
         super().__init__("编辑常用脚本" if item else "添加常用脚本", parent, translucent_background=True)
         self.item = item
+        self.confirmation_message = ""
         # 与软件下载项编辑共用 ConfigManager 的可移植路径解析规则。
         self.config_manager = ConfigManager()
         self.resource_picker = QuickSettingsResourcePicker(self)
@@ -205,6 +208,18 @@ class QuickSettingsEditDialog(FramelessDialog):
         self.notes_edit.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.notes_edit.setToolTip("可选。这里的内容会显示为主界面常用脚本按钮的鼠标悬停提示。")
         form_layout.addLayout(form_row(self, "备注", self.notes_edit))
+
+        self.confirmation_check = QCheckBox("运行前确认", self)
+        self.confirmation_check.setToolTip("开启后，每次运行都需要阅读确认信息并勾选已了解。")
+        self.confirmation_edit_button = create_settings_button("编辑确认信息", self, "secondary")
+        self.confirmation_edit_button.setVisible(False)
+        self.confirmation_check.toggled.connect(self.confirmation_edit_button.setVisible)
+        self.confirmation_edit_button.clicked.connect(self._edit_confirmation_message)
+        confirmation_row = QHBoxLayout()
+        confirmation_row.addWidget(self.confirmation_check)
+        confirmation_row.addWidget(self.confirmation_edit_button)
+        confirmation_row.addStretch(1)
+        form_layout.addLayout(form_row(self, "确认", confirmation_row))
 
         # 参数、工作目录和权限属于低频启动选项，单独分组后避免基础字段被说明文字打散。
         advanced_section = QFrame(form_frame)
@@ -288,6 +303,15 @@ class QuickSettingsEditDialog(FramelessDialog):
         self.button_layout.addSpacing(10)
         self.button_layout.addWidget(cancel_btn)
 
+    def _edit_confirmation_message(self):
+        """只在子窗口确定后更新草稿，取消时保留原文。"""
+        dialog = QuickSettingsConfirmationEditor(self.confirmation_message, self)
+        try:
+            if dialog.exec() == dialog.Accepted:
+                self.confirmation_message = dialog.message()
+        finally:
+            dialog.deleteLater()
+
     def _load_item(self, item: QuickSettingsItem):
         """加载现有项目到表单。
 
@@ -301,6 +325,8 @@ class QuickSettingsEditDialog(FramelessDialog):
         self.args_edit.setText(item.arguments)
         self.workdir_edit.setText(resolve_text_path(item.working_dir, self.config_manager))
         self.admin_check.setChecked(item.admin_required)
+        self.confirmation_message = item.confirmation_message
+        self.confirmation_check.setChecked(item.confirmation_required)
 
         # 设置目标类型
         type_map = {"bat": 0, "ps1": 1, "hta": 2, "exe": 3}
@@ -317,6 +343,10 @@ class QuickSettingsEditDialog(FramelessDialog):
         target_path = self.target_edit.text().strip()
         if not target_path:
             MessageDialog("错误", "目标路径不能为空", self).exec()
+            return
+
+        if self.confirmation_check.isChecked() and not self.confirmation_message.strip():
+            MessageDialog("无法保存", "已开启运行前确认，请先点击“编辑确认信息”填写内容。", self).exec()
             return
 
         # 构建项目
@@ -341,6 +371,8 @@ class QuickSettingsEditDialog(FramelessDialog):
             arguments=self.args_edit.text().strip(),
             working_dir=working_dir,
             admin_required=self.admin_check.isChecked(),
+            confirmation_required=self.confirmation_check.isChecked(),
+            confirmation_message=self.confirmation_message,
             pass_caller_desktop=self.item.pass_caller_desktop if self.item else False,
             item_id=self.item.id if self.item else None,
             sort_order=self.item.sort_order if self.item else 0,

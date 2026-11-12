@@ -120,6 +120,19 @@ def artifacts(archive, folder, payload, previous=None):
     catalog={"schema":1,"version":payload["version"],"resource_revision":payload.get("resource_revision",0),"files":sorted(entries,key=lambda e:e["path"]),
              "retired":[],"retired_candidates":sorted(retired),"retired_hashes":retired_hashes,"history":history,"migrations":migrations}
     if official_configs:
+        from modules.app_update_services.official_config_merge import _index
+        seed = json.loads(Path(__file__).with_name("official_config_id_history.json").read_text(encoding="utf-8"))
+        history_ids = {}
+        for name in CONFIG_NAMES:
+            ids = set(seed.get(name, [])) | set(previous.get("official_config_ids", {}).get(name, []))
+            for snapshot in (previous.get("official_configs", {}), official_configs):
+                config = snapshot.get(name, {})
+                items = config.get("display_positions", {}).get("items", []) if name == "update_settings.json" else config.get("items", [])
+                ids.update(_index(items, name == "software_items.json"))
+            if not all(isinstance(value, str) and value for value in ids):
+                raise ValueError("Invalid official configuration history")
+            history_ids[name] = sorted(ids)
+        catalog["official_config_ids"] = history_ids
         catalog["official_configs"] = official_configs
     data=canonical(catalog)
     if len(data)>MAX_CATALOG_BYTES: raise ValueError("Release catalog exceeds history limit")

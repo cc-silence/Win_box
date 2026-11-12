@@ -1,4 +1,4 @@
-"""按 alpha 一版、正式版两版清理 R2 旧版，与发布共用锁和存储策略。"""
+"""按 alpha 一版、正式版一版清理 R2 旧版，与发布共用锁和存储策略。"""
 import argparse
 import json
 import os

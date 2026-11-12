@@ -371,10 +371,11 @@ class DownloadConfigManager:
                 config.read_string(text)
         elif self.path.exists():
             config.read(self.path, encoding="utf-8")
-        if self._normalize_portable_paths(config) and migrate:
-            # 用户直接替换 config 目录时，旧电脑的 aria2 和默认下载目录可能仍是
-            # 绝对路径；读取时迁移并回写，避免后续启动继续依赖旧用户名。
-            self.save(config)
+        changed = self._normalize_portable_paths(config)
+        if migrate:
+            changed = self._migrate_legacy_default_download_dir(config) or changed
+            if changed:
+                self.save(config)
         return config
 
     def save(self, config):
@@ -413,6 +414,23 @@ class DownloadConfigManager:
             config.set("download", "download_dir", normalized_download_dir)
             changed = True
         return changed
+
+    @staticmethod
+    def _migrate_legacy_default_download_dir(config):
+        """Migrate the known old default once, preserving all other chosen paths."""
+        section = "winbox_migrations"
+        key = "desktop_download_default_v1"
+        if config.getboolean(section, key, fallback=False):
+            return False
+        old_value = config.get("download", "download_dir", fallback="")
+        normalized = normalize_user_downloads_path(old_value).replace("/", "\\").rstrip("\\")
+        old_default = f"{USER_DOWNLOADS_TOKEN}\\{WINBOX_DOWNLOAD_DIR_NAME}"
+        if normalized.casefold() == old_default.casefold():
+            config.set("download", "download_dir", DownloadConfigManager.DEFAULTS["download"]["download_dir"])
+        if not config.has_section(section):
+            config.add_section(section)
+        config.set(section, key, "true")
+        return True
 
     def resolve_path(self, value):
         # 配置文件里允许保存占位符，运行时统一解析成当前电脑上的真实路径。

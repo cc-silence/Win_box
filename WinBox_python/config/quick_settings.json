@@ -24,6 +24,9 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
+      "pass_caller_desktop": false,
+      "confirmation_required": true,
+      "confirmation_message": "1. 如果是虚拟机中，修改前请先拍个快照。\n2. 修改sid不允许系统同时登录多个账户，如果有多账户登录，需要提前注销无关的账户。\n3. 一定要注意，修改过程中系统自动注销以后什么都不要点，即使看了确定按钮也别点，等待系统自动重启。\n4. 记住更改后的登录密码，以后就要用新密码登录了。",
       "sort_order": 1
     },
     {
@@ -77,6 +80,9 @@
       "arguments": "",
       "working_dir": "",
       "admin_required": true,
+      "pass_caller_desktop": false,
+      "confirmation_required": true,
+      "confirmation_message": "1. 如果是虚拟机中，修改前请先拍个快照。\n2. 修改sid不允许系统同时登录多个账户，如果有多账户登录，需要提前注销无关的账户。\n3. 一定要注意，修改过程中系统自动注销以后什么都不要点，即使看了确定按钮也别点，等待系统自动重启。",
       "sort_order": 5
     },
     {

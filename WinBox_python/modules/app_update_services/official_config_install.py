@@ -61,7 +61,7 @@ def _restore(root, journal):
             _write(target, base64.b64decode(before, validate=True))
 
 
-def apply_snapshot(root, stage, configs, snapshot_id):
+def apply_snapshot(root, stage, configs, snapshot_id, official_ids=None):
     """Apply a validated snapshot and keep recoverable pre-update configuration."""
     root, stage = Path(root), Path(stage)
     config_dir = _safe_dir(root / 'config')
@@ -78,13 +78,17 @@ def apply_snapshot(root, stage, configs, snapshot_id):
             _restore(root, saved)
         elif saved.get('state') != 'rolled_back':
             raise ValueError('Invalid configuration merge journal')
+    if official_ids is None:
+        official_ids = {}
+    if not isinstance(official_ids, dict) or any(name not in CONFIG_NAMES or not isinstance(ids, list) or any(not isinstance(i, str) or not i for i in ids) for name, ids in official_ids.items()):
+        raise ValueError("Invalid official configuration history")
     before, outputs = {}, {}
     for name in CONFIG_NAMES:
         target = config_dir / name
         raw = _read(target, 2_000_000) if target.exists() else None
         before[name] = base64.b64encode(raw).decode('ascii') if raw is not None else None
         local = json.loads(raw.decode('utf-8-sig')) if raw is not None else {}
-        result = merge_config(name, local, configs[name])
+        result = merge_config(name, local, configs[name], official_ids.get(name, []))
         outputs[name] = (json.dumps(result, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     journal = {'snapshot_id': snapshot_id, 'state': 'applying', 'before': before}
     atomic_json(marker, journal)
@@ -130,8 +134,8 @@ def apply_completed_update(root):
             catalog = parse_catalog(_read(stage / 'catalog.json', 8_000_000), release)
             configs = catalog.get('official_configs')
             if configs is None:
-                return False
+                raise ValueError('Official configuration snapshot is missing from the update')
             if not isinstance(configs, dict):
                 raise ValueError('Invalid official configuration snapshot')
-            return apply_snapshot(root, stage, configs, stage.name)
+            return apply_snapshot(root, stage, configs, stage.name, catalog.get("official_config_ids"))
     return False

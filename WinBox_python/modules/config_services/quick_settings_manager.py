@@ -58,6 +58,8 @@ class QuickSettingsItem:
         item_id: str = None,
         sort_order: int = 0,
         entry_type: str = "action",
+        confirmation_required: bool = False,
+        confirmation_message: str = "",
     ):
         """创建快捷设置条目或分隔符。
 
@@ -77,6 +79,8 @@ class QuickSettingsItem:
             working_dir = ""
             admin_required = False
             pass_caller_desktop = False
+            confirmation_required = False
+            confirmation_message = ""
 
         self.id = item_id or str(uuid.uuid4())
         self.entry_type = entry_type
@@ -91,6 +95,8 @@ class QuickSettingsItem:
         # 仅供需要保存到原始调用者桌面的提权脚本使用，编辑页不直接展示该内部参数。
         self.pass_caller_desktop = bool(pass_caller_desktop)
         self.sort_order = sort_order
+        self.confirmation_required = bool(confirmation_required)
+        self.confirmation_message = str(confirmation_message or "")
 
     def to_dict(self) -> Dict:
         """转换为字典，用于 JSON 序列化"""
@@ -106,6 +112,8 @@ class QuickSettingsItem:
             "working_dir": self.working_dir,
             "admin_required": self.admin_required,
             "pass_caller_desktop": self.pass_caller_desktop,
+            "confirmation_required": self.confirmation_required,
+            "confirmation_message": self.confirmation_message,
             "sort_order": self.sort_order,
         }
 
@@ -127,6 +135,8 @@ class QuickSettingsItem:
             pass_caller_desktop=data.get("pass_caller_desktop", False),
             sort_order=data.get("sort_order", 0),
             entry_type=entry_type,
+            confirmation_required=data.get("confirmation_required", False),
+            confirmation_message=data.get("confirmation_message", ""),
         )
 
     @property

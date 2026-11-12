@@ -20,7 +20,7 @@
             "direct": false,
             "proxy": true,
             "switch_notice": "FDM 官网下载页当前对直连出口返回 HTTP 503，无法获取最新版本信息。请使用代理检测和下载。",
-            "switch_notice_enabled": true
+            "switch_notice_enabled": false
           },
           "enabled": true,
           "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\fdm.png",
@@ -38,10 +38,7 @@
             ],
             "display_position_id": "vm",
             "display_position_ids": [
-              "vm",
-              "a",
-              "b",
-              "c"
+              "vm"
             ],
             "installer_args": "",
             "install_dir": "",
@@ -66,6 +63,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -87,7 +86,8 @@
             "allow_cli_fallback": true,
             "exe_path": "C:\\software\\Free Download Manager\\FDM.exe",
             "exe_paths": [
-              "C:\\software\\Free Download Manager\\FDM.exe"
+              "C:\\software\\Free Download Manager\\FDM.exe",
+              "C:\\software\\FDM\\FDM.exe"
             ],
             "version_file": "",
             "version_pattern": "",
@@ -96,30 +96,30 @@
           }
         },
         {
+          "type": "software",
+          "id": "1be8752328c6441683a14f7ed393a068",
+          "name": "火狐浏览器",
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\firefox.png",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_火狐浏览器.py",
+          "script_type": "python",
+          "download_mode": "direct",
+          "download_modes": {
+            "direct": true,
+            "proxy": true,
+            "default": "direct",
+            "switch_notice_enabled": false,
+            "switch_notice": ""
+          },
+          "enabled": true,
           "allow_powershell_network_for_bat": false,
+          "invert_icon_dark_theme": false,
+          "notes": "Firefox ESR 浏览器复杂更新样板；用于测试安装目录、自定义更新脚本、关闭进程、配置保留、解包安装、后置脚本和快捷方式。默认 64 位繁体中文。",
           "architectures": {
             "x64": true,
             "x86": true
           },
-          "download_mode": "direct",
-          "download_modes": {
-            "default": "direct",
-            "direct": true,
-            "proxy": true,
-            "switch_notice": "",
-            "switch_notice_enabled": false
-          },
-          "enabled": true,
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\firefox.png",
-          "id": "1be8752328c6441683a14f7ed393a068",
-          "invert_icon_dark_theme": false,
-          "name": "火狐浏览器",
-          "notes": "Firefox ESR 浏览器复杂更新样板；用于测试安装目录、自定义更新脚本、关闭进程、配置保留、解包安装、后置脚本和快捷方式。默认 64 位繁体中文。",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_火狐浏览器.py",
-          "script_type": "python",
-          "type": "software",
           "update": {
-            "strategy": "custom_script",
+            "strategy": "external_script",
             "update_targets": [
               "vm"
             ],
@@ -133,11 +133,11 @@
             "target_file": "",
             "target_dirs": [],
             "extract_mode": "flatten_top_folder",
-            "update_script": "{APP_DIR}\\user_scripts\\update\\火狐浏览器_ESR_自定义更新.bat",
+            "update_script": "{APP_DIR}\\user_scripts\\外置脚本\\Windows火狐浏览器安装设置.bat",
             "update_script_type": "bat",
-            "check_process": true,
+            "check_process": false,
             "process_names": "firefox.exe;plugin-container.exe",
-            "backup_enabled": true,
+            "backup_enabled": false,
             "config_keep_paths": [
               "profiles"
             ],
@@ -145,18 +145,20 @@
             "pre_delete_paths": [],
             "post_delete_enabled": false,
             "post_delete_paths": [],
-            "restore_backup": true,
+            "restore_backup": false,
             "delete_old_dir": false,
             "copy_extra_files": false,
             "extra_copy_auto_create": true,
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
-            "run_post_script": true,
-            "post_script": "{APP_DIR}\\user_scripts\\update\\火狐浏览器_ESR_更新后处理.bat",
-            "post_script_type": "bat",
+            "run_post_script": false,
+            "post_script": "",
+            "post_script_type": "",
             "restart_exe": "",
             "cleanup_archive": false,
             "verify_signature": false,
@@ -170,7 +172,6 @@
           "version_check": {
             "method": "exe",
             "manual_version": "",
-            "allow_cli_fallback": true,
             "exe_path": "C:\\software\\Mozilla Firefox\\Mozilla Firefox\\firefox.exe",
             "exe_paths": [
               "C:\\software\\Mozilla Firefox\\Mozilla Firefox\\firefox.exe",
@@ -179,32 +180,38 @@
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
-            "version_script_type": ""
+            "version_script_type": "",
+            "allow_cli_fallback": true
           }
         },
         {
+          "type": "software",
+          "id": "f90e2a4b8c7d4a1e9f6b3c2d1e0f8a7b",
+          "name": "火狐扩展合集",
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\extension_generic.png",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_火狐扩展合集.py",
+          "script_type": "python",
+          "download_mode": "proxy",
+          "download_modes": {
+            "direct": true,
+            "proxy": true,
+            "default": "proxy",
+            "switch_notice_enabled": false,
+            "switch_notice": ""
+          },
+          "download_location": {
+            "enabled": true,
+            "mode": "subdir",
+            "path": "火狐浏览器\\火狐扩展"
+          },
+          "enabled": true,
           "allow_powershell_network_for_bat": false,
+          "invert_icon_dark_theme": false,
+          "notes": "Firefox 浏览器扩展合集，包含以下 8 个扩展的 .xpi 文件：\n1. Privacy Badger — 隐私保护，阻止追踪器\n2. uBlock Origin — 广告过滤\n3. NoScript — 脚本白名单控制\n4. Single File — 保存完整网页为单文件\n5. User-Agent Switcher — 切换 UA 字符串\n6. FDM 扩展 — Free Download Manager 集成\n7. IDM 扩展 — Internet Download Manager 集成\n8. TWP - Translate Web Pages — 网页翻译\n下载后需由 Firefox ESR 更新脚本拷贝到 Firefox 配置目录。",
           "architectures": {
             "x64": true,
             "x86": false
           },
-          "download_mode": "proxy",
-          "download_modes": {
-            "default": "proxy",
-            "direct": true,
-            "proxy": true,
-            "switch_notice": "",
-            "switch_notice_enabled": false
-          },
-          "enabled": true,
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\extension_generic.png",
-          "id": "f90e2a4b8c7d4a1e9f6b3c2d1e0f8a7b",
-          "invert_icon_dark_theme": false,
-          "name": "火狐扩展合集",
-          "notes": "Firefox 浏览器扩展合集，包含以下 8 个扩展的 .xpi 文件：\n1. Privacy Badger — 隐私保护，阻止追踪器\n2. uBlock Origin — 广告过滤\n3. NoScript — 脚本白名单控制\n4. Single File — 保存完整网页为单文件\n5. User-Agent Switcher — 切换 UA 字符串\n6. FDM 扩展 — Free Download Manager 集成\n7. IDM 扩展 — Internet Download Manager 集成\n8. TWP - Translate Web Pages — 网页翻译\n下载后需由 Firefox ESR 更新脚本拷贝到 Firefox 配置目录。",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_火狐扩展合集.py",
-          "script_type": "python",
-          "type": "software",
           "update": {
             "strategy": "download_only",
             "update_targets": [
@@ -237,6 +244,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -255,7 +264,6 @@
           "version_check": {
             "method": "none",
             "manual_version": "",
-            "allow_cli_fallback": true,
             "exe_path": "",
             "exe_paths": [],
             "version_file": "",
@@ -319,6 +327,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -335,11 +345,13 @@
             "rename_rules": []
           },
           "version_check": {
-            "method": "none",
+            "method": "exe",
             "manual_version": "",
             "allow_cli_fallback": true,
-            "exe_path": "",
-            "exe_paths": [],
+            "exe_path": "C:\\Program Files\\VeraCrypt\\VeraCrypt.exe",
+            "exe_paths": [
+              "C:\\Program Files\\VeraCrypt\\VeraCrypt.exe"
+            ],
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
@@ -347,29 +359,28 @@
           }
         },
         {
-          "type": "software",
-          "id": "de286e00-20f5-47b0-9679-7890149971a3",
-          "name": "IDM",
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\idm.png",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_IDM.py",
-          "script_type": "python",
-          "download_mode": "direct",
-          "download_modes": {
-            "direct": true,
-            "proxy": true,
-            "default": "direct",
-            "switch_notice_enabled": false,
-            "switch_notice": ""
-          },
-          "enabled": true,
           "allow_powershell_network_for_bat": false,
-          "invert_icon_dark_theme": false,
-          "notes": "Internet Download Manager，30 天试用版。",
           "architectures": {
             "x64": true,
-            "x86": false,
-            "default": "x64"
+            "x86": false
           },
+          "download_mode": "direct",
+          "download_modes": {
+            "default": "direct",
+            "direct": true,
+            "proxy": true,
+            "switch_notice": "",
+            "switch_notice_enabled": false
+          },
+          "enabled": true,
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\idm.png",
+          "id": "de286e00-20f5-47b0-9679-7890149971a3",
+          "invert_icon_dark_theme": false,
+          "name": "IDM",
+          "notes": "Internet Download Manager，30 天试用版。",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_IDM.py",
+          "script_type": "python",
+          "type": "software",
           "update": {
             "strategy": "custom_script",
             "update_targets": [
@@ -422,6 +433,7 @@
           "version_check": {
             "method": "exe",
             "manual_version": "",
+            "allow_cli_fallback": true,
             "exe_path": "C:\\Program Files (x86)\\Internet Download Manager\\IDMan.exe",
             "exe_paths": [
               "C:\\Program Files (x86)\\Internet Download Manager\\IDMan.exe",
@@ -430,8 +442,7 @@
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
-            "version_script_type": "",
-            "allow_cli_fallback": true
+            "version_script_type": ""
           }
         },
         {
@@ -491,6 +502,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -588,6 +601,8 @@
             "firewall_rule_paths": [
               "C:\\software\\zym\\fg.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -619,7 +634,8 @@
             "exe_path": "C:\\software\\simproxy\\proxy\\fg\\fg.exe",
             "exe_paths": [
               "C:\\software\\simproxy\\proxy\\fg\\fg.exe",
-              "C:\\software\\zym\\fg.exe"
+              "C:\\software\\zym\\fg.exe",
+              "C:\\software\\zym\\fg800p.exe"
             ],
             "version_file": "",
             "version_pattern": "",
@@ -687,6 +703,8 @@
             "firewall_rule_paths": [
               "C:\\software\\saifeng\\psiphon3.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -718,28 +736,28 @@
           }
         },
         {
-          "type": "software",
-          "id": "10d48a8fb3984e3696c7757b1be5dde9",
-          "name": "V2rayN",
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\v2rayn.png",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_v2rayN.py",
-          "script_type": "python",
-          "download_mode": "proxy",
-          "download_modes": {
-            "direct": false,
-            "proxy": true,
-            "default": "proxy",
-            "switch_notice_enabled": false,
-            "switch_notice": ""
-          },
-          "enabled": true,
           "allow_powershell_network_for_bat": false,
-          "invert_icon_dark_theme": false,
-          "notes": "V2rayN 图形化代理客户端，支持 Xray/V2Fly 核心。自 v7.x 起底层使用 sing-box，已不再需要独立的 naiveproxy 核心。",
           "architectures": {
             "x64": true,
             "x86": true
           },
+          "download_mode": "proxy",
+          "download_modes": {
+            "default": "proxy",
+            "direct": false,
+            "proxy": true,
+            "switch_notice": "",
+            "switch_notice_enabled": false
+          },
+          "enabled": true,
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\v2rayn.png",
+          "id": "10d48a8fb3984e3696c7757b1be5dde9",
+          "invert_icon_dark_theme": false,
+          "name": "V2rayN",
+          "notes": "V2rayN 图形化代理客户端，支持 Xray/V2Fly 核心。自 v7.x 起底层使用 sing-box，已不再需要独立的 naiveproxy 核心。",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_v2rayN.py",
+          "script_type": "python",
+          "type": "software",
           "update": {
             "strategy": "extract_copy",
             "update_targets": [
@@ -803,6 +821,7 @@
           "version_check": {
             "method": "exe",
             "manual_version": "",
+            "allow_cli_fallback": true,
             "exe_path": "C:\\software\\v2rayN\\v2rayN.exe",
             "exe_paths": [
               "C:\\software\\v2rayN\\v2rayN.exe"
@@ -810,8 +829,7 @@
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
-            "version_script_type": "",
-            "allow_cli_fallback": true
+            "version_script_type": ""
           }
         },
         {
@@ -871,6 +889,8 @@
             "firewall_rule_paths": [
               "C:\\software\\迷雾通\\geph5-client.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -892,7 +912,8 @@
             "allow_cli_fallback": true,
             "exe_path": "C:\\software\\迷雾通\\gephgui-wry.exe",
             "exe_paths": [
-              "C:\\software\\迷雾通\\gephgui-wry.exe"
+              "C:\\software\\迷雾通\\gephgui-wry.exe",
+              "C:\\software\\simproxy\\proxy\\geph\\gephgui-wry.exe"
             ],
             "version_file": "",
             "version_pattern": "",
@@ -960,6 +981,8 @@
             "firewall_rule_paths": [
               "C:\\software\\wj\\u.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -982,7 +1005,8 @@
             "exe_path": "C:\\software\\wj\\u.exe",
             "exe_paths": [
               "C:\\software\\wj\\u.exe",
-              "C:\\software\\simproxy\\proxy\\u\\u.exe"
+              "C:\\software\\simproxy\\proxy\\u\\u.exe",
+              "‪C:\\software\\wj\\u2132.exe"
             ],
             "version_file": "",
             "version_pattern": "",
@@ -991,28 +1015,28 @@
           }
         },
         {
-          "type": "software",
-          "id": "b7a8c9d0e1f24a35b6c7d8e9f1023456",
-          "name": "Proxifier",
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\Proxifier.png",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_Proxifier.py",
-          "script_type": "python",
-          "download_mode": "proxy",
-          "download_modes": {
-            "direct": false,
-            "proxy": true,
-            "default": "proxy",
-            "switch_notice_enabled": false,
-            "switch_notice": ""
-          },
-          "enabled": true,
           "allow_powershell_network_for_bat": false,
-          "invert_icon_dark_theme": false,
-          "notes": "Proxifier 代理客户端，可把不支持代理的应用透明转发到 SOCKS 或 HTTPS 代理，并支持代理链与规则分流。下载项指向 Windows 便携版试用压缩包。",
           "architectures": {
             "x64": false,
             "x86": true
           },
+          "download_mode": "proxy",
+          "download_modes": {
+            "default": "proxy",
+            "direct": false,
+            "proxy": true,
+            "switch_notice": "",
+            "switch_notice_enabled": false
+          },
+          "enabled": true,
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\Proxifier.png",
+          "id": "b7a8c9d0e1f24a35b6c7d8e9f1023456",
+          "invert_icon_dark_theme": false,
+          "name": "Proxifier",
+          "notes": "Proxifier 代理客户端，可把不支持代理的应用透明转发到 SOCKS 或 HTTPS 代理，并支持代理链与规则分流。下载项指向 Windows 便携版试用压缩包。",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_Proxifier.py",
+          "script_type": "python",
+          "type": "software",
           "update": {
             "strategy": "extract_copy",
             "update_targets": [
@@ -1025,6 +1049,7 @@
             "installer_args": "",
             "install_dir": "",
             "target_dir": "",
+            "target_file": "",
             "target_dirs": [
               "C:\\software\\Proxifier"
             ],
@@ -1044,33 +1069,36 @@
             "post_delete_paths": [],
             "restore_backup": true,
             "delete_old_dir": false,
-            "auto_create_dirs": true,
             "copy_extra_files": false,
-            "extra_copy_rules": [],
             "extra_copy_auto_create": true,
+            "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
             "firewall_confirm": false,
             "firewall_confirm_hint": "",
             "require_admin": false,
+            "auto_create_dirs": true,
             "run_post_script": true,
             "post_script": "{APP_DIR}\\user_scripts\\update\\Proxifier_更新后处理.py",
             "post_script_type": "python",
             "restart_exe": "C:\\software\\Proxifier\\Proxifier.exe",
-            "create_shortcut": true,
-            "shortcut_exe": "C:\\software\\Proxifier\\Proxifier.exe",
-            "shortcut_name": "Proxifier",
             "cleanup_archive": false,
             "verify_signature": false,
             "signature_publisher": "",
+            "create_shortcut": true,
+            "shortcut_exe": "C:\\software\\Proxifier\\Proxifier.exe",
+            "shortcut_name": "Proxifier",
             "rename_enabled": false,
             "rename_rules": []
           },
           "version_check": {
-            "method": "none",
+            "method": "exe",
             "manual_version": "",
-            "exe_path": "",
-            "exe_paths": [],
+            "allow_cli_fallback": true,
+            "exe_path": "‪C:\\software\\Proxifier\\Proxifier.exe",
+            "exe_paths": [
+              "‪C:\\software\\Proxifier\\Proxifier.exe"
+            ],
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
@@ -1078,30 +1106,30 @@
           }
         },
         {
+          "type": "software",
+          "id": "900b177f93634e94b2af8980452cee00",
+          "name": "Tor 浏览器",
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\tor_browser.png",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_Tor浏览器.py",
+          "script_type": "python",
+          "download_mode": "proxy",
+          "download_modes": {
+            "direct": false,
+            "proxy": true,
+            "default": "proxy",
+            "switch_notice_enabled": false,
+            "switch_notice": ""
+          },
+          "enabled": true,
           "allow_powershell_network_for_bat": false,
+          "invert_icon_dark_theme": false,
+          "notes": "Tor 浏览器 (Tor Browser) 匿名翻墙浏览器；从 torproject.org 官网获取最新版本，便携版自解压到目标目录。",
           "architectures": {
             "x64": true,
             "x86": true
           },
-          "download_mode": "proxy",
-          "download_modes": {
-            "default": "proxy",
-            "direct": false,
-            "proxy": true,
-            "switch_notice": "",
-            "switch_notice_enabled": false
-          },
-          "enabled": true,
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\tor_browser.png",
-          "id": "900b177f93634e94b2af8980452cee00",
-          "invert_icon_dark_theme": false,
-          "name": "Tor 浏览器",
-          "notes": "Tor 浏览器 (Tor Browser) 匿名翻墙浏览器；从 torproject.org 官网获取最新版本，便携版自解压到目标目录。",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_Tor浏览器.py",
-          "script_type": "python",
-          "type": "software",
           "update": {
-            "strategy": "custom_script",
+            "strategy": "external_script",
             "update_targets": [
               "vm"
             ],
@@ -1115,9 +1143,9 @@
             "target_file": "",
             "target_dirs": [],
             "extract_mode": "flatten_top_folder",
-            "update_script": "{APP_DIR}\\user_scripts\\update\\Tor浏览器_更新.bat",
+            "update_script": "{APP_DIR}\\user_scripts\\外置脚本\\WindowsTor安装设置.bat",
             "update_script_type": "bat",
-            "check_process": true,
+            "check_process": false,
             "process_names": "tor.exe;firefox.exe",
             "backup_enabled": false,
             "config_keep_paths": [],
@@ -1134,6 +1162,8 @@
             "firewall_rule_paths": [
               "C:\\software\\Tor Browser\\Tor\\tor.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -1152,15 +1182,16 @@
           "version_check": {
             "method": "exe",
             "manual_version": "",
-            "allow_cli_fallback": true,
             "exe_path": "C:\\software\\Tor Browser\\start-tor-browser.exe",
             "exe_paths": [
-              "C:\\software\\Tor Browser\\start-tor-browser.exe"
+              "C:\\software\\Tor Browser\\start-tor-browser.exe",
+              "‪C:\\software\\Tor Browser\\Browser\\firefox.exe"
             ],
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
-            "version_script_type": ""
+            "version_script_type": "",
+            "allow_cli_fallback": true
           }
         },
         {
@@ -1225,6 +1256,8 @@
               "C:\\software\\Throne\\Throne.exe",
               "C:\\software\\Throne\\ThroneCore.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": true,
             "run_post_script": false,
@@ -1241,11 +1274,13 @@
             "rename_rules": []
           },
           "version_check": {
-            "method": "none",
+            "method": "exe",
             "manual_version": "",
             "allow_cli_fallback": true,
-            "exe_path": "",
-            "exe_paths": [],
+            "exe_path": "C:\\software\\Throne\\Throne.exe",
+            "exe_paths": [
+              "C:\\software\\Throne\\Throne.exe"
+            ],
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
@@ -1312,6 +1347,8 @@
               "C:\\software\\SoftEther VPN Client\\vpncmgr_x64.exe",
               "C:\\software\\SoftEther VPN Client\\vpngate-client.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -1394,6 +1431,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -1415,7 +1454,8 @@
             "allow_cli_fallback": true,
             "exe_path": "C:\\software\\Bitvise SSH Client\\BvSsh.exe",
             "exe_paths": [
-              "C:\\software\\Bitvise SSH Client\\BvSsh.exe"
+              "C:\\software\\Bitvise SSH Client\\BvSsh.exe",
+              "C:\\Program Files (x86)\\Bitvise SSH Client\\BvSsh.exe"
             ],
             "version_file": "",
             "version_pattern": "",
@@ -1424,28 +1464,28 @@
           }
         },
         {
-          "type": "software",
-          "id": "d4c3b2a1908f4e7d9c8b7a6f5e4d3c2b",
-          "name": "Privoxy",
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\privoxy.png",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_Privoxy.py",
-          "script_type": "python",
-          "download_mode": "proxy",
-          "download_modes": {
-            "direct": false,
-            "proxy": true,
-            "default": "proxy",
-            "switch_notice_enabled": false,
-            "switch_notice": ""
-          },
-          "enabled": true,
           "allow_powershell_network_for_bat": true,
-          "invert_icon_dark_theme": false,
-          "notes": "Privoxy 非缓存代理工具，常与 Tor 搭配使用。下载项抓取官方 Win32 镜像目录中的最新 ZIP 包，解压后可直接使用。",
           "architectures": {
             "x64": false,
             "x86": true
           },
+          "download_mode": "proxy",
+          "download_modes": {
+            "default": "proxy",
+            "direct": false,
+            "proxy": true,
+            "switch_notice": "",
+            "switch_notice_enabled": false
+          },
+          "enabled": true,
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\privoxy.png",
+          "id": "d4c3b2a1908f4e7d9c8b7a6f5e4d3c2b",
+          "invert_icon_dark_theme": false,
+          "name": "Privoxy",
+          "notes": "Privoxy 非缓存代理工具，常与 Tor 搭配使用。下载项抓取官方 Win32 镜像目录中的最新 ZIP 包，解压后可直接使用。",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_Privoxy.py",
+          "script_type": "python",
+          "type": "software",
           "update": {
             "strategy": "extract_copy",
             "update_targets": [
@@ -1458,6 +1498,7 @@
             "installer_args": "",
             "install_dir": "",
             "target_dir": "",
+            "target_file": "",
             "target_dirs": [
               "C:\\software\\privoxy"
             ],
@@ -1476,10 +1517,9 @@
             "post_delete_paths": [],
             "restore_backup": true,
             "delete_old_dir": false,
-            "auto_create_dirs": true,
             "copy_extra_files": false,
-            "extra_copy_rules": [],
             "extra_copy_auto_create": true,
+            "extra_copy_rules": [],
             "add_firewall_rules": true,
             "firewall_rule_paths": [
               "C:\\software\\privoxy\\privoxy.exe"
@@ -1487,24 +1527,29 @@
             "firewall_confirm": true,
             "firewall_confirm_hint": "单虚拟机不需要添加防火墙规则，双虚拟机需要添加防火墙规则。",
             "require_admin": false,
+            "auto_create_dirs": true,
             "run_post_script": false,
             "post_script": "",
             "post_script_type": "",
             "restart_exe": "",
-            "create_shortcut": true,
-            "shortcut_exe": "C:\\software\\privoxy\\privoxy.exe",
-            "shortcut_name": "privoxy",
             "cleanup_archive": false,
             "verify_signature": false,
             "signature_publisher": "",
+            "create_shortcut": true,
+            "shortcut_exe": "C:\\software\\privoxy\\privoxy.exe",
+            "shortcut_name": "privoxy",
             "rename_enabled": false,
             "rename_rules": []
           },
           "version_check": {
-            "method": "none",
+            "method": "exe",
             "manual_version": "",
-            "exe_path": "",
-            "exe_paths": [],
+            "allow_cli_fallback": true,
+            "exe_path": "C:\\software\\privoxy\\privoxy.exe",
+            "exe_paths": [
+              "C:\\software\\privoxy\\privoxy.exe",
+              "C:\\software\\privoxy_8118\\privoxy.exe"
+            ],
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
@@ -1576,6 +1621,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -1664,6 +1711,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -1756,6 +1805,8 @@
             "firewall_rule_paths": [
               "C:\\software\\v2rayN\\bin\\naiveproxy\\naive.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -1842,6 +1893,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -1929,6 +1982,8 @@
               "C:\\software\\tormanager\\tor\\tor.exe",
               "C:\\software\\tormanager\\App\\tor.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -2019,6 +2074,8 @@
             "firewall_rule_paths": [
               "C:\\software\\v2rayN\\bin\\sing_box\\sing-box.exe"
             ],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": true,
             "run_post_script": false,
@@ -2055,28 +2112,28 @@
           }
         },
         {
-          "type": "software",
-          "id": "babd7ce36b2c421885637079c3f08c90",
-          "name": "Hysteria 内核",
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\proxy_generic.png",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_Hysteria.py",
-          "script_type": "python",
-          "download_mode": "proxy",
-          "download_modes": {
-            "direct": false,
-            "proxy": true,
-            "default": "proxy",
-            "switch_notice_enabled": false,
-            "switch_notice": ""
-          },
-          "enabled": true,
           "allow_powershell_network_for_bat": false,
-          "invert_icon_dark_theme": false,
-          "notes": "Hysteria 2 网络代理内核，apernet 维护。供 v2rayN、SimProxy 等客户端使用。",
           "architectures": {
             "x64": true,
             "x86": true
           },
+          "download_mode": "proxy",
+          "download_modes": {
+            "default": "proxy",
+            "direct": false,
+            "proxy": true,
+            "switch_notice": "",
+            "switch_notice_enabled": false
+          },
+          "enabled": true,
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\proxy_generic.png",
+          "id": "babd7ce36b2c421885637079c3f08c90",
+          "invert_icon_dark_theme": false,
+          "name": "Hysteria 内核",
+          "notes": "Hysteria 2 网络代理内核，apernet 维护。供 v2rayN、SimProxy 等客户端使用。",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_Hysteria.py",
+          "script_type": "python",
+          "type": "software",
           "update": {
             "strategy": "multi_target_copy",
             "update_targets": [
@@ -2146,6 +2203,7 @@
           "version_check": {
             "method": "exe",
             "manual_version": "",
+            "allow_cli_fallback": true,
             "exe_path": "C:\\software\\simproxy\\proxy\\hysteria2\\hysteria.exe",
             "exe_paths": [
               "C:\\software\\simproxy\\proxy\\hysteria2\\hysteria.exe",
@@ -2154,33 +2212,32 @@
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
-            "version_script_type": "",
-            "allow_cli_fallback": true
+            "version_script_type": ""
           }
         },
         {
-          "type": "software",
-          "id": "b60660ac94504e6289bdc9ea79fec202",
-          "name": "mihomo 内核",
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\proxy_generic.png",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_mihomo.py",
-          "script_type": "python",
-          "download_mode": "proxy",
-          "download_modes": {
-            "direct": false,
-            "proxy": true,
-            "default": "proxy",
-            "switch_notice_enabled": false,
-            "switch_notice": ""
-          },
-          "enabled": true,
           "allow_powershell_network_for_bat": false,
-          "invert_icon_dark_theme": false,
-          "notes": "mihomo（Clash Meta）网络代理内核，MetaCubeX 维护。供 v2rayN、Clash 等客户端使用。",
           "architectures": {
             "x64": true,
             "x86": true
           },
+          "download_mode": "proxy",
+          "download_modes": {
+            "default": "proxy",
+            "direct": false,
+            "proxy": true,
+            "switch_notice": "",
+            "switch_notice_enabled": false
+          },
+          "enabled": true,
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\proxy_generic.png",
+          "id": "b60660ac94504e6289bdc9ea79fec202",
+          "invert_icon_dark_theme": false,
+          "name": "mihomo 内核",
+          "notes": "mihomo（Clash Meta）网络代理内核，MetaCubeX 维护。供 v2rayN、Clash 等客户端使用。",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载_mihomo.py",
+          "script_type": "python",
+          "type": "software",
           "update": {
             "strategy": "extract_copy",
             "update_targets": [
@@ -2250,6 +2307,7 @@
           "version_check": {
             "method": "exe",
             "manual_version": "",
+            "allow_cli_fallback": true,
             "exe_path": "C:\\software\\simproxy\\proxy\\mihomo\\mihomo.exe",
             "exe_paths": [
               "C:\\software\\simproxy\\proxy\\mihomo\\mihomo.exe"
@@ -2257,8 +2315,7 @@
             "version_file": "",
             "version_pattern": "",
             "version_script": "",
-            "version_script_type": "",
-            "allow_cli_fallback": true
+            "version_script_type": ""
           }
         }
       ]
@@ -2270,28 +2327,28 @@
       "icon": "{APP_DIR}\\images\\material_icons\\folder-windows.svg",
       "children": [
         {
-          "type": "software",
-          "id": "97c6ce06d6d142268e163b9d507b750c",
-          "name": "Win11 23H2 月度更新",
-          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\windows_11.png",
-          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载Win11-23H2.py",
-          "script_type": "python",
-          "download_mode": "direct",
-          "download_modes": {
-            "direct": true,
-            "proxy": true,
-            "default": "direct",
-            "switch_notice_enabled": true,
-            "switch_notice": "windows月度更新文件较大，建议使用直连下载，切换前请确认。"
-          },
-          "enabled": true,
           "allow_powershell_network_for_bat": true,
-          "invert_icon_dark_theme": false,
-          "notes": "Windows 11 23H2 月度累积更新，来自 Microsoft Update Catalog。\n适用范围：仅限 Windows 11 23H2 Build 22631。Home/Pro 已于 2025-11-11 结束支持；后续月度更新仅适用于仍在支持期的 Enterprise/Education。\n例如 KB5099414 会将系统更新到 Build 22631.7376。不要将 22H2/24H2/25H2 的补丁用于本系统。",
           "architectures": {
             "x64": true,
             "x86": false
           },
+          "download_mode": "direct",
+          "download_modes": {
+            "default": "direct",
+            "direct": true,
+            "proxy": true,
+            "switch_notice": "windows月度更新文件较大，建议使用直连下载，切换前请确认。",
+            "switch_notice_enabled": true
+          },
+          "enabled": true,
+          "icon": "{APP_DIR}\\images\\user_icons\\icons_software\\windows_11.png",
+          "id": "97c6ce06d6d142268e163b9d507b750c",
+          "invert_icon_dark_theme": false,
+          "name": "Win11 23H2 月度更新",
+          "notes": "Windows 11 23H2 月度累积更新，来自 Microsoft Update Catalog。\n适用范围：仅限 Windows 11 23H2 Build 22631。Home/Pro 已于 2025-11-11 结束支持；后续月度更新仅适用于仍在支持期的 Enterprise/Education。\n例如 KB5099414 会将系统更新到 Build 22631.7376。不要将 22H2/24H2/25H2 的补丁用于本系统。",
+          "script": "{APP_DIR}\\user_scripts\\download_link\\python\\下载Win11-23H2.py",
+          "script_type": "python",
+          "type": "software",
           "update": {
             "strategy": "custom_script",
             "update_targets": [
@@ -2304,6 +2361,7 @@
             "installer_args": "",
             "install_dir": "",
             "target_dir": "",
+            "target_file": "",
             "target_dirs": [],
             "extract_mode": "flatten_top_folder",
             "update_script": "{APP_DIR}\\user_scripts\\update\\安装Windows补丁.py",
@@ -2318,31 +2376,32 @@
             "post_delete_paths": [],
             "restore_backup": false,
             "delete_old_dir": false,
-            "auto_create_dirs": false,
             "copy_extra_files": false,
-            "extra_copy_rules": [],
             "extra_copy_auto_create": true,
+            "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
             "firewall_confirm": false,
             "firewall_confirm_hint": "",
             "require_admin": true,
+            "auto_create_dirs": false,
             "run_post_script": false,
             "post_script": "",
             "post_script_type": "",
             "restart_exe": "",
-            "create_shortcut": false,
-            "shortcut_exe": "",
-            "shortcut_name": "",
             "cleanup_archive": false,
             "verify_signature": true,
             "signature_publisher": "Microsoft Corporation",
+            "create_shortcut": false,
+            "shortcut_exe": "",
+            "shortcut_name": "",
             "rename_enabled": false,
             "rename_rules": []
           },
           "version_check": {
             "method": "none",
             "manual_version": "",
+            "allow_cli_fallback": true,
             "exe_path": "",
             "exe_paths": [],
             "version_file": "",
@@ -2408,6 +2467,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -2492,6 +2553,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -2576,6 +2639,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -2660,6 +2725,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -2744,6 +2811,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -2828,6 +2897,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -2912,6 +2983,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -3002,6 +3075,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": false,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -3084,6 +3159,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": false,
@@ -3166,6 +3243,8 @@
             "extra_copy_rules": [],
             "add_firewall_rules": false,
             "firewall_rule_paths": [],
+            "firewall_confirm": false,
+            "firewall_confirm_hint": "",
             "require_admin": true,
             "auto_create_dirs": false,
             "run_post_script": true,

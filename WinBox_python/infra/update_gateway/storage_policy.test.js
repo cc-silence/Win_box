@@ -128,20 +128,20 @@ test("expired owner never removes a successor lease",async()=>{
   await original();assert(s.entries.has('maintenance/publisher.lock'));await successor();assert(!s.entries.has('maintenance/publisher.lock'));
 });
 
-test("retention keeps only latest alpha and latest two stable versions",()=>{
+test("retention keeps only latest alpha and latest stable version",()=>{
   const versions=["2.1.0","2.2.0","2.3.0","2.4.0","2.5.1_alpha","2.5.2_alpha"];
   const objects=versions.map(version=>object(archive(version),10,recent));
   const plan=planReleaseCleanup({objects,catalogs:[],allEligible:true});
-  assert.deepEqual(plan.removedVersions,["2.1.0","2.2.0","2.5.1_alpha"]);
-  assert.deepEqual(plan.retention,{alpha:1,stable:2});
+  assert.deepEqual(plan.removedVersions,["2.1.0","2.2.0","2.3.0","2.5.1_alpha"]);
+  assert.deepEqual(plan.retention,{alpha:1,stable:1});
   const removed=new Set(plan.objects.map(item=>item.Key));
-  assert.deepEqual(objects.filter(item=>!removed.has(item.Key)).map(item=>item.Key.match(/WinBox_v(.+)_20261020_0800.zip$/)[1]),["2.3.0","2.4.0","2.5.2_alpha"]);
+  assert.deepEqual(objects.filter(item=>!removed.has(item.Key)).map(item=>item.Key.match(/WinBox_v(.+)_20261020_0800.zip$/)[1]),["2.4.0","2.5.2_alpha"]);
 });
 test("numeric version order and other prerelease types remain safe",()=>{
   const versions=["2.1.9_alpha","2.1.10_alpha","2.0.0","2.9.0","2.10.0","3.0.0_beta"];
   const objects=versions.map(version=>object(archive(version),10));
   const plan=planReleaseCleanup({objects,catalogs:[],allEligible:true});
-  assert.deepEqual(plan.removedVersions,["2.0.0","2.1.9_alpha"]);
+  assert.deepEqual(plan.removedVersions,["2.0.0","2.1.9_alpha","2.9.0"]);
   assert(!plan.objects.some(item=>item.Key===archive("3.0.0_beta")));
 });
 test("under-budget publish skips early deletion and post-publish retention still runs",async t=>{

@@ -24,6 +24,7 @@ from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 from modules.common_widgets.common_dialogs import MessageDialog
 from modules.common_widgets.grouped_launcher_grid import GroupedLauncherTile, launcher_tile_metrics
 from modules.quick_settings.quick_settings_executor import QuickSettingsExecutor
+from modules.quick_settings.quick_settings_confirmation_dialog import confirm_script_run
 from modules.quick_settings.quick_settings_icon_size_selector import IconSizeSelector
 from modules.quick_settings.quick_settings_resource_service import DEFAULT_QUICK_SETTINGS_ICON_PATH
 from modules.icon_utils import generate_dark_icon_file
@@ -47,6 +48,7 @@ class QuickSettingsButton(GroupedLauncherTile):
 
     def __init__(self, item: QuickSettingsItem, layout_config, parent=None):
         self.item = item
+        self._launch_pending = False
         self.layout_config = layout_config
         icon_path = self.item.icon_path or str(DEFAULT_QUICK_SETTINGS_ICON_PATH)
         tooltip = (self.item.notes or "").strip() or self.item.name
@@ -74,9 +76,17 @@ class QuickSettingsButton(GroupedLauncherTile):
 
     def _run_target(self):
         """执行当前配置的目标文件，失败时显示可定位的错误提示。"""
-        success, message = QuickSettingsExecutor.run(self.item)
-        if not success:
-            MessageDialog("启动常用脚本失败", message, self.window()).exec()
+        if self._launch_pending:
+            return
+        self._launch_pending = True
+        try:
+            if not confirm_script_run(self.item, self.window()):
+                return
+            success, message = QuickSettingsExecutor.run(self.item)
+            if not success:
+                MessageDialog("启动常用脚本失败", message, self.window()).exec()
+        finally:
+            self._launch_pending = False
 
 
 class QuickSettingsSeparator(QFrame):

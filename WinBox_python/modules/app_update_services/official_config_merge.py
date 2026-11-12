@@ -35,46 +35,54 @@ def _assign_missing_ids(items, nested=False):
             _assign_missing_ids(item.get("children", []), True)
 
 
-def merge_tree(local, official):
+def merge_tree(local, official, retired=()):
     local = deepcopy(local)
     official_index = _index(official, True)
     _assign_missing_ids(local, True)
     _index(local, True)
-    def replace(items):
+    retired = set(retired) - set(official_index)
+    custom_by_parent = {}
+
+    def collect(items):
         result = []
         for item in items:
             source = official_index.get(item["id"])
-            if source is None:
+            if source is not None:
+                if (source.get("type") == "folder") != (item.get("type") == "folder"):
+                    raise ValueError("Official item id has a conflicting type")
+            elif item["id"] in retired:
                 if item.get("type") == "folder":
-                    item["children"] = replace(item.get("children", []))
-                result.append(item)
-                continue
-            if (source.get("type") == "folder") != (item.get("type") == "folder"):
-                raise ValueError("Official item id has a conflicting type")
-            replacement = deepcopy(source)
-            if source.get("type") == "folder":
-                replacement["children"] = replace(item.get("children", []))
-            result.append(replacement)
+                    result.extend(collect(item.get("children", [])))
+            else:
+                custom = deepcopy(item)
+                if custom.get("type") == "folder":
+                    custom["children"] = collect(item.get("children", []))
+                result.append(custom)
         return result
-    merged = replace(local)
-    merged_index = _index(merged, True)
-    def add_missing(source_items, destination):
-        for source in source_items:
-            item = merged_index.get(source["id"])
-            if item is None:
-                item = deepcopy(source)
-                if item.get("type") == "folder":
-                    item["children"] = []
-                destination.append(item)
-                merged_index[item["id"]] = item
-            if source.get("type") == "folder":
-                add_missing(source.get("children", []), item["children"])
-    add_missing(official, merged)
+
+    def gather(items):
+        for item in items:
+            if item["id"] in official_index and item.get("type") == "folder":
+                custom_by_parent[item["id"]] = collect(item.get("children", []))
+            if item.get("type") == "folder":
+                gather(item.get("children", []))
+
+    custom_root = collect(local)
+    gather(local)
+    def build(items):
+        result = []
+        for source in items:
+            item = deepcopy(source)
+            if item.get("type") == "folder":
+                item["children"] = build(source.get("children", [])) + custom_by_parent.get(item["id"], [])
+            result.append(item)
+        return result
+    merged = build(official) + custom_root
     _index(merged, True)
     return merged
 
 
-def merge_flat(local, official):
+def merge_flat(local, official, retired=()):
     local = deepcopy(local)
     _assign_missing_ids(local)
     _index(local)
@@ -83,6 +91,8 @@ def merge_flat(local, official):
     present = set()
     for item in local:
         item_id = item["id"]
+        if item_id in retired and item_id not in official_index:
+            continue
         result.append(deepcopy(official_index.get(item_id, item)))
         present.add(item_id)
     result.extend(deepcopy(item) for item in official if item["id"] not in present)
@@ -91,7 +101,7 @@ def merge_flat(local, official):
     return result
 
 
-def merge_config(name, local, official):
+def merge_config(name, local, official, retired=()):
     if name not in CONFIG_NAMES or not isinstance(local, dict) or not isinstance(official, dict):
         raise ValueError("Invalid official configuration")
     result = deepcopy(local)
@@ -109,11 +119,11 @@ def merge_config(name, local, official):
             if isinstance(old_ext, list) and isinstance(new_ext, list):
                 latest_scan["custom_extensions"] = list(dict.fromkeys(new_ext + old_ext))
         result["display_positions"] = deepcopy(latest)
-        result["display_positions"]["items"] = merge_flat(positions.get("items", []), latest.get("items", []))
+        result["display_positions"]["items"] = merge_flat(positions.get("items", []), latest.get("items", []), retired)
         for item in result["display_positions"]["items"]:
             item.pop("sort_order", None)
     elif name == "software_items.json":
-        result["items"] = merge_tree(local.get("items", []), official.get("items", []))
+        result["items"] = merge_tree(local.get("items", []), official.get("items", []), retired)
     else:
-        result["items"] = merge_flat(local.get("items", []), official.get("items", []))
+        result["items"] = merge_flat(local.get("items", []), official.get("items", []), retired)
     return result

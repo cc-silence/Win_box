@@ -206,6 +206,22 @@ class IncrementalTests(unittest.TestCase):
         self.assertTrue(reference["catalog_sha256"])
         self.assertEqual(len(objects),2)
 
+    def test_publish_accumulates_official_item_history(self):
+        archive=Path(self.temp.name)/"history.zip"
+        snapshots={name:{'items':[{'id':'new'}]} for name in ('software_items.json','quick_settings.json','command_items.json')}
+        snapshots['update_settings.json']={'display_positions':{'items':[{'id':'new'}]}}
+        with zipfile.ZipFile(archive,'w') as zipped:
+            zipped.writestr('WinBox/WinBox.exe', self.new)
+            for name,value in snapshots.items(): zipped.writestr('WinBox/config/'+name,json.dumps(value))
+        payload={'version':'2.0.12_alpha','notes':'latest','published_at':'2026-10-19T12:00:00+08:00','url':'https://example.com/files/a/full.zip'}
+        previous={'files':[],'history':self.catalog['history'][:-1],
+                  'official_config_ids':{'quick_settings.json':['retired-earlier']},
+                  'official_configs':{'quick_settings.json':{'items':[{'id':'retired-previous'}]}}}
+        catalog,_,_=artifacts(archive,Path(self.temp.name)/'history-out',payload,previous)
+        ids=catalog['official_config_ids']['quick_settings.json']
+        self.assertTrue({'new','retired-earlier','retired-previous'}.issubset(set(ids)))
+        self.assertEqual(catalog['official_configs'],snapshots)
+
     def test_script_only_publication_changes_no_program_binary(self):
         from scripts.publish_resource_update import prepare
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
