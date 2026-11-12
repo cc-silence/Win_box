@@ -1,6 +1,6 @@
 @echo off
-if /i "%~1"=="--self-test" goto :SidNoticeSelfTest
 chcp 936 >nul 2>&1
+if /i "%~1"=="--self-test" goto :SidNoticeSelfTest
 :°æ±¾:01
 @echo off
 color 1a

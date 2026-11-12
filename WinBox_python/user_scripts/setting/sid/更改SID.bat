@@ -1,3 +1,5 @@
+@echo off
+chcp 936 >nul 2>&1
 :°æ±¾:01
 @echo off
 if /i "%~1"=="--self-test" goto :SidNoticeSelfTest
