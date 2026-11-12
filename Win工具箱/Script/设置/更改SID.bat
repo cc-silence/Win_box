@@ -1,13 +1,9 @@
 :版本:01
 @echo off
+if /i "%~1"=="--self-test" goto :SidNoticeSelfTest
 REM title 更改系统SID
 set pth=%~dp0
 pushd %pth%
-
-::清理旧sid文件
-set str="%USERPROFILE%\AppData\Roaming\Microsoft\Protect"
-for /f "tokens=* delims=" %%i in ('dir /ad /s /b "%str%"^|sort /r') do (
-rd "%%i" /s /q) >nul 2>nul
 
 :: 添加检测管理员权限变量并检测
 set file=%temp%\adm.%RANDOM%.vbs
@@ -19,6 +15,30 @@ Reg.exe query "HKU\S-1-5-19\Environment" >nul 2>nul || (
 )
 
 if exist C:\dt.txt goto :check
+
+if not exist "%~dp0sid_notice.ps1" (
+    echo 缺少提醒配套文件 sid_notice.ps1，本次尚未开始修改 SID。
+    pause
+    exit /b 1
+)
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0sid_notice.ps1"
+if errorlevel 1 (
+    echo 提醒或倒计时未正常完成，本次尚未开始修改 SID。
+    pause
+    exit /b 1
+)
+
+if not exist "%~dp0sid_completion_guard.ps1" (
+    echo 缺少 SID 核验配套文件，本次尚未修改 SID，Protect 未清理。
+    pause
+    exit /b 1
+)
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0sid_completion_guard.ps1" -Action Capture
+if errorlevel 1 (
+    echo 无法保存本次 SID 核验记录，本次尚未修改 SID，Protect 未清理。
+    pause
+    exit /b 1
+)
 
 ::查询原始SID
 color 1a
@@ -42,10 +62,15 @@ exit
 
 :check
 color 0a
-for /f "tokens=* delims=" %%i in ('dir /ad /s /b "%str%"^|sort /r') do (
-rd "%%i" /s /q) >nul 2>nul
 :: 还原到当前日期
-for /f %%d in ('type C:\dt.txt') do date %%d >nul
+call :RestoreDate
+if errorlevel 1 (
+    echo 日期恢复失败，已保留恢复记录，Protect 未清理。
+    pause
+    exit /b 1
+)
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0sid_completion_guard.ps1" -Action Complete
+set "sidVerifyExit=%errorlevel%"
 :: 查看sid
 for /F "tokens=1* delims=：" %%i in ('type C:\showSid.txt') do (
 	if /i "%%i"=="修改前SID" set "sid_before=%%i：%%j" & set sid0=%%j
@@ -66,12 +91,20 @@ echo.
 echo.
 echo --------------------------------------------------------------
 
+if not "%sidVerifyExit%"=="0" (
+    echo SID 修改未成功或无法确认，Protect 未经核实不会清理。
+    pause
+    goto :SkipCompletionMessage
+)
+echo 已核实机器 SID 变更并完成重启，原用户旧 Protect 目录已处理。
+
 :: 提示
 echo MSgBox "  修改完成，点【确定】，结束本次修改！稍后请手动清理垃圾!", vbOKOnly+vbInformation, "修改结果" >%temp%\info.vbs
 start "" /wait "%temp%\info.vbs"
 del /f %temp%\info.vbs >nul
 
 
+:SkipCompletionMessage
 :: 在注册表中取消自动登陆
 reg add "HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /d 0 /f >nul 2>nul
 reg delete "HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v DefaultUserName /f >nul 2>nul
@@ -85,3 +118,16 @@ if exist C:\showSid.txt del /f /q C:\showSid.txt >nul 2>nul
 if exist C:\dt.txt del /f /q C:\dt.txt >nul 2>nul
 exit
 
+
+:SidNoticeSelfTest
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0sid_notice.ps1" -SelfTest
+exit /b %errorlevel%
+
+:RestoreDate
+set "dateRestoreExit=1"
+if not exist C:\dt.txt exit /b 1
+for /f %%d in ('type C:\dt.txt') do (
+    date %%d >nul
+    if not errorlevel 1 set "dateRestoreExit=0"
+)
+exit /b %dateRestoreExit%

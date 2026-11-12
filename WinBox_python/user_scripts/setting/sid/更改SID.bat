@@ -1,3 +1,5 @@
+@echo off
+chcp 936 >nul 2>&1
 :版本:01
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
@@ -80,7 +82,9 @@ echo %sid_before%
 echo %sid_after%
 echo.
 if "%sidVerifyExit%"=="0" (
-    echo 已核实机器 SID 变更且完成重启，原用户的旧 Protect 目录已清理。
+    echo 已核实机器 SID 变更且完成重启，原用户的旧 Protect 目录已处理。
+) else if "%sidVerifyExit%"=="2" (
+    echo 已核实机器 SID 变更；已按选择保留 Protect。
 ) else (
     echo SID 修改未成功或无法确认，未通过核验时不会清理 Protect。
     echo 请查看上方核验提示，不要把这次操作当成修改成功。
@@ -99,6 +103,7 @@ reg delete HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run /v next /f >nul 2>
 cd /d %userprofile%
 if exist C:\showSid.txt del /f /q C:\showSid.txt >nul 2>nul
 if exist C:\dt.txt del /f /q C:\dt.txt >nul 2>nul
+if "%sidVerifyExit%"=="2" exit /b 0
 exit /b %sidVerifyExit%
 
 :ToolFailed

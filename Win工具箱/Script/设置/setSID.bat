@@ -1,5 +1,6 @@
 :版本:01
 @echo off
+if /i "%~1"=="--self-test" goto :SidNoticeSelfTest
 color 1a
 REM title 更改系统SID
 set pth=%~dp0
@@ -13,6 +14,18 @@ Reg.exe query "HKU\S-1-5-19\Environment" >nul 2>nul || (
 	del %file% >nul 2>&1
 	exit /b
 )
+if not exist "%~dp0sid_notice.ps1" (
+    echo 缺少提醒配套文件 sid_notice.ps1，本次尚未开始修改 SID。
+    pause
+    exit /b 1
+)
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0sid_notice.ps1"
+if errorlevel 1 (
+    echo 提醒或倒计时未正常完成，本次尚未开始修改 SID。
+    pause
+    exit /b 1
+)
+
 ::查询原始SID
 for /f "tokens=6-9 delims=-_" %%a in ('reg query HKU') do if not "%%d"=="" set SID=S-1-5-21-%%a-%%b-%%c-%%d
 ECHO 修改前SID：%SID% >C:\showSid.txt
@@ -33,3 +46,7 @@ if %PROCESSOR_ARCHITECTURE% == AMD64 (
 exit /b
 
 
+
+:SidNoticeSelfTest
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0sid_notice.ps1" -SelfTest
+exit /b %errorlevel%

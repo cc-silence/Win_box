@@ -1,9 +1,11 @@
 ﻿param(
     [ValidateSet('Capture','Complete')][string]$Action,
+    [ValidateSet('Single','Move')][string]$Context = 'Single',
+    [string]$TargetSid,
     [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
-$statePath = Join-Path $env:ProgramData 'WinBox\SID\single.json'
+$statePath = Join-Path $env:ProgramData ('WinBox\SID\' + $Context.ToLowerInvariant() + '.json')
 
 function Get-MachineSid {
     $prefixes = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True' -OperationTimeoutSec 15 |
@@ -33,12 +35,52 @@ function Get-CurrentSnapshot {
     }
 }
 
+function Get-MoveProfile {
+    param([string]$Sid, [string]$MachineSid)
+    if ($Sid -notmatch ('^' + [regex]::Escape($MachineSid) + '-\d+$')) {
+        throw 'The selected local account SID is invalid. Protect was preserved.'
+    }
+    $item = Get-ItemProperty -LiteralPath ('Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\' + $Sid)
+    $path = [Environment]::ExpandEnvironmentVariables([string]$item.ProfileImagePath)
+    if (-not [IO.Path]::IsPathRooted($path) -or -not (Test-Path -LiteralPath $path -PathType Container)) {
+        throw 'The selected account profile is unavailable. Protect was preserved.'
+    }
+    Assert-RegularPath $path
+    return [IO.Path]::GetFullPath($path)
+}
+
 function Test-Completion {
     param($Saved, $Now)
     if ($Saved.MachineSid -notmatch '^S-1-5-21-\d+-\d+-\d+$' -or $Now.MachineSid -notmatch '^S-1-5-21-\d+-\d+-\d+$') { throw 'Invalid machine SID record.' }
     if ($Saved.MachineSid -eq $Now.MachineSid) { throw 'Machine SID has not changed. Protect was preserved.' }
     if (-not $Saved.BootId -or -not $Now.BootId -or $Saved.BootId -eq $Now.BootId) { throw 'No completed reboot detected. Protect was preserved.' }
     if ($Saved.Profile -ine $Now.Profile -or $Saved.Rid -ne $Now.Rid) { throw 'The original user profile is not active. Protect was preserved.' }
+}
+
+function Confirm-ProtectCleanup {
+    if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        throw 'Cannot display the Protect cleanup countdown or read a choice. Protect was preserved.'
+    }
+    [Console]::WriteLine('')
+    [Console]::WriteLine('清理 Protect 可能导致已保存的密码和登录信息无法读取。')
+    [Console]::WriteLine('按 Y 立即清理；按 N 保留；10 秒后自动清理。')
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $previous = -1
+    while ($timer.Elapsed.TotalSeconds -lt 10) {
+        $remaining = [int][Math]::Ceiling(10 - $timer.Elapsed.TotalSeconds)
+        if ($remaining -ne $previous) {
+            [Console]::Write(("{0} {1,2}  " -f '\r倒计时：', $remaining).Replace('\r', [string][char]13))
+            $previous = $remaining
+        }
+        if ([Console]::KeyAvailable) {
+            $key = [Console]::ReadKey($true).Key
+            if ($key -eq [ConsoleKey]::Y) { [Console]::WriteLine(''); return $true }
+            if ($key -eq [ConsoleKey]::N) { [Console]::WriteLine(''); return $false }
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    [Console]::WriteLine('')
+    return $true
 }
 
 function Remove-OldProtectDirectories {
@@ -80,6 +122,20 @@ try {
         exit 0
     }
     $now = Get-CurrentSnapshot
+    if ($Context -eq 'Move' -and $Action -eq 'Capture') {
+        if (-not $TargetSid) { $TargetSid = $env:StdUserSID }
+        if (-not $TargetSid) { $TargetSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+        $now.Profile = Get-MoveProfile $TargetSid $now.MachineSid
+        $now.Rid = ($TargetSid -split '-')[-1]
+    }
+    if ($Context -eq 'Move' -and $Action -eq 'Complete') {
+        if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) { throw 'SID operation record is missing. Protect was preserved.' }
+        Assert-RegularPath $statePath
+        $moveSaved = [IO.File]::ReadAllText($statePath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($moveSaved.Rid -notmatch '^\d+$') { throw 'Invalid account identifier. Protect was preserved.' }
+        $now.Rid = [string]$moveSaved.Rid
+        $now.Profile = Get-MoveProfile ($now.MachineSid + '-' + $now.Rid) $now.MachineSid
+    }
     $protectRoot = Join-Path $now.Profile 'AppData\Roaming\Microsoft\Protect'
     if ($Action -eq 'Capture') {
         $now.Directories = @()
@@ -100,6 +156,11 @@ try {
         Assert-RegularPath $statePath
         $saved = [IO.File]::ReadAllText($statePath, [Text.Encoding]::UTF8) | ConvertFrom-Json
         Test-Completion $saved $now
+        if (-not (Confirm-ProtectCleanup)) {
+            Remove-Item -LiteralPath $statePath -Force
+            Write-Output '已选择保留 Protect。'
+            exit 2
+        }
         Remove-OldProtectDirectories $saved $protectRoot
         Remove-Item -LiteralPath $statePath -Force
         Write-Output ('Machine SID after change: ' + $now.MachineSid)

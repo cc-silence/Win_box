@@ -1,11 +1,8 @@
+@echo off
+chcp 936 >nul 2>&1
 :版本:01
 @echo off &color 0A &title %~n0
 pushd %~dp0
-
-::清理旧sid文件
-set str="%USERPROFILE%\AppData\Roaming\Microsoft\Protect"
-for /f "tokens=* delims=" %%i in ('dir /ad /s /b "%str%"^|sort /r') do (
-rd "%%i" /s /q) >nul 2>nul
 
 :: 添加检测管理员权限变量并检测
 set file=%temp%\adm.%RANDOM%.vbs
@@ -16,8 +13,12 @@ Reg.exe query "HKU\S-1-5-19\Environment" >nul 2>nul || (
 	exit /b
 )
 
-for /f "tokens=* delims=" %%i in ('dir /ad /s /b "%str%"^|sort /r') do (
-rd "%%i" /s /q) >nul 2>nul
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0sid_completion_guard.ps1" -Action Complete -Context Move
+set "sidProtectExit=%errorlevel%"
+if "%sidProtectExit%"=="1" (
+    echo 无法确认 SID 修改成功或清理选择失败，Protect 未经核验不会清理。
+    pause
+)
 
 :: 还原到当前日期
 for /f %%d in ('type C:\dt.txt') do date %%d >nul
@@ -47,6 +48,9 @@ echo 当前管理员账户密码为：%admin%，请牢记
 echo.
 echo %sid_before%
 echo %sid_after%
+if "%sidProtectExit%"=="0" echo 已核实 SID 修改成功，原用户的旧 Protect 目录已处理。
+if "%sidProtectExit%"=="2" echo 已核实 SID 修改成功，Protect 已保留。
+if "%sidProtectExit%"=="1" echo 无法确认 SID 修改成功或清理失败，未经核实不会清理 Protect。
 if %sid0%==%SID% echo. &echo sid修改前后相同，sid没有修改成功，稍候请手动再修改一次 &pause
 echo.
 if exist "C:\MACInfo.txt" (goto check 
