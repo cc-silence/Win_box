@@ -9,6 +9,9 @@ class AppUpdatePresenter(QObject):
     """\u8fd0\u884c\u65f6\u6301\u6709\u4e00\u4e2a\u68c0\u67e5\u670d\u52a1\uff0c\u9875\u9762\u91cd\u5efa\u4e0d\u91cd\u590d\u81ea\u52a8\u68c0\u67e5\u3002"""
     activityChanged = Signal()
     stateChanged = Signal()
+    # 每个就地安装批次只发一次，主窗口据此重读配置；不能复用高频的 stateChanged，
+    # 否则下载进度每次变化都会重建整张软件列表。
+    inplaceInstalled = Signal(object)
 
     def __init__(self, current_version, runtime):
         super().__init__(runtime)
@@ -34,7 +37,10 @@ class AppUpdatePresenter(QObject):
         self._fingerprints = FingerprintCache()
         self._download_requested = False
         self._worker = None
+        self._install_worker = None
+        self._inplace_announce = True
         self._cancelled = False
+        self.last_install_result = None
         self.progress_text = ""
         self.download_completed = 0
         self.download_total = 0
@@ -51,7 +57,7 @@ class AppUpdatePresenter(QObject):
 
     @property
     def active(self):
-        return self.checker.active or self._worker is not None
+        return self.checker.active or self._worker is not None or self._install_worker is not None
 
     def window_ready(self, firewall_ready=True):
         """\u9632\u706b\u5899\u5c31\u7eea\u540e\u68c0\u67e5\uff0c\u4e0d\u4f7f\u7528\u5ef6\u65f6\u8865\u4e01\u6216\u91cd\u590d\u8f6e\u8be2\u3002"""
@@ -216,17 +222,25 @@ class AppUpdatePresenter(QObject):
         self.auto_archive.cancel()
 
     def install_update(self, owner):
-        """只在用户确认且无其他任务时启动独立替换。"""
+        """用户确认后安装；纯资源就地替换，涉及主程序则交给独立安装器。"""
         if self.active or self.auto_archive.active or self.state != "ready" or not self.plan:
             return
         blockers = self.runtime.idle_blockers()
         if blockers:
-            self.error = "\u8bf7\u5148\u5b8c\u6210\u6216\u505c\u6b62\u5176\u4ed6\u4efb\u52a1\uff1a" + "\uff1b".join(blockers)
+            self.error = "请先完成或停止其他任务：" + "；".join(blockers)
             self.stateChanged.emit()
             return
+        from modules.app_update_services.planner import requires_restart
         from modules.common_widgets.common_dialogs import ConfirmDialog
-        dialog = ConfirmDialog("\u91cd\u542f\u5e76\u5b89\u88c5\u66f4\u65b0", "\u5c06\u9000\u51fa WinBox\uff0c\u66ff\u6362\u5df2\u6838\u5bf9\u7684\u6587\u4ef6\u540e\u81ea\u52a8\u91cd\u65b0\u6253\u5f00\u3002\n\u5df2\u4fdd\u5b58\u7684\u7528\u6237\u914d\u7f6e\u548c\u6570\u636e\u4f1a\u4fdd\u7559\uff1b\u8bf7\u5148\u4fdd\u5b58\u5c1a\u672a\u786e\u8ba4\u7684\u8bbe\u7f6e\u3002", owner)
+        inplace = not requires_restart(self.plan)
+        if inplace:
+            dialog = ConfirmDialog("就地安装更新", "将直接替换已核对的资源文件，无需重启 WinBox。", owner)
+        else:
+            dialog = ConfirmDialog("重启并安装更新", "将退出 WinBox，替换已核对的文件后自动重新打开。\n已保存的用户配置和数据会保留；请先保存尚未确认的设置。", owner)
         if not dialog.exec():
+            return
+        if inplace:
+            self.start_inplace_update()
             return
         try:
             from modules.platform_services.app_update_install import launch_helper
@@ -239,6 +253,70 @@ class AppUpdatePresenter(QObject):
             self.stateChanged.emit()
             return
         self.runtime.exit_application()
+
+    def start_inplace_update(self, desktop=None, announce=True):
+        """启动纯资源就地安装；桌面压缩由同一后台线程完成，不阻塞界面。"""
+        from modules.app_update_services.inplace import InplaceInstall
+        if self.state != "ready" or not self.plan or not self._release:
+            return
+        worker = InplaceInstall(BASE_DIR, self.plan["stage"], self._release.catalog,
+                                desktop=desktop, parent=self)
+        self._install_worker = worker
+        self._inplace_announce = announce
+        self.last_install_result = None
+        worker.result.connect(self._inplace_result)
+        worker.failed.connect(self._inplace_failed)
+        worker.cancelled.connect(self._inplace_cancelled)
+        worker.progress.connect(self._inplace_progress)
+        worker.finished.connect(self._inplace_finished)
+        self.error = ""
+        self.state = "installing"
+        self.stateChanged.emit()
+        self.activityChanged.emit()
+        worker.start()
+
+    def _inplace_result(self, payload):
+        release = self._release
+        if release is not None:
+            self.checker.resource_revision = release.resource_revision
+            self._notified = release.version
+        self.last_install_result = payload
+        self._release = None
+        self.plan = None
+        self.state = "current"
+        self.error = ""
+        self.stateChanged.emit()
+        # 配置快照已落盘，通知主窗口刷新已打开的页面，避免不重启时继续显示旧列表。
+        self.inplaceInstalled.emit(payload)
+        if self._inplace_announce:
+            self._message("更新已安装，无需重启 WinBox。")
+
+    def _inplace_failed(self, message):
+        self.state = "error"
+        self.error = "更新安装失败：" + message
+        self.stateChanged.emit()
+        if self._inplace_announce:
+            self._message(self.error)
+
+    def _inplace_cancelled(self):
+        self.state = "available"
+        self.error = ""
+        self.progress_text = ""
+        self.stateChanged.emit()
+        self.activityChanged.emit()
+
+    def _inplace_progress(self, done, total, path):
+        self.download_completed = max(0, done)
+        self.download_total = max(0, total)
+        self.progress_text = path
+        self.stateChanged.emit()
+
+    def _inplace_finished(self):
+        worker, self._install_worker = self._install_worker, None
+        if worker is not None:
+            worker.deleteLater()
+        self.stateChanged.emit()
+        self.activityChanged.emit()
 
     def _open_center(self, dialog):
         dialog.accept()
@@ -316,7 +394,7 @@ class AppUpdatePresenter(QObject):
         automatic.setProperty("updateAvailable", True)
         automatic.setProperty("archiveAction", True)
         automatic.setEnabled(release.catalog is not None)
-        automatic.setToolTip("自动下载、安装、压缩并重新打开；桌面副本开启主机模式。")
+        automatic.setToolTip("自动下载、安装并压缩；涉及主程序时会先关闭并重新打开 WinBox，桌面副本开启主机模式。")
         UiScaleManager.for_widget(dialog).bind_metrics(automatic, min_height=46, min_width=250)
         def start_automatic():
             dialog.accept()
@@ -348,9 +426,12 @@ class AppUpdatePresenter(QObject):
             dialog.accept()
 
     def stop(self):
-        """\u9000\u51fa\u65f6\u4e2d\u6b62\u68c0\u67e5\u5e76\u5173\u95ed\u63d0\u793a\uff0c\u4e0d\u4fdd\u7559\u9875\u9762\u5f15\u7528\u3002"""
+        """退出时中止检查与就地事务，关闭提示不保留页面引用。"""
         self.checker.cancel()
         self.cancel_transfer()
+        if self._install_worker is not None:
+            self._install_worker.cancel()
+            self._install_worker.wait(10000)
         self._manual_owner = None
         self._release = None
         if self.dialog is not None:

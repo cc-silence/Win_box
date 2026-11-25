@@ -165,5 +165,16 @@ class OfficialConfigTests(unittest.TestCase):
         items=json.loads((self.root/'config/software_items.json').read_text(encoding='utf-8'))['items'][0]['children']
         self.assertEqual([x['id'] for x in items],['browser','new','user'])
 
+    def test_inplace_snapshot_applies_only_marked_batches(self):
+        from modules.app_update_services.official_config_install import apply_inplace_snapshot
+        unmarked={'resource_revision':2,'official_configs':self.latest}
+        self.assertFalse(apply_inplace_snapshot(self.root,self.stage,unmarked))
+        self.assertFalse((self.stage/'official-config-merge.json').exists())
+        marked=dict(unmarked,config_revision=2)
+        self.assertTrue(apply_inplace_snapshot(self.root,self.stage,marked))
+        items=json.loads((self.root/'config/software_items.json').read_text(encoding='utf-8'))['items'][0]['children']
+        self.assertEqual([item['id'] for item in items],['browser','new','user'])
+        self.assertEqual(json.loads((self.stage/'official-config-merge.json').read_text())['state'],'complete')
+
 
 if __name__=='__main__':unittest.main()

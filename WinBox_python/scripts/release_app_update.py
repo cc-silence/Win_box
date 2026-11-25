@@ -58,10 +58,12 @@ def main(argv=None):
     parser.add_argument("--resume",action="store_true")
     parser.add_argument("--build-only",action="store_true")
     parser.add_argument("--scripts-only",action="store_true")
-    parser.add_argument("--script",action="append",default=[],help="Explicit relative user_scripts path; repeat for dependencies")
+    parser.add_argument("--script",action="append",default=[],help="Explicit in-place script path; repeat for dependencies")
+    parser.add_argument("--resource",action="append",default=[],help="Explicit in-place resource path (user_scripts/, images/, themes/); repeat")
+    parser.add_argument("--official-config",action="store_true",help="Include the current local official configuration snapshot in this resource batch")
     args=parser.parse_args(argv)
-    if args.scripts_only and (not args.script or args.build_only or args.resume or args.version):
-        parser.error("--scripts-only requires explicit --script paths and does not rebuild or resume a program build")
+    if args.scripts_only and (not (args.script or args.resource or args.official_config) or args.build_only or args.resume or args.version):
+        parser.error("--scripts-only requires explicit --script/--resource/--official-config targets and does not rebuild or resume a program build")
     notes=args.notes_file.resolve() if args.notes_file else None
     from scripts.app_update_notes import release_notes
     version=next(n.value.value for n in ast.parse((ROOT/"main.py").read_text(encoding="utf-8")).body
@@ -83,7 +85,7 @@ def main(argv=None):
             if public_key(signing_key())!=PUBLIC_KEY:raise ValueError("Publisher signing key differs from client trust")
         if args.scripts_only:
             from scripts.publish_resource_update import publish as publish_resources
-            return publish_resources(args.script, notes)
+            return publish_resources(args.script, notes, args.resource, args.official_config)
         state,state_path=allocate_version(args.resume, args.version)
         reuse = False
         if args.resume and state.get("descriptor"):

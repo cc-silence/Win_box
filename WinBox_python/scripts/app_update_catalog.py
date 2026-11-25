@@ -56,6 +56,31 @@ def compress_stream(source, blob_dir):
     return metadata,artifact
 
 
+def official_config_snapshot(root):
+    """从发布源读取并校验 4 份官方配置，供完整包和资源批次共用。"""
+    from scripts.release_config import official_config_sources
+    from modules.app_update_services.official_config_merge import CONFIG_NAMES
+    sources = official_config_sources(Path(root))
+    return {name: json.loads(sources[name].read_text(encoding="utf-8-sig")) for name in CONFIG_NAMES}
+
+
+def official_config_history_ids(previous, configs):
+    """汇总历史 ID，防止资源批次更新配置时让已下线的官方项复活。"""
+    from modules.app_update_services.official_config_merge import CONFIG_NAMES, _index
+    seed = json.loads(Path(__file__).with_name("official_config_id_history.json").read_text(encoding="utf-8"))
+    result = {}
+    for name in CONFIG_NAMES:
+        ids = set(seed.get(name, [])) | set(previous.get("official_config_ids", {}).get(name, []))
+        for snapshot in (previous.get("official_configs", {}), configs):
+            config = snapshot.get(name, {})
+            items = config.get("display_positions", {}).get("items", []) if name == "update_settings.json" else config.get("items", [])
+            ids.update(_index(items, name == "software_items.json"))
+        if not all(isinstance(value, str) and value for value in ids):
+            raise ValueError("Invalid official configuration history")
+        result[name] = sorted(ids)
+    return result
+
+
 def artifacts(archive, folder, payload, previous=None):
     """\u6309\u6587\u4ef6\u538b\u7f29\u5e76\u53bb\u91cd\uff1b\u4ece\u7ebf\u4e0a\u7b7e\u540d\u76ee\u5f55\u627f\u63a5\u5386\u53f2\u548c\u5220\u9664\u96c6\u5408\u3002"""
     previous=previous or {}; folder=Path(folder); entries=[]; objects={}
@@ -120,19 +145,7 @@ def artifacts(archive, folder, payload, previous=None):
     catalog={"schema":1,"version":payload["version"],"resource_revision":payload.get("resource_revision",0),"files":sorted(entries,key=lambda e:e["path"]),
              "retired":[],"retired_candidates":sorted(retired),"retired_hashes":retired_hashes,"history":history,"migrations":migrations}
     if official_configs:
-        from modules.app_update_services.official_config_merge import _index
-        seed = json.loads(Path(__file__).with_name("official_config_id_history.json").read_text(encoding="utf-8"))
-        history_ids = {}
-        for name in CONFIG_NAMES:
-            ids = set(seed.get(name, [])) | set(previous.get("official_config_ids", {}).get(name, []))
-            for snapshot in (previous.get("official_configs", {}), official_configs):
-                config = snapshot.get(name, {})
-                items = config.get("display_positions", {}).get("items", []) if name == "update_settings.json" else config.get("items", [])
-                ids.update(_index(items, name == "software_items.json"))
-            if not all(isinstance(value, str) and value for value in ids):
-                raise ValueError("Invalid official configuration history")
-            history_ids[name] = sorted(ids)
-        catalog["official_config_ids"] = history_ids
+        catalog["official_config_ids"] = official_config_history_ids(previous, official_configs)
         catalog["official_configs"] = official_configs
     data=canonical(catalog)
     if len(data)>MAX_CATALOG_BYTES: raise ValueError("Release catalog exceeds history limit")

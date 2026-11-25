@@ -1,0 +1,3 @@
+echo 请不要关闭弹出的这多个窗口，稍候这些黑框会自动退出……
+del /f /s /q %systemdrive%\*.tmp
+exit

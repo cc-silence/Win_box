@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 from pathlib import PurePosixPath
-from .manifest import version_key, https_url
+from .manifest import version_key, https_url, is_stable_version
 
 MAX_CATALOG_BYTES = 8 * 1024 * 1024
 BASELINE = "resources/app-update-baseline.json"
@@ -96,6 +96,15 @@ def validate_migrations(migrations):
                 raise ValueError("Invalid configuration values")
 
 def history_text(catalog, current, all_versions=False, current_revision=0):
-    """\u9ed8\u8ba4\u663e\u793a\u5f53\u524d\u7248\u672c\u4e4b\u540e\u7684\u5168\u90e8\u53d8\u5316\uff0c\u4e5f\u53ef\u67e5\u770b\u6240\u6709\u5386\u53f2\u3002"""
-    rows=[item for item in catalog["history"] if all_versions or (version_key(item["version"]),item.get("resource_revision",0))>(version_key(current),current_revision)]
+    """只列出正式版更新记录；预发布版本不进入用户可见的更新日志。
+
+    参数：catalog 为已验签目录清单，current 为本机版本，all_versions 表示查看整个历史，
+    current_revision 为本机资源批次。返回值：可直接显示的更新日志文本。
+    副作用：无。正式版判断复用 manifest.is_stable_version，避免各显示处另写一套规则。
+    当前版本为 alpha 等预发布版时，其数字版本可能高于所有正式版；若仍按“比当前版本新”
+    过滤，默认视图会被清空，因此此时回退为列出全部正式版历史。
+    """
+    show_all=all_versions or not is_stable_version(current)
+    rows=[item for item in catalog["history"] if is_stable_version(item["version"])
+          and (show_all or (version_key(item["version"]),item.get("resource_revision",0))>(version_key(current),current_revision))]
     return "\n\n".join(item["version"]+(" (\u8d44\u6e90\u66f4\u65b0 "+str(item["resource_revision"])+")" if item.get("resource_revision") else "")+"  "+item["published_at"][:10]+"\n"+item["notes"] for item in reversed(rows))

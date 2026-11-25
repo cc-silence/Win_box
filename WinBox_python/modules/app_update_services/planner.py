@@ -4,6 +4,15 @@ import json
 from pathlib import Path
 from .catalog import managed_path, BASELINE
 
+# 这些目录不会被运行中的 WinBox 独占，可在程序运行时直接替换。
+INPLACE_ROOTS = frozenset({"user_scripts", "images", "themes"})
+
+
+def requires_restart(plan):
+    """计划里只要涉及主程序、DLL 或其他受占用资源，就必须走重启替换。"""
+    return any(item["path"].split("/", 1)[0] not in INPLACE_ROOTS
+               for item in list(plan.get("files", [])) + list(plan.get("removed", [])))
+
 
 def sha256_file(path, cancel=lambda:False):
     result=hashlib.sha256()
@@ -65,34 +74,31 @@ def preview_plan(root, catalog):
     """比较官方基线给出预计下载量，不作为安装依据。"""
     old = baseline(root)
     files = [item for item in catalog['files'] if old.get(item['path']) != item['sha256']]
-    return {'files': files, 'removed': [], 'conflicts': [], 'unchanged': len(catalog['files'])-len(files),
+    plan = {'files': files, 'removed': [], 'conflicts': [], 'unchanged': len(catalog['files'])-len(files),
             'download_bytes': sum(item['blob_size'] for item in files),
             'version': catalog['version'], 'estimated': True}
+    plan["restart_required"] = requires_restart(plan)
+    return plan
 
 
 def make_plan(root,catalog,cancel=lambda:False,cache=None):
-    """\u4ec5\u66f4\u65b0\u53d8\u5316\u6587\u4ef6\uff1b\u7528\u6237\u4fee\u6539\u7684\u53d7\u7ba1\u8d44\u6e90\u5217\u4e3a\u51b2\u7a81\u3002"""
-    old=baseline(root); changes=[]; conflicts=[]; removed=[]; unchanged=0
+    """按官方版本替换受管文件；用户修改不阻挡更新，用户新增文件不在清单内不受影响。"""
+    old=baseline(root); changes=[]; removed=[]; unchanged=0
     for item in catalog["files"]:
         target=safe_target(root,item["path"])
         if cancel(): raise InterruptedError('Update cancelled')
         local=(cache.digest(target,cancel) if cache else sha256_file(target,cancel)) if target.is_file() else None
         if local==item["sha256"]: unchanged+=1; continue
-        # Unchanged official, non-critical resources retain local customizations.
-        if local and old.get(item["path"])==item["sha256"] and item["path"].split("/")[0] in {"user_scripts","images","themes"}:
+        # 官方版本未变时保留用户对非关键资源的自定义；官方版本一变就按官方版本替换。
+        if local and old.get(item["path"])==item["sha256"] and item["path"].split("/")[0] in INPLACE_ROOTS:
             unchanged+=1; continue
-        if local and ((item["path"] in old and local!=old[item["path"]]) or
-                      (item["path"] not in old and item["path"].split("/")[0] in {"user_scripts","images","themes"})):
-            conflicts.append(item["path"]); continue
         changes.append(dict(item,before=local))
     for relative in dict.fromkeys(catalog.get("retired",[])+catalog.get("retired_candidates",[])):
-        expected=old.get(relative) or catalog.get('retired_hashes',{}).get(relative)
-        if expected is None:
+        if relative not in old and relative not in catalog.get('retired_hashes',{}):
             continue
         target=safe_target(root,relative)
-        if target.is_file():
-            local=cache.digest(target,cancel) if cache else sha256_file(target,cancel)
-            if expected!=local: conflicts.append(relative)
-            else: removed.append({"path":relative,"before":local})
-    return {"files":changes,"removed":removed,"conflicts":conflicts,"unchanged":unchanged,
-            "download_bytes":sum(item["blob_size"] for item in changes),"version":catalog["version"]}
+        if target.is_file(): removed.append({"path":relative,"before":None})
+    plan={"files":changes,"removed":removed,"conflicts":[],"unchanged":unchanged,
+          "download_bytes":sum(item["blob_size"] for item in changes),"version":catalog["version"]}
+    plan["restart_required"]=requires_restart(plan)
+    return plan

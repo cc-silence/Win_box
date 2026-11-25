@@ -54,13 +54,13 @@ class AppUpdatePage(QWidget):
         package_row.addWidget(self.package_link,1);package_row.addWidget(self.copy_package_link_button)
         package_layout.addLayout(package_row);layout.addWidget(self.package_link_area)
         self.view_mode=CommonComboBox(container)
-        self.view_mode.addItems(["\u672c\u6b21\u5168\u90e8\u66f4\u65b0\u8bf4\u660e","\u6240\u6709\u5386\u53f2\u7248\u672c"])
+        self.view_mode.addItems(["\u672c\u6b21\u5168\u90e8\u66f4\u65b0\u8bf4\u660e","\u6240\u6709\u6b63\u5f0f\u7248\u672c"])
         self.view_mode.currentIndexChanged.connect(self.refresh);layout.addWidget(self.view_mode)
         self.notes=QTextEdit(container);self.notes.setObjectName("settingsMessageText");self.notes.setReadOnly(True)
         from modules.ui_scale_manager import UiScaleManager
         UiScaleManager.for_widget(parent).bind_metrics(self.notes,min_height=150)
         layout.addWidget(self.notes,1)
-        self.hint=create_hint_label("\u6b63\u5f0f\u7248\u542f\u52a8\u540e\u81ea\u52a8\u68c0\u67e5\u5e76\u63d0\u9192\u3002\u53ea\u4e0b\u8f7d\u53d8\u5316\u7684\u7a0b\u5e8f\u6587\u4ef6\uff0c\u4fdd\u7559 config\u3001\u7528\u6237\u6570\u636e\u548c\u81ea\u5df1\u6dfb\u52a0\u7684\u8d44\u6e90\u3002\n\u672c\u5730\u4fee\u6539\u4e0e\u5b98\u65b9\u66f4\u65b0\u51b2\u7a81\u65f6\u4f1a\u6682\u505c\u5b89\u88c5\uff1b\u4e0b\u8f7d\u5b8c\u6210\u540e\u9700\u70b9\u51fb\u91cd\u542f\u5b89\u88c5\u3002",container)
+        self.hint=create_hint_label("\u6b63\u5f0f\u7248\u542f\u52a8\u540e\u81ea\u52a8\u68c0\u67e5\u5e76\u63d0\u9192\u3002\u53ea\u4e0b\u8f7d\u53d8\u5316\u7684\u7a0b\u5e8f\u6587\u4ef6\uff0c\u4fdd\u7559 config\u3001\u7528\u6237\u6570\u636e\u548c\u81ea\u5df1\u6dfb\u52a0\u7684\u8d44\u6e90\u3002\n\u6e05\u5355\u5185\u7684\u5185\u7f6e\u6587\u4ef6\u6309\u5b98\u65b9\u7248\u672c\u66f4\u65b0\uff1b\u7eaf\u8d44\u6e90\u66f4\u65b0\u4e0b\u8f7d\u5b8c\u6210\u540e\u53ef\u76f4\u63a5\u5b89\u88c5\uff0c\u6d89\u53ca\u4e3b\u7a0b\u5e8f\u65f6\u4f1a\u91cd\u542f\u3002",container)
         layout.addWidget(self.hint)
         access_row=QHBoxLayout()
         self.test_code_input=QLineEdit(container);self.test_code_input.setObjectName("settingsLineEdit")
@@ -137,7 +137,7 @@ class AppUpdatePage(QWidget):
         self.test_code_input.setEnabled(not busy)
         self.leave_test_button.setEnabled(p is not None and not busy and bool(p.checker.test_code))
         self.access_hint.setText("\u5185\u6d4b\u5df2\u542f\u7528\uff1a\u53ef\u63a5\u6536\u6b63\u5f0f\u7248\u3001alpha \u548c beta \u66f4\u65b0\u3002" if p and p.checker.test_code and p._pending_test_code is None else "\u672a\u542f\u7528\u5185\u6d4b\uff1a\u53ea\u63a5\u6536\u6b63\u5f0f\u7248\u66f4\u65b0\u3002")
-        progress_visible=bool(p and p.state in {"planning","downloading","ready"})
+        progress_visible=bool(p and p.state in {"planning","downloading","ready","installing"})
         self.progress_bar.setVisible(progress_visible);self.progress_label.setVisible(progress_visible)
         total=p.download_total if p and p.state=="downloading" else 0;done=p.download_completed if p else 0
         if p and p.state=="ready":
@@ -158,21 +158,24 @@ class AppUpdatePage(QWidget):
         incremental=bool(release and release.catalog)
         queueable=bool(p and p.state=="planning" and plan and not p._download_requested)
         self.download_button.setEnabled(p is not None and (not busy or queueable) and (not incremental or (plan is not None and not plan["conflicts"])))
-        self.download_button.setText("\u91cd\u542f\u5e76\u5b89\u88c5\u66f4\u65b0" if p and p.state=="ready" else "\u4e0b\u8f7d\u66f4\u65b0" if incremental else "\u4e0b\u8f7d\u5b8c\u6574\u5305")
+        restart_required = bool(plan and plan.get("restart_required"))
+        ready_text = "重启并安装更新" if restart_required else "安装更新（无需重启）"
+        self.download_button.setText("正在安装更新" if p and p.state=="installing" else ready_text if p and p.state=="ready" else "\u4e0b\u8f7d\u66f4\u65b0" if incremental else "\u4e0b\u8f7d\u5b8c\u6574\u5305")
         self.cancel_button.setVisible(bool(p and p._worker is not None))
         self.version_label.setText("\u5f53\u524d\u7248\u672c\uff1a"+(p.checker.current_version if p else "\u672a\u77e5")+(f"  (\u8d44\u6e90\u66f4\u65b0 {p.checker.resource_revision})" if p and p.checker.resource_revision else ""))
         messages={"idle":"\u5c1a\u672a\u68c0\u67e5\u66f4\u65b0\u3002","checking":"\u6b63\u5728\u68c0\u67e5\u66f4\u65b0\u2026",
                   "planning":"\u6b63\u5728\u540e\u53f0\u6838\u5bf9\u672c\u673a\u6587\u4ef6\u2026","current":"\u5f53\u524d\u5df2\u662f\u6700\u65b0\u7248\u672c\u3002",
                   "available":"\u53d1\u73b0\u65b0\u7248\u672c\uff1a"+((release.version+(f" (\u8d44\u6e90\u66f4\u65b0 {release.resource_revision})" if release.resource_revision else "")) if release else ""),
                   "downloading":"\u6b63\u5728\u4e0b\u8f7d\u5e76\u6821\u9a8c\u66f4\u65b0\uff1a"+(p.progress_text if p else ""),
-                  "ready":"\u66f4\u65b0\u5df2\u51c6\u5907\u597d\uff0c\u70b9\u51fb\u91cd\u542f\u540e\u5b89\u88c5\u5e76\u81ea\u52a8\u91cd\u65b0\u6253\u5f00\u3002",
+                  "ready":"更新已准备好，点击重启后安装并自动重新打开。" if restart_required else "更新已准备好，点击后直接安装，无需重启 WinBox。",
+                  "installing":"正在安装已核对的资源，无需重启 WinBox。",
                   "error":p.error if p else ""}
         self.status_label.setText((p.error or messages.get(p.state,"")) if p else "\u8bf7\u4ece WinBox \u6b63\u5f0f\u5165\u53e3\u542f\u52a8\u3002")
         self.checked_label.setText("\u6700\u8fd1\u6210\u529f\u68c0\u67e5\uff1a"+p.last_checked if p and p.last_checked else "")
         self.checked_label.setVisible(bool(p and p.last_checked))
         summary=(f"\u672c\u6b21\u9700\u4e0b\u8f7d {download_size(plan['download_bytes'])}" if plan else "")
-        if plan and plan["conflicts"]:
-            summary+="\n\u68c0\u6d4b\u5230\u672c\u5730\u4fee\u6539\u51b2\u7a81\uff0c\u4e3a\u4fdd\u7559\u4f60\u7684\u4fee\u6539\uff0c\u5df2\u6682\u505c\u5b89\u88c5\u3002"
+        if plan and any(item.get("before") is not None for item in plan["files"]):
+            summary+="\n本机有改过的内置文件，安装时会按官方版本更新。"
         if plan and plan.get("estimated"):summary="\u9884\u8ba1\u4e0b\u8f7d "+download_size(plan["download_bytes"])+"\uff08\u6b63\u5728\u540e\u53f0\u6838\u5bf9\u672c\u673a\u6587\u4ef6\uff09"
         self.plan_label.setText(summary)
         self.plan_label.setVisible(plan is not None)
@@ -182,7 +185,7 @@ class AppUpdatePage(QWidget):
         self._notes_key=key
         if latest and latest.catalog:
             from modules.app_update_services.catalog import history_text
-            notes=history_text(latest.catalog,p.checker.current_version,self.view_mode.currentIndex()==1,p.checker.resource_revision) or "\u6ca1\u6709\u5f85\u66f4\u65b0\u7684\u7248\u672c\uff0c\u53ef\u5207\u6362\u67e5\u770b\u6240\u6709\u5386\u53f2\u7248\u672c\u3002"
+            notes=history_text(latest.catalog,p.checker.current_version,self.view_mode.currentIndex()==1,p.checker.resource_revision) or "\u6ca1\u6709\u5f85\u66f4\u65b0\u7684\u6b63\u5f0f\u7248\u672c\uff0c\u53ef\u5207\u6362\u67e5\u770b\u6240\u6709\u6b63\u5f0f\u7248\u672c\u3002"
         else:notes=release.notes if release else "\u68c0\u67e5\u66f4\u65b0\u540e\uff0c\u8fd9\u91cc\u4f1a\u663e\u793a\u76f8\u5e94\u7684\u66f4\u65b0\u8bf4\u660e\u3002"
         if notes!=self.notes.toPlainText():self.notes.setPlainText(notes)
 

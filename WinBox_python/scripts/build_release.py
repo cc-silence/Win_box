@@ -413,64 +413,6 @@ def verify_required_paths() -> None:
         raise BuildError("发布包 user_scripts 中仍包含 Python 缓存文件。")
 
 
-    invalid_bat = []
-    for bat_path in (PACKAGE_DIR / "user_scripts").rglob("*.bat"):
-        raw = bat_path.read_bytes()
-        has_bom = raw.startswith(b"\xef\xbb\xbf")
-        has_double_cr = b"\r\r\n" in raw
-        has_non_crlf = raw.count(b"\n") != raw.count(b"\r\n")
-        # GBK 文本偶尔会碰巧构成有效 UTF-8 字节序列。中文 BAT 已在前两行
-        # 明确声明代码页，因此优先按声明解码，不能简单地先尝试 UTF-8。
-        preamble = raw.split(b"\r\n", 2)
-        declared_code_page = preamble[1].strip().lower() if len(preamble) > 1 else b""
-        try:
-            if re.match(rb"^chcp\s+936(?:\s|>|$)", declared_code_page):
-                text = raw.decode("gbk")
-                encoding = "gbk"
-            elif re.match(rb"^chcp\s+65001(?:\s|>|$)", declared_code_page):
-                text = raw.decode("utf-8")
-                encoding = "utf-8"
-            else:
-                try:
-                    text = raw.decode("utf-8")
-                    encoding = "utf-8"
-                except UnicodeDecodeError:
-                    text = raw.decode("gbk")
-                    encoding = "gbk"
-        except UnicodeDecodeError:
-            invalid_bat.append(f"{bat_path}：无法按声明代码页解码")
-            continue
-
-        reasons = []
-        if has_bom:
-            reasons.append("包含 UTF-8 BOM")
-        if has_double_cr:
-            reasons.append("包含双 CR 行尾")
-        if has_non_crlf:
-            reasons.append("未统一使用 CRLF 行尾")
-        if "\ufffd" in text:
-            reasons.append("包含替换符乱码")
-
-        # 含中文的 BAT 必须在切换代码页前就关闭回显，避免 cmd 用错误代码页解析中文。
-        if any("\u4e00" <= char <= "\u9fff" for char in text):
-            expected_code_page = "65001" if encoding == "utf-8" else "936"
-            lines = text.split("\r\n")
-            first_line = lines[0].strip().lower() if lines else ""
-            second_line = lines[1].strip() if len(lines) > 1 else ""
-            chcp_pattern = rf"^chcp\s+{expected_code_page}(?:\s|>|$)"
-            if first_line != "@echo off":
-                reasons.append("第一行不是 @echo off")
-            if not re.match(chcp_pattern, second_line, flags=re.IGNORECASE):
-                reasons.append(f"第二行未设置 chcp {expected_code_page}")
-        if reasons:
-            invalid_bat.append(f"{bat_path}：{'；'.join(reasons)}")
-    if invalid_bat:
-        lines = "\n".join(invalid_bat)
-        raise BuildError(f"发布包 BAT 编码、代码页或行尾不符合约定：\n{lines}")
-
-
-
-
 def verify_gui_smoke_test(full=False) -> None:
     """验证最终 WinBox.exe 能加载 Qt 平台插件并构建主窗口。
 

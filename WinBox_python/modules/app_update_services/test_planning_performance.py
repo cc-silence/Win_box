@@ -29,7 +29,21 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual(a,b);self.assertEqual(hashed.call_count,1)
             self.file.write_bytes(b'user modification')
             c=planner.make_plan(self.root,self.catalog,cache=cache)
-            self.assertEqual(hashed.call_count,2);self.assertEqual(c['conflicts'],['WinBox.exe'])
+            self.assertEqual(hashed.call_count,2);self.assertEqual(c['conflicts'],[])
+            self.assertEqual([item['path'] for item in c['files']],['WinBox.exe'])
+
+    def test_requires_restart_only_for_occupied_files(self):
+        self.assertFalse(planner.requires_restart({'files':[{'path':'user_scripts/a.bat'},{'path':'images/a.png'}],
+                                                   'removed':[{'path':'themes/a.qss'}]}))
+        self.assertTrue(planner.requires_restart({'files':[{'path':'WinBox.exe'}]}))
+        self.assertTrue(planner.requires_restart({'removed':[{'path':'resources/a.dll'}]}))
+
+    def test_prepare_guard_runs_before_any_write(self):
+        stage=self.root/'.winbox-update'/('b'*64);stage.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError,'restart required'):
+            apply(self.root,stage,self.catalog,prepare=lambda plan:(_ for _ in ()).throw(ValueError('restart required')))
+        self.assertEqual(self.file.read_bytes(),b'old bytes')
+        self.assertFalse((self.root/BASELINE).read_text(encoding='utf-8').find('new bytes')>=0)
 
     def test_cancel_also_applies_to_cached_files(self):
         cache=planner.FingerprintCache();planner.make_plan(self.root,self.catalog,cache=cache)
@@ -48,7 +62,7 @@ class PlanningTests(unittest.TestCase):
         self.file.write_bytes(b'edited after download')
         stage=self.root/'.winbox-update'/('a'*64);stage.mkdir(parents=True)
         with patch.object(planner.FingerprintCache,'digest',side_effect=AssertionError('transaction must bypass cache')):
-            with self.assertRaisesRegex(ValueError,'conflict'):apply(self.root,stage,self.catalog)
+            with self.assertRaisesRegex(ValueError,'Staged file is missing'):apply(self.root,stage,self.catalog)
         self.assertEqual(self.file.read_bytes(),b'edited after download')
 
 if __name__=='__main__':unittest.main()

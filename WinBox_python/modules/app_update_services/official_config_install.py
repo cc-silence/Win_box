@@ -105,6 +105,19 @@ def apply_snapshot(root, stage, configs, snapshot_id, official_ids=None):
     return True
 
 
+def apply_inplace_snapshot(root, stage, catalog):
+    """就地安装完成后应用本批次明确携带的官方配置快照，旧快照不重复合并。"""
+    if catalog.get("config_revision") != catalog.get("resource_revision"):
+        return False
+    configs = catalog.get("official_configs")
+    if configs is None:
+        return False
+    if not isinstance(configs, dict):
+        raise ValueError("Invalid official configuration snapshot")
+    stage = Path(stage)
+    return apply_snapshot(root, stage, configs, stage.name, catalog.get("official_config_ids"))
+
+
 def apply_completed_update(root):
     """Find the signed completed release for the installed version and merge once."""
     root = Path(root)

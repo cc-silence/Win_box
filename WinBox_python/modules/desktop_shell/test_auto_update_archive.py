@@ -25,7 +25,7 @@ class AutoArchiveTests(unittest.TestCase):
         self.runtime.exit_application=Mock()
         self.p=AppUpdatePresenter('2.1.3_alpha',self.runtime)
         self.p._release=Release('2.1.4_alpha','Notes','https://example.com/update.zip','a'*64,10,'2026-10-22',catalog={'files':[]})
-        self.p.state='available';self.p.plan={'conflicts':[],'download_bytes':10}
+        self.p.state='available';self.p.plan={'conflicts':[],'download_bytes':10,'restart_required':True}
         self.flow=self.p.auto_archive
 
     def tearDown(self):
@@ -43,13 +43,70 @@ class AutoArchiveTests(unittest.TestCase):
             with patch.object(self.p,'prepare_plan',side_effect=download) as prepare:
                 self.flow.start();self.events();prepare.assert_called_once_with(download=True)
             self.blockers=['other download']
-            self.p._transfer_result({'stage':'stage','download_bytes':10,'conflicts':[]})
+            self.p._transfer_result({'stage':'stage','download_bytes':10,'conflicts':[],'restart_required':True})
             self.events();launch.assert_not_called()
             self.p._transfer_finished();self.events();launch.assert_not_called()
             self.blockers=[];self.runtime.activityChanged.emit();self.events()
             self.assertEqual(launch.call_count,1);self.runtime.exit_application.assert_called_once()
             self.runtime.activityChanged.emit();self.events();self.assertEqual(launch.call_count,1)
             self.assertEqual(launch.call_args.kwargs['desktop_archive'],folder)
+
+    def test_resource_only_update_installs_in_place_without_restart(self):
+        def start_inplace(**kwargs):
+            self.p.state='installing';self.p._install_worker=Mock()
+        with tempfile.TemporaryDirectory() as folder,patch('modules.platform_services.windows_user_paths.current_user_desktop',return_value=Path(folder)),patch.object(self.p,'start_inplace_update',side_effect=start_inplace) as start:
+            self.p.plan={'stage':'stage','download_bytes':10,'conflicts':[],'restart_required':False}
+            self.p.state='ready'
+            self.flow.start();self.events()
+            self.assertEqual(start.call_args.kwargs['desktop'],folder)
+            self.assertFalse(start.call_args.kwargs['announce'])
+            self.assertTrue(self.flow._inplace_started)
+
+    def test_inplace_result_shows_archive_result_without_restart(self):
+        def start_inplace(**kwargs):
+            self.p.state='installing';self.p._install_worker=Mock()
+        with tempfile.TemporaryDirectory() as folder,patch.object(self.p,'start_inplace_update',side_effect=start_inplace):
+            self.p.plan={'stage':'stage','download_bytes':10,'conflicts':[],'restart_required':False}
+            self.p.state='ready'
+            self.flow.start();self.events()
+            archive=Path(folder)/'result.zip';archive.write_bytes(b'fixture')
+            self.p._inplace_announce=False
+            self.p._install_worker=None
+            self.p._inplace_result({'status':'applied','archive_path':str(archive)})
+            self.events()
+            self.assertFalse(self.flow.active)
+            self.assertIsNotNone(self.p.dialog)
+            self.assertEqual(self.p.dialog.windowTitle(),'压缩完成')
+
+    def test_inplace_result_signals_page_refresh(self):
+        """就地安装完成发出独立信号，下载页不重启也能重读新配置。"""
+        received=[]
+        self.p.inplaceInstalled.connect(lambda payload:received.append(payload))
+        self.p._release=replace(self.p._release,resource_revision=4)
+        self.p._inplace_announce=False
+        result={'status':'applied'}
+        self.p._inplace_result(result)
+        self.events()
+        self.assertEqual(received,[result])
+        self.assertEqual(self.p.checker.resource_revision,4)
+
+    def test_progress_changes_do_not_signal_install_completion(self):
+        """高频状态变化不能冒充安装完成，否则每次下载进度都会重建软件列表。"""
+        received=[]
+        self.p.inplaceInstalled.connect(lambda payload:received.append(payload))
+        self.p._inplace_progress(1,2,'x.py')
+        self.p._transfer_progress(1,2,'x.py')
+        self.p.stateChanged.emit()
+        self.events()
+        self.assertEqual(received,[])
+
+    def test_main_window_refresh_handler_reuses_existing_entries(self):
+        """主窗口收到完成信号后同时刷新软件下载页和常用脚本页。"""
+        import main as app_main
+        window=Mock()
+        app_main.MainWindow._on_inplace_installed(window,{'status':'applied'})
+        window.refreshSoftwareDownloadPage.assert_called_once_with()
+        window.refreshQuickSettingsPage.assert_called_once_with()
 
     def test_cancel_never_hands_off_install(self):
         with patch.object(self.p,'prepare_plan'),patch('modules.platform_services.app_update_install.launch_helper') as launch:

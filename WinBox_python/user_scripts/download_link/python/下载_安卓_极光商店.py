@@ -1,0 +1,181 @@
+"""获取 Aurora Store（极光商店）最新 APK 下载链接。
+
+Aurora 官网发布目录有 Cloudflare 校验，不稳定；项目官方 README 明确列出 F-Droid
+作为下载渠道，因此脚本从 F-Droid 官方项目页取最新发布版 APK。
+该 APK 由 F-Droid 构建签名，不是 Aurora 官网自签名包。
+"""
+
+from __future__ import annotations
+
+import argparse
+
+# 以下工具代码原为共用助手，现已内联到本脚本，改本文件不会影响其他脚本。
+import json
+import os
+import re
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Dict, Iterable, List, Sequence, Tuple
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 WinBox-Download/1.0"
+)
+
+REQUEST_TIMEOUT = 25
+
+MAX_RETRIES = 3
+
+# 部分 Windows Python 环境证书链不完整；仅在证书校验失败时降级，正常环境仍走安全校验。
+ALLOW_INSECURE_SSL_FALLBACK = True
+
+class FetchError(RuntimeError):
+    """网络请求或页面解析失败，脚本应把它转成 WinBox 可识别的失败 JSON。"""
+
+def output_json(payload: Dict[str, object], exit_code: int = 0) -> None:
+    """输出 WinBox 可解析的 JSON 并结束脚本。"""
+    print(json.dumps(payload, ensure_ascii=False, indent=2), flush=True)
+    os._exit(exit_code)
+
+def fail(software_name: str, message: str, **extra: object) -> None:
+    """统一输出失败 JSON，非零退出码表示本次检测失败。"""
+    payload: Dict[str, object] = {"success": False, "name": software_name, "error": message}
+    payload.update(extra)
+    output_json(payload, 1)
+
+def ssl_note(insecure_ssl: bool) -> str:
+    """证书降级时给用户的简短说明。"""
+    return " 本机证书链校验失败，本次已按脚本配置降级重试。" if insecure_ssl else ""
+
+def _is_certificate_error(error: BaseException) -> bool:
+    """判断是否为 Python 本地证书链校验失败。"""
+    return "CERTIFICATE_VERIFY_FAILED" in str(error) or "certificate verify failed" in str(error).lower()
+
+def _is_transient_error(error: BaseException) -> bool:
+    """判断是否值得重试的连接类临时错误。"""
+    text = str(error)
+    return any(
+        token in text
+        for token in ("10054", "Connection was reset", "Connection reset", "timed out", "WinError 10054")
+    )
+
+def fetch(
+    url: str,
+    method: str = "GET",
+    headers: Dict[str, str] | None = None,
+    retries: int = MAX_RETRIES,
+) -> Tuple[str, Dict[str, str], str, bool]:
+    """请求 URL，返回 (最终URL, 响应头, UTF-8正文, 是否证书降级)。
+
+    参数：
+        url: 目标地址。
+        method: GET 或 HEAD。
+        headers: 额外请求头。
+        retries: 连接重置等临时错误的最大尝试次数。
+
+    返回值：
+        (final_url, response_headers, body_text, insecure_ssl)。
+
+    副作用：访问网络；证书校验失败时按配置降级重试一次；失败抛 FetchError。
+    """
+
+    merged_headers = {"User-Agent": USER_AGENT}
+    if headers:
+        merged_headers.update(headers)
+
+    last_error: BaseException | None = None
+    for attempt in range(retries):
+        try:
+            request = urllib.request.Request(url, headers=merged_headers, method=method)
+            try:
+                response = urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT)
+                insecure_ssl = False
+            except urllib.error.URLError as error:
+                if ALLOW_INSECURE_SSL_FALLBACK and _is_certificate_error(error):
+                    context = ssl._create_unverified_context()
+                    response = urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT, context=context)
+                    insecure_ssl = True
+                else:
+                    raise
+
+            with response:
+                body = response.read().decode("utf-8", errors="replace")
+                response_headers = {str(key): str(value) for key, value in response.headers.items()}
+                return response.geturl(), response_headers, body, insecure_ssl
+        except urllib.error.HTTPError as error:
+            body = error.read().decode("utf-8", errors="replace") if error.fp else ""
+            raise FetchError(f"HTTP {error.code}：{url} | {body[:200]}") from error
+        except (urllib.error.URLError, OSError) as error:
+            last_error = error
+            if attempt + 1 < retries and _is_transient_error(error):
+                continue
+            raise FetchError(f"{type(error).__name__}: {error} | {url}") from error
+
+    raise FetchError(f"请求失败：{last_error} | {url}")
+
+def html_hrefs(body: str) -> List[str]:
+    """从 HTML 中取出所有 href，并做 URL 解码，便于匹配资产名。"""
+    return [urllib.parse.unquote(value) for value in re.findall(r"href=[\"']([^\"']+)[\"']", body)]
+
+def fdroid_latest_apk(package: str) -> Tuple[str, str, str, str, bool]:
+    """从 F-Droid 官方项目页读取最新 APK。
+
+    返回值：(下载URL, 文件名, 显示版本, 项目页URL, 是否证书降级)。
+    F-Droid 页面把推荐版本排在最前，因此取第一个匹配包名的 APK 链接。
+    """
+
+    page_url = f"https://f-droid.org/packages/{package}/"
+    _final_url, _headers, body, insecure_ssl = fetch(page_url)
+    pattern = re.compile(rf"https://f-droid\.org/repo/{re.escape(package)}_\d+\.apk$")
+    apks = [href for href in html_hrefs(body) if pattern.search(href)]
+    if not apks:
+        raise FetchError(f"F-Droid 项目页没有找到 {package} 的 APK 链接。")
+
+    download_url = apks[0]
+    filename = download_url.rsplit("/", 1)[-1]
+    version_match = re.search(r"<b>\s*Version\s+([^<]+?)\s*</b>", body, re.IGNORECASE)
+    if version_match:
+        version = version_match.group(1).strip()
+    else:
+        code_match = re.search(r"_(\d+)\.apk$", filename)
+        version = code_match.group(1) if code_match else "latest"
+    return download_url, filename, version, page_url, insecure_ssl
+
+SOFTWARE_NAME = "极光商店"
+PACKAGE = "com.aurora.store"
+SOURCE_PAGE = f"https://f-droid.org/packages/{PACKAGE}/"
+
+
+def main() -> None:
+    """脚本入口：输出极光商店最新可下载 APK 信息。"""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--arch", default=None)
+    args = parser.parse_args()
+
+    try:
+        apk_url, filename, version, page_url, insecure_ssl = fdroid_latest_apk(PACKAGE)
+    except FetchError as error:
+        fail(SOFTWARE_NAME, str(error), source=SOURCE_PAGE)
+
+    notes = (
+        "Aurora 官方 README 列出的 F-Droid 渠道；APK 由 F-Droid 构建签名。"
+        f"当前版本 {version}。{ssl_note(insecure_ssl)}"
+    )
+    output_json(
+        {
+            "success": True,
+            "name": SOFTWARE_NAME,
+            "version": version,
+            "url": apk_url,
+            "filename": filename,
+            "architecture": "universal",
+            "source": page_url,
+            "notes": notes,
+        }
+    )
+
+
+if __name__ == "__main__":
+    main()

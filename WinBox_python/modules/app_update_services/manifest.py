@@ -22,6 +22,18 @@ def version_key(value: str) -> tuple:
             int(match[3] or 0))
 
 
+def is_stable_version(value: str) -> bool:
+    """只把没有 dev/alpha/beta/rc 后缀的版本当作正式版。
+
+    参数：value 为版本字符串。返回值：是正式版返回 True。
+    用途：更新日志展示过滤；预发布版本不进入用户可见的历史记录。
+    """
+    try:
+        return version_key(value)[1] == 4
+    except ValueError:
+        return False
+
+
 def https_url(value: str) -> str:
     """\u62d2\u7edd\u975e HTTPS\u3001\u7528\u6237\u51ed\u636e\u3001\u63a7\u5236\u5b57\u7b26\u548c\u65e0\u6548\u7aef\u53e3\u3002"""
     if not isinstance(value, str) or len(value) > 2048 or any(ord(c) <= 32 for c in value):

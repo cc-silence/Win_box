@@ -84,7 +84,7 @@ def migrate_defaults(root,catalog,current):
             buffer=io.StringIO(); config.write(buffer); pair.write_ini_text(buffer.getvalue())
 
 
-def apply(root,stage,catalog,validate=lambda:None,progress=lambda *_:None,stage_progress=lambda *_:None):
+def apply(root,stage,catalog,validate=lambda:None,progress=lambda *_:None,stage_progress=lambda *_:None,prepare=lambda plan:None):
     """\u66ff\u6362\u524d\u518d\u6821\u9a8c\u672c\u673a\u72b6\u6001\uff0c\u4efb\u4e00\u9636\u6bb5\u5931\u8d25\u90fd\u56de\u6eda\u3002"""
     root=Path(root); stage=Path(stage)
     if (stage/"journal.json").is_file():
@@ -92,6 +92,7 @@ def apply(root,stage,catalog,validate=lambda:None,progress=lambda *_:None,stage_
         if previous["state"] not in {"complete","rolled_back"}: rollback(root,stage,stage_progress)
     stage_progress("checking")
     plan=make_plan(root,catalog)
+    prepare(plan)
     if plan["conflicts"]: raise ValueError("Edited file conflicts: "+", ".join(plan["conflicts"]))
     for item in plan["files"]:
         source=stage/(item["sha256"]+".file")

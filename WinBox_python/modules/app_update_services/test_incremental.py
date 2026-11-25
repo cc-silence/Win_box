@@ -46,11 +46,32 @@ class IncrementalTests(unittest.TestCase):
 
     def test_signed_catalog_history_across_four_versions(self):
         data=canonical(self.catalog);parsed=parse_catalog(data,self.release(data))
-        text=history_text(parsed,"2.0.8_alpha")
+        stable={"history":[{"version":f"2.0.{n}","notes":f"Changes {n}","published_at":"2026-10-19T12:00:00+08:00"} for n in range(8,13)]}
+        text=history_text(stable,"2.0.8")
         for n in range(9,13):self.assertIn(f"Changes {n}",text)
         self.assertNotIn("Changes 8",text)
-        self.assertIn("Changes 8",history_text(parsed,"2.0.12_alpha",True))
+        self.assertIn("Changes 8",history_text(stable,"2.0.12",True))
         with self.assertRaises(ValueError):parse_catalog(data+b" ",self.release(data))
+
+    def test_preview_versions_are_hidden_from_update_history(self):
+        """alpha/beta/rc 不出现在用户可见的更新日志，包括全部历史视图。"""
+        catalog={"history":[{"version":"2.0.8_alpha","notes":"Alpha prose","published_at":"2026-10-18"},
+                            {"version":"2.1.0_beta","notes":"Beta prose","published_at":"2026-10-19"},
+                            {"version":"2.2.0_rc1","notes":"Candidate prose","published_at":"2026-10-20"},
+                            {"version":"2.3.0","notes":"Stable prose","published_at":"2026-10-21"}]}
+        self.assertEqual(history_text(catalog,"2.0.7",True),"2.3.0  2026-10-21\nStable prose")
+        self.assertNotIn("Alpha prose",history_text(catalog,"2.0.7_alpha",True))
+        self.assertNotIn("Beta prose",history_text(catalog,"2.0.7_alpha",True))
+        self.assertNotIn("Candidate prose",history_text(catalog,"2.0.7_alpha",True))
+
+    def test_alpha_current_default_view_still_shows_stable_history(self):
+        """当前为 alpha 时默认视图列出正式版历史，不被 alpha 的数字版本清空。"""
+        catalog={"history":[{"version":"2.0.1","notes":"Stable one","published_at":"2026-10-18"},
+                            {"version":"2.0.2","notes":"Stable two","published_at":"2026-10-19"},
+                            {"version":"2.0.3_alpha","notes":"Alpha noise","published_at":"2026-10-20"}]}
+        text=history_text(catalog,"2.0.3_alpha")
+        self.assertIn("Stable one",text);self.assertIn("Stable two",text)
+        self.assertNotIn("Alpha noise",text)
 
     def test_protected_paths_and_windows_aliases(self):
         for path in ("config/settings.ini","../WinBox.exe","resources/../config/x","resources/NUL.txt",
@@ -68,13 +89,14 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual([item["path"] for item in plan["files"]],[self.entries[1]["path"]])
         self.assertEqual(plan["download_bytes"],self.entries[1]["blob_size"])
 
-    def test_user_script_conflict_and_extra_file_preserved(self):
+    def test_edited_builtin_script_is_replaced_and_extra_user_file_preserved(self):
         path=self.root/self.entries[1]["path"];path.parent.mkdir(parents=True);path.write_bytes(b"my edits")
         extra=path.with_name("custom.py");extra.write_bytes(b"my own file")
         plan=make_plan(self.root,self.catalog)
-        self.assertIn(self.entries[1]["path"],plan["conflicts"])
-        with self.assertRaises(ValueError):apply(self.root,self.stage,self.catalog)
-        self.assertEqual((self.root/"WinBox.exe").read_bytes(),self.old)
+        self.assertEqual(plan["conflicts"],[])
+        self.assertIn(self.entries[1]["path"],[item["path"] for item in plan["files"]])
+        apply(self.root,self.stage,self.catalog)
+        self.assertEqual(path.read_bytes(),self.script)
         self.assertEqual(extra.read_bytes(),b"my own file")
 
     def test_cross_version_install_and_missing_defaults_preserve_user_values(self):
@@ -120,7 +142,7 @@ class IncrementalTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):apply(self.root,self.stage,self.catalog,lambda:(_ for _ in ()).throw(RuntimeError()))
         self.assertEqual(old.read_bytes(),b"old library")
         old.write_bytes(b"local edits")
-        self.assertIn("resources/retired.dll",make_plan(self.root,self.catalog)["conflicts"])
+        self.assertEqual([item["path"] for item in make_plan(self.root,self.catalog)["removed"]],["resources/retired.dll"])
 
     def test_unknown_retired_files_are_preserved_without_blocking_update(self):
         path=self.root/'resources/legacy.dll';path.parent.mkdir(exist_ok=True);path.write_bytes(b'unknown legacy file')
@@ -143,7 +165,7 @@ class IncrementalTests(unittest.TestCase):
             apply(self.root,self.stage,self.catalog,lambda:(_ for _ in ()).throw(RuntimeError()))
         self.assertEqual(path.read_bytes(),b'official legacy file')
         path.write_bytes(b'user changes')
-        self.assertIn('resources/legacy.dll',make_plan(self.root,self.catalog)['conflicts'])
+        self.assertEqual([item["path"] for item in make_plan(self.root,self.catalog)['removed']],['resources/legacy.dll'])
 
     def test_retired_candidates_and_fingerprints_reject_unsafe_metadata(self):
         for values in ({'retired_candidates':['../outside']},
@@ -248,6 +270,72 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(history_text(catalog,payload["version"],current_revision=1),"")
         self.assertIsNone(prepare(self.root,payload,catalog,"d"*64,[relative],"same bytes",key,public))
         with self.assertRaises(ValueError):prepare(self.root,payload,previous,"d"*64,["WinBox.exe"],"bad",key,public)
+
+    def test_resource_batch_publishes_images_and_official_config(self):
+        from scripts.publish_resource_update import prepare
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+        from modules.app_update_services.manifest import verify_manifest
+        from modules.app_update_services.official_config_merge import CONFIG_NAMES
+        key=Ed25519PrivateKey.generate()
+        public=base64.b64encode(key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)).decode()
+        publisher=Path(self.temp.name)/"publisher"
+        (publisher/"config").mkdir(parents=True)
+        icon=publisher/"images/user_icons/icons_software/nekobox.png";icon.parent.mkdir(parents=True);icon.write_bytes(b"official icon")
+        snapshots={name:{'items':[{'id':'mobile','name':'mobile'}]} for name in ('quick_settings.json','command_items.json')}
+        snapshots['software_items.json']={'items':[{'id':'mobile','type':'folder','name':'mobile','children':[
+            {'id':'android','type':'software','name':'android'}]}]}
+        snapshots['update_settings.json']={'display_positions':{'items':[{'id':'mobile','name':'mobile'}]}}
+        for name,value in snapshots.items():(publisher/"config"/name).write_text(json.dumps(value),encoding="utf-8")
+        previous=dict(self.catalog,official_configs={name:{} for name in CONFIG_NAMES},
+                      official_config_ids={name:[] for name in CONFIG_NAMES})
+        payload=dict(schema=1,product="WinBox",platform="win-x64",version="2.0.12_alpha",notes="program",
+                     url="https://example.com/files/"+"b"*64+"/WinBox_v2.0.12_alpha_20261019_1200.zip",sha256="b"*64,size=100000000,
+                     published_at="2026-10-19T12:00:00+08:00",catalog_url="https://example.com/catalog/"+"c"*64+".json")
+        job_path=prepare(publisher,payload,previous,"d"*64,[],"download items",key,public,
+                         resources=["images/user_icons/icons_software/nekobox.png"],official_config=True)
+        self.assertIsNotNone(job_path)
+        job=json.loads(job_path.read_text())
+        release=verify_manifest(Path(job["manifest"]).read_bytes(),public)
+        catalog_object=next(item for item in job["objects"] if item["key"].startswith("catalog/"))
+        catalog=parse_catalog(Path(catalog_object["path"]).read_bytes(),release)
+        self.assertEqual(release.resource_revision,1)
+        self.assertEqual(catalog["config_revision"],1)
+        self.assertEqual(catalog["official_configs"],snapshots)
+        self.assertIn("mobile",catalog["official_config_ids"]["software_items.json"])
+        paths={item["path"] for item in catalog["files"]}
+        self.assertIn("images/user_icons/icons_software/nekobox.png",paths)
+        self.assertEqual(len(job["objects"]),2)
+        self.assertIsNone(prepare(publisher,payload,catalog,"d"*64,[],"same",key,public,
+                                  resources=["images/user_icons/icons_software/nekobox.png"],official_config=True))
+        with self.assertRaises(ValueError):
+            prepare(publisher,payload,catalog,"d"*64,[],"bad",key,public,resources=["config/software_items.json"])
+
+    def test_resource_publish_uses_compiled_trust_key(self):
+        """发布入口必须把编译信任公钥传给任务，不能用未定义变量。"""
+        from scripts import publish_resource_update
+        from scripts import publish_app_update as owner
+        publisher=Path(self.temp.name)/"publisher";publisher.mkdir(parents=True)
+        (publisher/"main.py").write_text('APP_VERSION = "2.0.12_alpha"\n',encoding="utf-8")
+        payload={"version":"2.0.12_alpha","catalog_url":"https://example.com/catalog/c.json"}
+        captured={}
+        job=Path(self.temp.name)/"job.json";job.write_text("{}",encoding="utf-8")
+
+        def fake_prepare(root,current,previous,base_sha,scripts,notes,key,public,resources,official_config):
+            captured["public"]=public
+            return job
+
+        with patch.object(owner,"ROOT",publisher), \
+             patch.object(owner,"read_previous",return_value=(payload,{},"d"*64)), \
+             patch.object(owner,"signing_key",return_value=object()), \
+             patch.object(owner,"public_key",return_value="trusted-public"), \
+             patch.object(owner,"run_tool",return_value="ok"), \
+             patch.object(owner,"verify_public"), \
+             patch("modules.app_update_services.trust.PUBLIC_KEY","trusted-public"), \
+             patch("scripts.local_build_storage.finalize_local_publication",return_value=0), \
+             patch.object(publish_resource_update,"prepare",side_effect=fake_prepare):
+            self.assertEqual(publish_resource_update.publish([],None,[],False),0)
+        self.assertEqual(captured.get("public"),"trusted-public")
 
 
 if __name__=="__main__":unittest.main()

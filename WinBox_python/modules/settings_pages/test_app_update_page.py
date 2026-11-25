@@ -206,8 +206,8 @@ class UpdatePageTests(unittest.TestCase):
                 self.assertIs(window.pages.currentWidget(), window.app_update_page)
                 page = window.app_update_page
                 from dataclasses import replace
-                catalog={"history":[{"version":"2.0.8_alpha","notes":"Previous release","published_at":"2026-10-18"},
-                                    {"version":"2.0.9_alpha","notes":"History, small file updates and preserved settings.","published_at":"2026-10-19"}]}
+                catalog={"history":[{"version":"2.0.8","notes":"Previous release","published_at":"2026-10-18"},
+                                    {"version":"2.0.9","notes":"History, small file updates and preserved settings.","published_at":"2026-10-19"}]}
                 with patch.object(self.presenter,"prepare_plan"):
                     self.presenter._inline_check=True
                     self.presenter._completed(replace(RELEASE,catalog=catalog),True)

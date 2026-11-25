@@ -7,7 +7,7 @@ if __name__ == "__main__":
     freeze_support()
 
 # 应用版本号（唯一真相源）：改这里一处，界面底部标签和打包后 exe 文件属性版本一起变。
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.3.8_alpha"
 from pathlib import Path
 if (__name__ == "__main__" and getattr(sys, "frozen", False)
         and not any(arg in sys.argv for arg in ("--smoke-test", "--winbox-run-python-script"))
@@ -175,7 +175,14 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(QIcon(str(app_icon_path())))
         widgets.titleRightInfo.setText(description)
         widgets.creditsLabel.setText("")
-        widgets.version.setText(f"v{APP_VERSION}")
+        self._refresh_version_label()
+        # 资源批次就地安装后由更新状态信号通知，右下角版本号立即显示新批次，无需重启。
+        presenter = getattr(QApplication.instance(), "winbox_app_updates", None)
+        if presenter is not None:
+            presenter.stateChanged.connect(self._refresh_version_label)
+            installed = getattr(presenter, "inplaceInstalled", None)
+            if installed is not None:
+                installed.connect(self._on_inplace_installed)
         # 132px 紧凑侧栏只保留 Logo；应用名和说明在展开后仍会被裁切，且与标题栏信息重复。
         widgets.titleLeftApp.hide()
         widgets.titleLeftDescription.hide()
@@ -275,6 +282,27 @@ class MainWindow(QMainWindow):
         if SMOKE_TEST_ARG not in sys.argv:
             QTimer.singleShot(1500, self._check_first_launch)
 
+    def _refresh_version_label(self):
+        """右下角版本号附带当前资源批次；批次为 0 时保持只显示程序版本。"""
+        presenter = getattr(QApplication.instance(), "winbox_app_updates", None)
+        checker = getattr(presenter, "checker", None)
+        revision = getattr(checker, "resource_revision", 0) or 0
+        text = f"v{APP_VERSION}"
+        if revision > 0:
+            text += f"  (资源更新 {revision})"
+        if widgets is not None and widgets.version.text() != text:
+            widgets.version.setText(text)
+
+    def _on_inplace_installed(self, _payload=None):
+        """资源更新就地安装完成后刷新配置驱动的页面，不等待用户重启。
+
+        参数：_payload 为安装结果字典，只用于匹配信号签名，不参与刷新判断。
+        返回值：无。
+        副作用：下一轮事件循环重读软件配置并重建下载列表；已创建的常用脚本页同步重载。
+        调用限制：只由 AppUpdatePresenter.inplaceInstalled 触发，每个安装批次一次。
+        """
+        self.refreshSoftwareDownloadPage()
+        self.refreshQuickSettingsPage()
 
     # 按钮点击
     # 在这里编写按钮点击后要执行的函数
@@ -1067,8 +1095,9 @@ class MainWindow(QMainWindow):
 
         参数：无。返回值：无。
         副作用：下一轮事件循环重新读取软件配置、重建下载行并清空版本检测缓存。
-        调用限制：仅由 softwareItemsChanged 触发；同一轮内的重复保存会合并，避免“确定”按钮
-        等待几十个表格单元格控件创建完成。缩放已由设置页实时预览，此处不能重复 apply_scale()。
+        调用限制：由 softwareItemsChanged 或就地安装完成后触发；同一轮内的重复保存会合并，
+        避免“确定”按钮等待几十个表格单元格控件创建完成。缩放已由设置页实时预览，
+        此处不能重复 apply_scale()。
         """
         if self.software_download_page is None or self._software_download_refresh_pending:
             return

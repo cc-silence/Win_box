@@ -123,10 +123,11 @@ POST: 更新后删除 → 额外复制 → 重命名 → 快捷方式 → 添加
 - 发布目标：R2 桶 `winbox-updates`；Worker `winbox-updates`；客户端入口 `https://winbox-updates.winbox-update-gateway.workers.dev/manifest`。地址配置以 `config/app_update.json` 和 `infra/update_gateway/wrangler.json` 为准，改网关需同步清单内的签名地址。
 - 签名私钥和 R2 访问密钥存在 Windows 凭据管理器 `WinBox/Publisher/`，通过 `modules/platform_services/publisher_credentials.py` 读取。仅检查是否存在，禁止将密钥写入聊天、命令参数、日志或仓库。换电脑需恢复原凭据，不得自行换签名私钥。
 - 发布器从线上已验签目录承接历史、文件基线和删除集合；完成文件上传与回读指纹校验后才条件切换线上清单。不手工覆盖 R2 同名发布物，不同内容不得沿用已发布版本号。
-- 客户端只替换目录清单中变化的官方文件。`config`、用户数据和用户自行添加的文件不在覆盖范围；新设置按版本只补缺失值，不覆盖用户旧值。自定义修改冲突必须显示并停止安装，替换与配置迁移失败必须回滚。
+- 客户端只替换目录清单中变化的官方文件。`config`、用户数据和用户自行添加的文件不在覆盖范围；新设置按版本只补缺失值，不覆盖用户旧值。清单内的内置文件（含用户改过的）一律按官方版本更新，不再因自定义修改停止安装；替换与配置迁移失败必须回滚。
+- 更新计划只涉及 `user_scripts/`、`images/`、`themes/` 等不占用资源时，就地完成事务替换并更新基线，不退出主程序、不重启；涉及主程序、DLL 或其他受占用文件仍走独立安装器的退出—替换—重启流程。就地安装同样保留备份、回滚与指纹校验。
 - 交付时核对签名清单、历史目录和线上下载，给出 ZIP 绝对路径、大小和实际验证结果；网关只在路由或实现有变化时运行 `python scripts/publish_app_update.py deploy`。
 
-- 仅发布脚本修复时使用同一入口：`python scripts/release_app_update.py --scripts-only --script user_scripts/<相对路径> --notes-file <UTF-8说明>`，多个依赖逐个加 `--script`。仅提高资源批次，不递增 APP_VERSION、不重打主程序，不生成假冒新程序版本的整包。必须显式指定发布路径，不把开发者的整个 user_scripts 当成待发布变化。
+- 仅发布资源或官方配置时使用同一入口：`python scripts/release_app_update.py --scripts-only --script user_scripts/<相对路径> --resource images/<相对路径> --official-config --notes-file <UTF-8说明>`。`--script/--resource` 可重复，只允许 `user_scripts/`、`images/`、`themes/` 等可原地替换目录；`--official-config` 携带当前 `config/` 下 4 份官方配置快照并按合并规则保留用户自定义项。仅提高资源批次，不递增 APP_VERSION、不重打主程序，不生成假冒新程序版本的整包。必须显式指定发布目标，不把开发者本地整个目录当成待发布变化。
 
 ## 云端发布存储与旧版本清理
 
