@@ -229,7 +229,7 @@ class DownloadRowBuilder:
         # 版本列由 OverflowMarqueeLabel 独占文字绘制。底层 item 只承载行数据；如果这里
         # 同时保存可见文字，QTableWidget 会在 cellWidget 下方再次换行绘制，形成文字叠加。
         item = QTableWidgetItem("" if column in (1, 2) else display_text)
-        if (column == 3 and display_text != "--") or column == 7:
+        if (column in (2, 3) and display_text != "--") or column == 7:
             item.setToolTip(str(tooltip or display_text))
         if column in (1, 2, 3, 4, 5, 7):
             item.setTextAlignment(Qt.AlignCenter)

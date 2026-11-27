@@ -536,3 +536,6 @@ QSplitter#mainPageWorkspace::handle { background: transparent; border: none; ima
 #softwareUpdatePage QHeaderView::section:horizontal:first { border-top-left-radius: 5px; }
 #softwareDownloadPage QHeaderView::section:horizontal:last,
 #softwareUpdatePage QHeaderView::section:horizontal:last { border-top-right-radius: 5px; }
+
+#systemCleanupPage #downloadActionButton[cleanupAction="true"]:enabled { background-color: #c6eed9; border-color: #228554; }
+#systemCleanupPage #downloadActionButton[cleanupAction="true"]:enabled:hover { background-color: #a6dfbf; border-color: #228554; }

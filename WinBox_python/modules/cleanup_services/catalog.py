@@ -28,7 +28,7 @@ SPECS = (
     CleanerSpec("reports", "旧错误报告", "Windows Error Reporting *", (3, 4),
                 "清理已归档的错误报告，保留最近 7 天的报告。", 7),
     CleanerSpec("dumps", "崩溃转储文件", "Windows Error Reporting *", (1, 6),
-                "删除后无法用这些转储排查旧崩溃；保留最近 7 天的文件。", 7, (), False),
+                "删除后无法用这些转储排查旧崩溃；保留最近 7 天的文件。", 7, (), True),
     CleanerSpec("chrome", "Chrome 缓存", "Google Chrome Caches *", (4, 18),
                 "仅清理缓存；运行 Chrome 时跳过，不清密码、Cookie 和浏览历史。",
                 0, ("chrome.exe",)),
@@ -45,11 +45,11 @@ SPECS = (
     CleanerSpec("opera", "Opera 缓存", "Opera Caches *", (4, 18, 21, 22),
                 "仅清理缓存，运行 Opera 时跳过。", 0, ("opera.exe",)),
     CleanerSpec("directx", "DirectX 着色器缓存", "Microsoft DirectX Shader Cache *", (1, 2),
-                "可重建的图形缓存；清理后游戏首次启动可能重新编译。", 0, (), False),
+                "可重建的图形缓存；清理后游戏首次启动可能重新编译。", 0, (), True),
     CleanerSpec("nvidia", "NVIDIA 着色器缓存", "NVIDIA Shader Cache *", (1, 2, 3, 7, 8, 9),
-                "可重建的图形缓存；请先关闭游戏，清理后可能重新编译。", 0, (), False),
+                "可重建的图形缓存；请先关闭游戏，清理后可能重新编译。", 0, (), True),
     CleanerSpec("intel", "Intel 着色器缓存", "Intel Shader Cache *", (1, 2, 3),
-                "可重建的图形缓存；请先关闭游戏。", 0, (), False),
+                "可重建的图形缓存；请先关闭游戏。", 0, (), True),
 )
 
 from .extra_catalog import extra_specs, extra_rules

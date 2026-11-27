@@ -37,9 +37,9 @@ cls
 echo.
 echo --------------------------------------------------------------
 echo.
-echo 当前标准账户密码为：%user%，请牢记
+if /i "%user%"=="WINBOX_PASSWORD_UNCHANGED" (echo 标准账户密码未修改，请使用原密码) else (echo 当前标准账户密码为：%user%，请牢记)
 echo.
-echo 当前管理员账户密码为：%admin%，请牢记
+if /i "%admin%"=="WINBOX_PASSWORD_UNCHANGED" (echo 管理员账户密码未修改，请使用原密码) else (echo 当前管理员账户密码为：%admin%，请牢记)
 echo.
 echo %sid_before%
 echo %sid_after%

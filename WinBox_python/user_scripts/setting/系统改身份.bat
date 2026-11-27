@@ -57,13 +57,17 @@ for /F "skip=2 tokens=1,2 delims= " %%a in ('PowerShell.exe -Command "Get-LocalU
 )
 
 set AdminUser=%AdminUser: =%
-if not defined StdUser goto :glymima
+set "userpassword1="
+if not defined StdUser (echo WINBOX_PASSWORD_UNCHANGED>C:\user.txt & goto :glymima)
 set StdUser=%StdUser: =%
 cls
 ::设置账户密码
 :mima
+set "userpassword1="
+set "userpassword2="
 echo.
-set /p userpassword1=请输入标准帐户密码：
+set /p userpassword1=请输入标准帐户密码（直接回车跳过）：
+if not defined userpassword1 (echo WINBOX_PASSWORD_UNCHANGED>C:\user.txt & goto :glymima)
 echo.
 set /p userpassword2=请再次输入标准帐户密码：
 if "%userpassword1%"=="%userpassword2%" (echo. & echo 你输入的密码是：%userpassword1%，确认请按回车键 & pause >nul & echo %userpassword1% >C:\user.txt) else (echo 输入密码前后不一致，请重新输入 & set userpassword1= & set userpassword2= & goto mima)
@@ -74,8 +78,11 @@ if not %errorlevel% == 0  (echo.请重新输入复杂一些的密码! & goto mima)
 
 cls
 :glymima
+set "adminpassword1="
+set "adminpassword2="
 echo.
-set /p adminpassword1=请输入管理员密码：
+set /p adminpassword1=请输入管理员密码（直接回车跳过）：
+if not defined adminpassword1 (echo WINBOX_PASSWORD_UNCHANGED>C:\admin.txt & goto :password_done)
 echo.
 set /p adminpassword2=请再次输入管理员密码：
 if "%adminpassword1%"=="%adminpassword2%" (echo. & echo 你输入的密码是：%adminpassword1%，确认请按回车键 & pause >nul & echo %adminpassword1% >C:\admin.txt) else (echo 输入密码前后不一致，请重新输入 & set adminpassword1= & set adminpassword2= & goto glymima)
@@ -85,12 +92,15 @@ if "%adminpassword1%"=="%adminpassword2%" (echo. & echo 你输入的密码是：%adminpa
 net user %AdminUser% %adminpassword1% >nul
 if not %errorlevel% == 0  (echo.请重新输入复杂一些的密码! & goto glymima)
 
+:password_done
 cls
 echo.
-echo 两个账户密码已设置成功，5秒后会自动继续
+echo 密码步骤已完成，5秒后会自动继续
 timeout /t 5
 
 :: 设置用户帐户自动登陆
+if not defined StdUser goto :manual_login
+if not defined userpassword1 goto :manual_login
 (
 echo Windows Registry Editor Version 5.00
 echo.
@@ -101,6 +111,11 @@ echo "DefaultPassword"="%userpassword1%"
 )>C:\AutoLoginAsAdmin.reg
 regedit -s C:\AutoLoginAsAdmin.reg
 del /f /q C:\AutoLoginAsAdmin.reg >nul 2>&1
+goto :login_done
+:manual_login
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoAdminLogon /t REG_SZ /d 0 /f >nul 2>&1
+if errorlevel 1 (echo Failed to disable automatic login. & pause & exit /b 1)
+:login_done
 
 :: 清理网卡历史记录
 call :CleanAdapter

@@ -52,6 +52,7 @@ class SystemCleanupPage(QFrame):
             button.setObjectName("downloadActionButton")
             button.setCursor(Qt.PointingHandCursor)
             tools.addWidget(button)
+        self.clean_button.setProperty("cleanupAction", True)
         tools.addStretch()
         layout.addLayout(tools)
         self.table = CleanupTree(self)

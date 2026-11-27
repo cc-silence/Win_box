@@ -14,7 +14,10 @@
 - 不要在协调器内创建 Qt 控件或弹窗 —— 它运行在主线程，但不应绕过页面直接操控 UI。
 """
 
+import re
+
 from modules.network_policy import allowed_channels, blocked_proxy_message
+from modules.update_services.windows_update_package_metadata import is_windows_monthly_update
 from .download_size_cell import refresh_download_size
 from modules.main_pages.download.download_page_utils import (
     current_download_mode,
@@ -36,6 +39,19 @@ from .download_status import (
     STATUS_READY_DOWNLOAD,
     STATUS_WAITING,
 )
+
+
+def windows_update_version_display(node, version, kb):
+    """Format the monthly update for display while retaining its original version."""
+    text = str(version or "--")
+    if not is_windows_monthly_update(node):
+        return text
+    match = re.fullmatch(r"(\d{4})\.(0[1-9]|1[0-2])", text)
+    if not match:
+        return text
+    short = match.group(1)[-2:] + "." + match.group(2)
+    kb = str(kb or "").strip().upper()
+    return short + "-" + kb if re.fullmatch(r"KB\d{6,8}", kb) else short
 
 
 class DownloadCheckCoordinator:
@@ -402,7 +418,8 @@ class DownloadCheckCoordinator:
             row = page._row_for_data(row_data)
             if row is not None:
                 page._set_row_text(row, 1, str(current_version), row_data)
-                page._set_row_text(row, 2, str(latest_version), row_data)
+                display_version = windows_update_version_display(row_data.get("node", {}), latest_version, result.get("kb"))
+                page._set_row_text(row, 2, display_version, row_data)
                 filename = result.get("filename")
                 filename_tooltip = ""
                 downloads = result.get("downloads") or None
