@@ -1,5 +1,3 @@
-@echo off
-chcp 936 >nul 2>&1
 :°æ±¾:02
 @ECHO OFF
 color 0a & title %~n0

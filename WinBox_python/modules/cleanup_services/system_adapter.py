@@ -9,15 +9,25 @@ class SystemCleanupAdapter:
     """生产适配器；测试通过替身隔离回收站、uv 和 Windows。"""
     def __init__(self, enabled_keys=None):
         self.enabled_keys = None if enabled_keys is None else frozenset(enabled_keys)
+        self.elevation_error = None
+
+    def _run_system(self, key, operation, expected, cancel, deadline):
+        from modules.platform_services.volume_cleanup_worker import ADMIN_KEYS, CleanupElevationError, run_volume_cleanup
+        if self.elevation_error is not None and key in ADMIN_KEYS:
+            raise CleanupElevationError(self.elevation_error)
+        try:
+            return run_volume_cleanup(key, operation, expected, cancel, deadline)
+        except CleanupElevationError as exc:
+            self.elevation_error = str(exc)
+            raise
 
     def scan(self, spec, engine, cancel, deadline):
         if spec.kind == "system":
             if self.enabled_keys is not None and spec.key not in self.enabled_keys:
                 return dict(count=0,size=0,state="勾选后扫描",pending=True,count_unknown=True,detail=spec.hint)
-            from modules.platform_services.volume_cleanup_worker import run_volume_cleanup
             from .engine import Cancelled
             try:
-                value = run_volume_cleanup(spec.key, "scan", None, cancel, deadline)
+                value = self._run_system(spec.key, "scan", None, cancel, deadline)
             except InterruptedError:
                 raise Cancelled()
             engine.system_snapshots[spec.key] = dict(value)
@@ -66,9 +76,8 @@ class SystemCleanupAdapter:
         from .engine import guard, Cancelled
         guard(cancel, deadline)
         if spec.kind == "system":
-            from modules.platform_services.volume_cleanup_worker import run_volume_cleanup
             try:
-                return run_volume_cleanup(spec.key, "clean", engine.system_snapshots[spec.key], cancel, deadline)
+                return self._run_system(spec.key, "clean", engine.system_snapshots[spec.key], cancel, deadline)
             except InterruptedError:
                 raise Cancelled()
         if spec.kind == "recycle":

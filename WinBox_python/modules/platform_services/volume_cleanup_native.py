@@ -9,7 +9,7 @@ import winreg
 
 HANDLERS = {'internet_temp': 'Internet Cache Files', 'downloaded_programs': 'Downloaded Program Files',
             'delivery_cache': 'Delivery Optimization Files', 'system_updates': 'Update Cleanup',
-            'old_drivers': 'Device Driver Packages'}
+            'defender_cleanup': 'Windows Defender', 'old_drivers': 'Device Driver Packages'}
 REGISTRY = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches'
 PTR, HR, U64 = C.c_void_p, C.c_long, C.c_ulonglong
 GUID = C.c_ubyte * 16
@@ -78,7 +78,7 @@ def execute(key, operation, expected, cancel_path, timeout):
     """扫描只读；清理仅调用白名单处理器，执行前复核扫描快照。"""
     if key not in HANDLERS or operation not in ('scan', 'clean'):
         raise ValueError('Unsupported cleanup operation')
-    if key in ('system_updates', 'old_drivers', 'delivery_cache') and not C.windll.shell32.IsUserAnAdmin():
+    if key in ('system_updates', 'old_drivers', 'delivery_cache', 'defender_cleanup') and not C.windll.shell32.IsUserAnAdmin():
         raise PermissionError('本项需要管理员权限，请以管理员身份重新打开 WinBox 后扫描。')
     ole = C.OleDLL('ole32')
     ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [PTR, W.DWORD], HR

@@ -81,7 +81,7 @@ class EngineTests(unittest.TestCase):
 
     def test_catalog_integrity_and_reviewed_keys(self):
         rules = load_rules(BASE_DIR/"bin/cleanup")
-        self.assertEqual(len(rules), 34)
+        self.assertEqual(len(rules), 35)
         self.assertEqual(sum(map(len, rules.values())), 56)
         self.assertNotIn("cert9.db", repr(rules))
         self.assertNotIn("Service Worker", repr(rules))

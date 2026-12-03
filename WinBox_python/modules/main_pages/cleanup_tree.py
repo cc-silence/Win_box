@@ -11,7 +11,7 @@ GROUPS = (
     ('聊天软件', ('signal_cache','signal_updates','signal_media','signal_stickers','simplex_cache','simplex_media')),
     ('软件与下载缓存', ('winbox_packages','sp_download_cache','pip','npm','vscode','uv')),
     ('图形缓存', ('directx','nvidia','intel')),
-    ('更新与驱动残留', ('system_updates','old_drivers')),
+    ('更新与驱动残留', ('system_updates','defender_cleanup','old_drivers')),
     ('自定义清理', ('custom_paths',)),
 )
 

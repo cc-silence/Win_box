@@ -25,6 +25,7 @@ def extra_specs(spec):
         spec("uv", "uv 未使用缓存", "", (), "通过 uv cache prune 清理标准缓存目录；自定义位置暂不适配。会移除可重建的集中式环境；缓存总量不代表可释放量。", 0, ("uv.exe", "uvx.exe"), False, "uv"),
         spec("recycle", "回收站", "", (), "清空当前用户各磁盘回收站，文件无法再从回收站还原。", 0, (), True, "recycle"),
         spec("system_updates", "系统更新残留", "", (), "由 Windows 判断并清理可移除的更新残留；需管理员权限，不影响正常更新文件。", 0, (), True, "system"),
+        spec("defender_cleanup", "Microsoft Defender \u6e05\u7406", "", (), "\u7531 Windows \u6e05\u7406 Defender \u53ef\u79fb\u9664\u6587\u4ef6\uff1b\u9700\u7ba1\u7406\u5458\u6743\u9650\u3002", 0, (), True, "system"),
         spec("old_drivers", "旧驱动包", "", (), "由 Windows 判断可删的设备驱动包；需管理员权限，可能失去旧版驱动回退能力，默认不选。", 0, (), False, "system"),
     )
 
@@ -41,5 +42,5 @@ def extra_rules(rule):
         "pip": tuple(rule("%LocalAppData%/pip/"+name, ("*",), True) for name in ("http", "http-v2", "wheels")),
         "npm": tuple(rule("%LocalAppData%/npm-cache/"+name, ("*",), True) for name in ("_cacache", "_logs")),
         "vscode": tuple(rule("%AppData%/Code/"+name, ("*",), True) for name in ("Cache", "CachedData", "CachedExtensionVSIXs")),
-        "uv": (), "recycle": (), "system_updates": (), "old_drivers": (),
+        "uv": (), "recycle": (), "system_updates": (), "defender_cleanup": (), "old_drivers": (),
     }

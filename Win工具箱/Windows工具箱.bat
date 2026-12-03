@@ -48,6 +48,41 @@ Normal      常规
 Minimize    最小化
 Maximize    最大化
 -->
+    <script language="JavaScript">
+        // 在 HTA:APPLICATION 解析前先按配置调整窗口，避免默认大窗口闪现。
+        (function () {
+            try {
+                var fso = new ActiveXObject("Scripting.FileSystemObject");
+                var pathname = window.location.pathname;
+                var parts = pathname.split("\\");
+                var directoryPath = pathname.replace(parts[parts.length - 1], "");
+                var configFile = directoryPath + "/config.ini";
+                if (!fso.FileExists(configFile)) { return; }
+                var file = fso.OpenTextFile(configFile, 1);
+                var content = file.ReadAll();
+                file.Close();
+                var lines = content.split(/\r?\n/);
+                var width = 0;
+                var height = 0;
+                var os = "";
+                for (var i = 0; i < lines.length; i++) {
+                    var separator = lines[i].indexOf("=");
+                    if (separator < 0) { continue; }
+                    var key = lines[i].substring(0, separator).trim();
+                    var value = lines[i].substring(separator + 1).trim();
+                    if (key === "width") { width = parseInt(value, 10); }
+                    if (key === "height") { height = parseInt(value, 10); }
+                    if (key === "os") { os = value; }
+                }
+                window.__initialOs = os;
+                document.documentElement.className = os === "主机" ? "mode-host" : "mode-vm";
+                if (width > 0 && height > 0) {
+                    window.resizeTo(width, height);
+                    window.moveTo((screen.width - width) / 2, (screen.height - height) / 2);
+                }
+            } catch (error) {}
+        }());
+    </script>
     <HTA:APPLICATION
         id="hta"
         applicationName="Windows工具箱"
@@ -68,7 +103,7 @@ Maximize    最大化
         showInTaskbar="yes"
         singleInstance="yes"
         sysMenu="yes"
-        version="4.4.4"
+        version="4.4.5"
         windowState="normal"
     >
     <style>
@@ -419,6 +454,30 @@ Maximize    最大化
             background-color: #c82333;
         }
 
+        /* 首次绘制前按配置的系统类型显示，避免先闪出另一模式的界面。 */
+        html.mode-host #nav1, html.mode-host #nav2,
+        html.mode-host #section1, html.mode-host #section2, html.mode-host #section4, html.mode-host #section5,
+        html.mode-host #update-idm, html.mode-host #update-fdm, html.mode-host #update-tor-browser,
+        html.mode-host #update-tor, html.mode-host #update-firefox, html.mode-host #simproxy,
+        html.mode-host #update-v2rayN, html.mode-host #update-xray, html.mode-host #update-v2ray,
+        html.mode-host #update-naive, html.mode-host #update-gost, html.mode-host #update-geph,
+        html.mode-host #update-psiphon, html.mode-host #update-freegate, html.mode-host #update-wj,
+        html.mode-host #update-vpngate, html.mode-host #update-ssh, html.mode-host #update-sing-box,
+        html.mode-host #update-throne, html.mode-host #update-hysteria, html.mode-host #update-mihomo,
+        html.mode-host #move4, html.mode-host #cloudflareST-ip, html.mode-host #file-move-vbox,
+        html.mode-host #file-move-vm, html.mode-host #clean-virtual-diskspace-v, html.mode-host #clear-idm-time {
+            display: none;
+        }
+        html.mode-host #nav3 { background-color: #545b62; }
+        html.mode-host #section3 { display: block; }
+        html.mode-vm #nav1 { background-color: #28a745; }
+        html.mode-vm #section2, html.mode-vm #section3, html.mode-vm #section4, html.mode-vm #section5,
+        html.mode-vm #update-vbox, html.mode-vm #update-vmware, html.mode-vm #update-vpngate,
+        html.mode-vm #update-ssh, html.mode-vm #change-mac-and-computer-name, html.mode-vm #change-datetime,
+        html.mode-vm #deep-freeze-service, html.mode-vm #clean-virtual-diskspace-z {
+            display: none;
+        }
+        html.mode-vm #section1 { display: block; }
     </style>
 </head>
 <body class="dark-theme">
@@ -426,6 +485,9 @@ Maximize    最大化
     <header class="container">
         <!-- 系统类型 -->
         <div id="os"></div>
+        <script language="JavaScript">
+            if (window.__initialOs) { document.getElementById("os").innerHTML = window.__initialOs; }
+        </script>
         <div id="version"></div>
         <div class="switcher">
             <span>主题：</span>
