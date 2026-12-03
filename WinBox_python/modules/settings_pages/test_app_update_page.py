@@ -8,7 +8,7 @@ from configparser import ConfigParser
 from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtCore import QObject, QCoreApplication, QEvent
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
 from modules.app_update_services.manifest import Release
 from modules.desktop_shell.app_update_presenter import AppUpdatePresenter
 from modules.settings_pages.app_update_page import AppUpdatePage
@@ -107,6 +107,35 @@ class UpdatePageTests(unittest.TestCase):
             self.assertIsNone(self.presenter.release)
         self.presenter.checker.test_code=original
 
+    def test_test_code_visibility_toggle(self):
+        self.assertEqual(self.page.test_code_input.echoMode(),QLineEdit.Password)
+        self.assertEqual(self.page.test_code_visibility_button.text(),"显示")
+        self.page.test_code_visibility_button.click()
+        self.assertEqual(self.page.test_code_input.echoMode(),QLineEdit.Normal)
+        self.assertEqual(self.page.test_code_visibility_button.text(),"隐藏")
+        self.page.test_code_visibility_button.click()
+        self.assertEqual(self.page.test_code_input.echoMode(),QLineEdit.Password)
+        self.assertEqual(self.page.test_code_visibility_button.text(),"显示")
+        self.page.test_code_visibility_button.click()
+        self.page.test_code_input.setText("fixture-code")
+        with patch.object(self.presenter,"set_test_code") as set_code:
+            self.page._leave_testing()
+            set_code.assert_called_once_with("",self.page)
+        self.assertEqual(self.page.test_code_input.echoMode(),QLineEdit.Password)
+        self.assertEqual(self.page.test_code_visibility_button.text(),"显示")
+        self.assertEqual(self.page.test_code_input.text(),"")
+
+    def test_update_action_rows_share_height_and_test_button_is_primary(self):
+        self.page.resize(880,560)
+        APP.processEvents()
+        self.assertEqual(self.page.update_card.height(),self.page.test_card.height())
+        self.assertEqual(self.page.test_code_button.objectName(),"settingsPrimaryButton")
+        self.assertEqual(self.page.test_code_button.objectName(),self.page.check_button.objectName())
+        check_top=self.page.check_button.mapTo(self.page,self.page.check_button.rect().topLeft()).y()
+        test_top=self.page.test_code_button.mapTo(self.page,self.page.test_code_button.rect().topLeft()).y()
+        leave_top=self.page.leave_test_button.mapTo(self.page,self.page.leave_test_button.rect().topLeft()).y()
+        self.assertEqual((test_top,leave_top),(check_top,check_top))
+
     def test_thin_blue_download_progress_bar(self):
         from modules.ui_scale_manager import UiScaleManager
         from modules.dialog_theme import task_progress_stylesheet
@@ -117,8 +146,12 @@ class UpdatePageTests(unittest.TestCase):
             self.assertEqual(self.page.progress_bar.height(),6)
             pixels=self.page.progress_bar.grab().toImage()
             self.assertEqual(pixels.pixelColor(pixels.width()//4,pixels.height()//2).name(),"#5ba0e0" if light else "#0078d4")
-        self.assertGreater(self.page.test_code_input.y(),self.page.notes.y())
-        self.assertGreater(self.page.test_code_input.y(),self.page.hint.y())
+        # 顶部改为左右两张卡片：内测码在右侧卡片，不再排在更新说明下方。
+        self.assertIs(self.page.test_card,self.page.test_code_input.parentWidget())
+        card_top=self.page.test_card.mapTo(self.page,self.page.test_card.rect().topLeft()).y()
+        notes_top=self.page.notes.mapTo(self.page,self.page.notes.rect().topLeft()).y()
+        self.assertLess(card_top,notes_top)
+        self.assertFalse(hasattr(self.page,"hint"))
 
     def test_error_host_mode_and_browser_failure(self):
         self.runtime.config.read_dict({"ui":{"host_mode":"true"}})

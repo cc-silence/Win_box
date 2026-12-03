@@ -352,6 +352,12 @@ QFrame#settingsContentPanel {
 	border-radius: 4px;
 }
 
+/* 滚动区通用 QWidget 底色也会命中卡片子控件，文字和纯容器必须透明才能露出卡片底色。 */
+QFrame#settingsContentPanel QLabel,
+QFrame#settingsContentPanel QWidget#settingsCardBody {
+	background-color: transparent;
+}
+
 QFrame#settingsContentPanel QScrollArea {
 	background-color: transparent;
 	border: none;
