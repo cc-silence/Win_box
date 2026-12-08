@@ -38,7 +38,11 @@ def confirm_script_run(item, parent=None):
         return True
     message = item.confirmation_message.strip()
     if not message:
-        MessageDialog("无法运行", "该脚本已开启运行前确认，但确认信息为空。请在编辑常用脚本中补充确认信息。", parent).exec()
+        dialog = MessageDialog("无法运行", "该脚本已开启运行前确认，但确认信息为空。请在编辑常用脚本中补充确认信息。", parent)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
         return False
     dialog = QuickSettingsConfirmationDialog(item.name, message, parent)
     try:

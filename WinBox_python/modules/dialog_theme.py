@@ -19,6 +19,8 @@ from modules.config_manager import BASE_DIR, THEMES_DIR
 
 # 主题和设置片段在运行期间视为静态资源。缓存只保存文件文本，缩放 QSS 仍由调用时动态附加。
 _THEME_TEXT_CACHE = {}
+# 仅保存下方四个内置图标的成功路径；与主题文本一样，运行期间资源位置不变。
+_LIGHT_ICON_URL_CACHE = {}
 
 
 def build_base_stylesheet(config_manager, light_theme=False, theme_name=None, scale_manager=None, *, themes_dir=None):
@@ -76,11 +78,19 @@ def replace_light_theme_qss_icons(stylesheet_text):
             ":/icons/images/icons/cil-caret-bottom.png",
             ":/icons/images/icons/cil-arrow-bottom.png",
         ):
-            icon_path = generate_dark_icon_file(
-                resource_path,
-                BASE_DIR / "images" / "icons" / "dark",
-            )
-            icon_url = str(Path(icon_path).resolve()).replace("\\", "/")
+            if f"url({resource_path})" not in stylesheet_text:
+                continue
+            icon_url = _LIGHT_ICON_URL_CACHE.get(resource_path)
+            if icon_url is None:
+                icon_path = generate_dark_icon_file(
+                    resource_path,
+                    BASE_DIR / "images" / "icons" / "dark",
+                )
+                # 资源尚未注册或转换失败时不缓存，后续调用仍可恢复。
+                if icon_path == resource_path:
+                    continue
+                icon_url = str(Path(icon_path).resolve()).replace("\\", "/")
+                _LIGHT_ICON_URL_CACHE[resource_path] = icon_url
             replacements[resource_path] = icon_url
     except Exception:
         return stylesheet_text

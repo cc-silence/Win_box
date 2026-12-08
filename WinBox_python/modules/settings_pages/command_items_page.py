@@ -9,6 +9,7 @@ from modules.config_services.command_items_manager import CommandItem, CommandIt
 from modules.common_widgets.common_dialogs import ConfirmDialog
 from modules.dialog_theme import create_themed_menu, detect_light_theme
 from modules.settings_pages.command_item_dialog import CommandItemDialog
+from modules.settings_pages.dialog_lifetime import temporary_dialog
 from modules.settings_pages.launcher_list_workspace import build_launcher_list_workspace
 from modules.settings_pages.quick_settings_page import QuickSettingsGridWidget
 from modules.settings_pages.quick_settings_separator_dialog import QuickSettingsSeparatorDialog
@@ -67,9 +68,9 @@ def _load_command_items_data(window):
 
 def _add_command_item(window, separator_id=None):
     """打开命令编辑弹窗，保存后追加到指定分组。"""
-    dialog = CommandItemDialog(window)
-    dialog.saved.connect(lambda item: _on_command_item_added(window, item, separator_id))
-    dialog.exec()
+    with temporary_dialog(CommandItemDialog(window)) as dialog:
+        dialog.saved.connect(lambda item: _on_command_item_added(window, item, separator_id))
+        dialog.exec()
 
 
 def _on_command_item_added(window, item, separator_id):
@@ -80,9 +81,9 @@ def _on_command_item_added(window, item, separator_id):
 
 def _add_command_separator(window):
     """创建命令列表分隔符，空名称代表纯横线。"""
-    dialog = QuickSettingsSeparatorDialog(window)
-    dialog.saved.connect(lambda name: _on_command_separator_added(window, name))
-    dialog.exec()
+    with temporary_dialog(QuickSettingsSeparatorDialog(window)) as dialog:
+        dialog.saved.connect(lambda name: _on_command_separator_added(window, name))
+        dialog.exec()
 
 
 def _on_command_separator_added(window, name):
@@ -99,13 +100,13 @@ def _edit_command_item(window, item_id):
     if item is None:
         return
     if item.is_separator:
-        dialog = QuickSettingsSeparatorDialog(window, item.name)
-        dialog.saved.connect(lambda name: _update_command_separator(window, item, name))
-        dialog.exec()
+        with temporary_dialog(QuickSettingsSeparatorDialog(window, item.name)) as dialog:
+            dialog.saved.connect(lambda name: _update_command_separator(window, item, name))
+            dialog.exec()
         return
-    dialog = CommandItemDialog(window, item)
-    dialog.saved.connect(lambda updated: _update_command_item(window, updated))
-    dialog.exec()
+    with temporary_dialog(CommandItemDialog(window, item)) as dialog:
+        dialog.saved.connect(lambda updated: _update_command_item(window, updated))
+        dialog.exec()
 
 
 def _update_command_item(window, item):
@@ -127,9 +128,10 @@ def _delete_command_item(window, item_id):
     if item is None:
         return
     message = "确定要删除这个命令分隔符吗？" if item.is_separator else "确定要删除这个常用命令吗？"
-    if ConfirmDialog("确认删除", message, window).exec() == ConfirmDialog.Accepted:
-        window._command_items_manager.delete_item(item_id)
-        _load_command_items_data(window)
+    with temporary_dialog(ConfirmDialog("确认删除", message, window)) as dialog:
+        if dialog.exec() == ConfirmDialog.Accepted:
+            window._command_items_manager.delete_item(item_id)
+            _load_command_items_data(window)
 
 
 def _reorder_command_items(window, ordered_ids):
@@ -157,24 +159,24 @@ def _show_command_context_menu(window, item_id, global_pos):
     item = next((entry for entry in window._command_items_manager.get_items() if entry.id == item_id), None)
     if item is None:
         return
-    menu = create_themed_menu(window, detect_light_theme(window))
-    edit_action = menu.addAction("重命名" if item.is_separator else "编辑")
-    delete_action = menu.addAction("删除")
-    export_action = None
-    if not item.is_separator:
+    with temporary_dialog(create_themed_menu(window, detect_light_theme(window))) as menu:
+        edit_action = menu.addAction("重命名" if item.is_separator else "编辑")
+        delete_action = menu.addAction("删除")
+        export_action = None
+        if not item.is_separator:
+            menu.addSeparator()
+            export_action = menu.addAction("导出该常用命令预设")
         menu.addSeparator()
-        export_action = menu.addAction("导出该常用命令预设")
-    menu.addSeparator()
-    up_action = menu.addAction("上移")
-    down_action = menu.addAction("下移")
-    action = menu.exec(global_pos)
-    if action == edit_action:
-        _edit_command_item(window, item_id)
-    elif action == delete_action:
-        _delete_command_item(window, item_id)
-    elif action == export_action:
-        window._export_command_item(item.to_dict())
-    elif action == up_action:
-        _move_command_item(window, item_id, -1)
-    elif action == down_action:
-        _move_command_item(window, item_id, 1)
+        up_action = menu.addAction("上移")
+        down_action = menu.addAction("下移")
+        action = menu.exec(global_pos)
+        if action == edit_action:
+            _edit_command_item(window, item_id)
+        elif action == delete_action:
+            _delete_command_item(window, item_id)
+        elif export_action is not None and action == export_action:
+            window._export_command_item(item.to_dict())
+        elif action == up_action:
+            _move_command_item(window, item_id, -1)
+        elif action == down_action:
+            _move_command_item(window, item_id, 1)

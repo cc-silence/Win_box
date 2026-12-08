@@ -63,6 +63,7 @@ def _base_row_data(record, ready_status, no_plan_status):
         "package_path": record.package_path,
         "packages": record.packages,
         "package_count": record.package_count,
+        "package_mtimes": record.package_mtimes,
         "has_update_plan": record.has_update_plan,
         "status": ready_status if record.has_update_plan else no_plan_status,
     }

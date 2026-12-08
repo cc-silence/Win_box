@@ -161,7 +161,5 @@ class DownloadSignatureController(QObject):
         self._refresh(row)
 
     def _refresh(self, row):
-        """只刷新本行状态单元格，复用当前主题样式。"""
-        index = self._page._row_for_data(row)
-        if index is not None:
-            self._page.table.setCellWidget(index, 6, self._page._build_status_widget(row))
+        """按行可见性刷新状态，隐藏行保留验签结果供展开时显示。"""
+        self._page._row_builder.refresh_status_widget(row)

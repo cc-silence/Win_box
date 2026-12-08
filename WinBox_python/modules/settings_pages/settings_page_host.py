@@ -33,6 +33,8 @@ class SettingsPageHost(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
 
         self.settings_window = SettingsWindow(main_window, embedded=True)
+        # 控制窗口仍以主窗口为 Qt 父级；嵌入页被模式切换替换时也必须释放它。
+        self.destroyed.connect(self.settings_window.deleteLater)
         self.settings_window.title_bar.hide()
         self.settings_window.size_grip.hide()
 

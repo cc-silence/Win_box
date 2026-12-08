@@ -110,9 +110,13 @@ class RenameRuleEditor(QFrame):
             default=default_name,
             placeholder="请输入新文件名（仅文件名，不含路径）",
         )
-        if dialog.exec() != self.text_input_dialog_cls.Accepted:
-            return
-        new_name = dialog.result_text
+        try:
+            if dialog.exec() != self.text_input_dialog_cls.Accepted:
+                return
+            new_name = dialog.result_text
+        finally:
+            # 结果先读入普通字符串，再释放本次操作独占的输入弹窗。
+            dialog.deleteLater()
         if not new_name:
             return
         existing = self.text_edit.toPlainText().strip()
@@ -128,7 +132,10 @@ class RenameRuleEditor(QFrame):
         menu.addAction(APP_DIR_TOKEN, lambda: self._insert_token(APP_DIR_TOKEN))
         menu.addAction(USER_DOWNLOADS_TOKEN, lambda: self._insert_token(USER_DOWNLOADS_TOKEN))
         menu.addAction(USER_HOME_TOKEN, lambda: self._insert_token(USER_HOME_TOKEN))
-        menu.exec(self.text_edit.mapToGlobal(pos))
+        try:
+            menu.exec(self.text_edit.mapToGlobal(pos))
+        finally:
+            menu.deleteLater()
 
     def _insert_token(self, token):
         """在 QTextEdit 光标位置插入令牌。"""

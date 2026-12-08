@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from modules.config_manager import DownloadConfigManager
@@ -19,6 +19,7 @@ from modules.platform_services.system_architecture import (
     preferred_download_architecture,
 )
 from modules.update_services.update_settings_manager import UpdateSettingsManager
+from modules.update_services.update_scan_input import UpdateScanInput
 from modules.update_services.windows_update_package_metadata import (
     is_windows_monthly_update,
     external_windows_package_candidate,
@@ -42,6 +43,7 @@ class UpdateScanRecord:
     position_ids: list[str]
     has_update_plan: bool
     renamed_dir: bool
+    package_mtimes: dict[Path, float] = field(default_factory=dict)
 
 
 class UpdatePackageScanner:
@@ -53,10 +55,13 @@ class UpdatePackageScanner:
     副作用：构造函数不读写文件。
     """
 
-    def __init__(self, download_manager=None, software_manager=None, update_settings_manager=None):
-        self.download_manager = download_manager or DownloadConfigManager()
-        self.software_manager = software_manager or SoftwareItemsConfigManager()
-        self.update_settings_manager = update_settings_manager or UpdateSettingsManager()
+    def __init__(self, download_manager=None, software_manager=None, update_settings_manager=None, *, scan_input: UpdateScanInput | None = None):
+        self._scan_input = scan_input
+        self._cancel_check = None
+        # 快照路径不构造业务 manager，防止后台意外加载或迁移真实配置。
+        self.download_manager = None if scan_input is not None else (download_manager or DownloadConfigManager())
+        self.software_manager = None if scan_input is not None else (software_manager or SoftwareItemsConfigManager())
+        self.update_settings_manager = None if scan_input is not None else (update_settings_manager or UpdateSettingsManager())
         self.skipped_incomplete_downloads = []
         self.skipped_unverified_windows_packages = []
         self.external_windows_packages = []
@@ -97,18 +102,40 @@ class UpdatePackageScanner:
                 messages.append({"status": "created", "name": name, "directory": directory, "renamed": renamed, "safe_name": safe_name})
         return messages
 
-    def scan(self):
-        """扫描所有启用软件目录，返回有更新包的软件记录。"""
-        root = self.download_root()
-        extensions = set(self.update_settings_manager.package_extensions())
-        default_position = self.update_settings_manager.default_position_id()
-        system_arch = current_system_architecture()
+    def scan(self, *, cancel_check=None):
+        """同步返回扫描记录；可选检查回调用于取消和期限，不改变默认下载扫描行为。
+
+        回调应通过异常停止扫描。检查位于目录、包和阶段边界；正在阻塞的单次文件
+        操作及共享清单读取不能被抢占，返回后才响应取消或超时。
+        """
+        self._cancel_check = cancel_check
+        try:
+            self._checkpoint()
+            return self._scan_packages()
+        finally:
+            self._cancel_check = None
+
+    def _checkpoint(self):
+        """调用可选协作检查；普通同步调用不设置期限或取消条件。"""
+        callback = getattr(self, '_cancel_check', None)
+        if callback is not None:
+            callback()
+
+    def _scan_packages(self):
+        snapshot = self._scan_input
+        root = snapshot.download_root if snapshot is not None else self.download_root()
+        extensions = set(snapshot.extensions if snapshot is not None else self.update_settings_manager.package_extensions())
+        default_position = snapshot.default_position if snapshot is not None else self.update_settings_manager.default_position_id()
+        system_arch = snapshot.system_arch if snapshot is not None else current_system_architecture()
         records = []
         self.skipped_incomplete_downloads = []
         self.skipped_unverified_windows_packages = []
         self.external_windows_packages = []
         self.invalid_download_locations = []
-        for node in self.enabled_software_items():
+        items = snapshot.items if snapshot is not None else self.enabled_software_items()
+        for item in items:
+            self._checkpoint()
+            node = item.node if snapshot is not None else item
             name = node.get("name", "")
             safe_name, renamed = safe_software_dir_name(name)
             location = node.get("download_location")
@@ -127,14 +154,23 @@ class UpdatePackageScanner:
                 })
                 continue
             packages = self._find_packages(directory, extensions)
+            self._checkpoint()
             packages = filter_companion_packages(directory, packages)
+            self._checkpoint()
             packages = filter_incomplete_multi_download_primaries(directory, packages)
+            self._checkpoint()
             packages = self._filter_windows_update_packages(node, packages)
             if not packages:
                 continue
-            update_config = self.software_manager.normalize_update_config(node.get("update", {}))
+            has_update_plan = item.has_update_plan if snapshot is not None else (
+                self.software_manager.normalize_update_config(node.get("update", {})).get("strategy", "download_only") != "download_only"
+            )
             # 按架构 + 修改时间排序，架构匹配的优先排在前面
-            sorted_packages = self._sort_packages_by_arch(packages, node.get("architectures", {}), system_arch)
+            package_mtimes = {}
+            sorted_packages = self._sort_packages_by_arch(
+                packages, node.get("architectures", {}), system_arch,
+                cancel_check=self._checkpoint, package_mtimes=package_mtimes,
+            )
             selected = sorted_packages[0]
             # 只看用户在更新方案里显式勾选的位置；从未保存过位置的老配置才用默认位置，
             # 保证“没勾选就不在该标签显示”，而不是回退到默认标签造成误显示。
@@ -152,9 +188,11 @@ class UpdatePackageScanner:
                 packages=sorted_packages,
                 package_count=len(packages),
                 position_ids=position_ids,
-                has_update_plan=update_config.get("strategy", "download_only") != "download_only",
+                has_update_plan=has_update_plan,
                 renamed_dir=renamed,
+                package_mtimes=package_mtimes,
             ))
+        self._checkpoint()
         return records
 
     def scan_completed_packages(self, software_directories):
@@ -202,6 +240,7 @@ class UpdatePackageScanner:
             return []
         verified = []
         for package in packages:
+            self._checkpoint()
             if read_catalog_metadata(package, expected_target) is not None:
                 verified.append(package)
                 continue
@@ -246,7 +285,7 @@ class UpdatePackageScanner:
         return 3 if is_x86_name else 1
 
     @classmethod
-    def _sort_packages_by_arch(cls, packages, architectures, system_arch):
+    def _sort_packages_by_arch(cls, packages, architectures, system_arch, *, cancel_check=None, package_mtimes=None):
         """按架构匹配程度 + 修改时间排序，返回排序后的列表。
 
         主要作用：把目录中多个安装包按最合适当前系统的顺序排列（架构匹配的
@@ -256,16 +295,24 @@ class UpdatePackageScanner:
         返回值：排序后的 Path 列表。
         """
         def sort_key(p: Path):
+            if cancel_check is not None:
+                cancel_check()
             score = cls._arch_score(p.name, architectures, system_arch)
             mtime = p.stat().st_mtime
+            if package_mtimes is not None:
+                package_mtimes[p] = mtime
+            if cancel_check is not None:
+                cancel_check()
             return (-score, -mtime)  # 分数高优先，分数相同最新优先
         return sorted(packages, key=sort_key)
 
     def _find_packages(self, directory, extensions):
+        self._checkpoint()
         if not directory.is_dir():
             return []
         result = []
         for path in directory.iterdir():
+            self._checkpoint()
             if not path.is_file():
                 continue
             suffix = path.suffix.lower()
@@ -304,10 +351,15 @@ class UpdatePackageScanner:
         说明：aria2 下载未完成时会留下同名 ``.aria2`` 控制文件。即使半成品安装包
         已经存在，也不能进入更新页执行安装或覆盖，否则可能用损坏文件更新软件。
         """
+        self._checkpoint()
         if not directory.is_dir():
             return False
         try:
-            return any(path.is_file() and path.name.lower().endswith(".aria2") for path in directory.iterdir())
+            for path in directory.iterdir():
+                self._checkpoint()
+                if path.is_file() and path.name.lower().endswith(".aria2"):
+                    return True
+            return False
         except OSError:
             return False
 

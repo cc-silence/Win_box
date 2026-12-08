@@ -18,25 +18,27 @@ from modules.icon_utils import get_theme_icon
 from modules.main_pages.base_page_styles import context_menu_stylesheet, create_themed_menu
 
 
-def install_update_package_cells(page, row_data):
+def install_update_package_cells(page, row_data, *, with_widgets=True):
     """安装更新包文件名和文件时间单元格。
 
-    参数：page 是 SoftwareUpdatePage 实例；row_data 是当前更新包行数据。
+    参数：page 是更新页；row_data 是行数据；with_widgets 为 False 时仅填充文本。
     返回值：无。
     副作用：会更新表格第 2、3 列；多包菜单选择后会同步 row_data["package_path"]。
     """
     table = row_data.get("table")
     row = row_data.get("row")
-    packages = row_data.get("packages", [])
-    package_count = row_data.get("package_count", 0)
-
-    if package_count > 1 and len(packages) > 1:
-        _install_multi_package_cell(page, table, row, row_data, packages)
-        return
-
     package_path = Path(row_data.get("package_path", ""))
     _set_center_item(table, row, 1, package_path.name, tooltip=package_path.name)
-    _set_package_time_item(table, row, package_path)
+    _set_package_time_item(table, row, package_path, row_data.get('package_mtimes'))
+    if with_widgets:
+        install_update_package_control(page, row_data)
+
+
+def install_update_package_control(page, row_data):
+    """只创建多包选择控件；文本和时间已在登记行时填好，不重复访问文件。"""
+    packages = row_data.get('packages', [])
+    if row_data.get('package_count', 0) > 1 and len(packages) > 1:
+        _install_multi_package_cell(page, row_data['table'], row_data['row'], row_data, packages)
 
 
 def _install_multi_package_cell(page, table, row, row_data, packages):
@@ -47,7 +49,9 @@ def _install_multi_package_cell(page, table, row, row_data, packages):
     副作用：用户从菜单选择文件后，会更新 row_data["package_path"] 和文件时间列。
     """
     current_name = Path(row_data.get("package_path", "")).name
-    menu = create_themed_menu(page, page.light_theme)
+    container = QWidget()
+    # 菜单与单元格一起释放；若挂在常驻页面上，每次扫描都会留下旧菜单和整行闭包。
+    menu = create_themed_menu(container, page.light_theme)
     # 这个菜单会挂在表格单元格按钮上长期存在；主题切换后，弹出前必须重新套当前主题 QSS。
     menu.aboutToShow.connect(lambda target_menu=menu, target_page=page: target_menu.setStyleSheet(context_menu_stylesheet(target_page.light_theme)))
     action_group = QActionGroup(menu)
@@ -60,7 +64,6 @@ def _install_multi_package_cell(page, table, row, row_data, packages):
         act.setChecked(p.name == current_name)
         action_group.addAction(act)
 
-    container = QWidget()
     layout = QHBoxLayout(container)
     layout.setContentsMargins(4, 2, 4, 2)
     layout.setSpacing(4)
@@ -90,9 +93,6 @@ def _install_multi_package_cell(page, table, row, row_data, packages):
     layout.addWidget(arrow_btn, 0)
     table.setCellWidget(row, 1, container)
 
-    package_path = Path(row_data.get("package_path", ""))
-    _set_package_time_item(table, row, package_path)
-
     def _on_pkg_chosen(action, rd=row_data, lbl=name_label, tbl=table, rw=row, target_page=page):
         pkg_str = action.data()
         if not pkg_str or pkg_str == rd.get("package_path"):
@@ -101,7 +101,11 @@ def _install_multi_package_cell(page, table, row, row_data, packages):
         rd["package_path"] = pkg_str
         lbl.setText(action.text())
         lbl.setToolTip(action.text())
-        _set_package_time_item(tbl, rw, Path(pkg_str))
+        _set_center_item(tbl, rw, 1, action.text(), tooltip=action.text())
+        chosen_path = Path(pkg_str)
+        mtime = _set_package_time_item(tbl, rw, chosen_path)
+        if 'package_mtimes' in rd:
+            rd['package_mtimes'][chosen_path] = mtime
         # 切换更新包时把状态栏重置为就绪，不保留上一次更新的"成功/失败"显示
         if rd.get("status") not in ("ready", "no_plan"):
             rd["status"] = "ready"
@@ -110,17 +114,24 @@ def _install_multi_package_cell(page, table, row, row_data, packages):
     menu.triggered.connect(_on_pkg_chosen)
 
 
-def _set_package_time_item(table, row, package_path):
+def _set_package_time_item(table, row, package_path, package_mtimes=None):
     """设置更新包文件时间列。
 
-    参数：table/row 定位表格行；package_path 是更新包路径。
-    返回值：无。
+    参数：table/row 定位表格行；package_mtimes 可提供扫描时已读取的文件时间。
+    返回值：本次显示的文件修改时间，读取失败时为 0。
     副作用：只更新第 3 列文本；文件不存在时显示 --。
     """
-    mtime = package_path.stat().st_mtime if package_path.exists() else 0
+    if package_mtimes is not None and package_path in package_mtimes:
+        mtime = package_mtimes[package_path]
+    else:
+        try:
+            mtime = package_path.stat().st_mtime
+        except OSError:
+            mtime = 0
     time_text = datetime.fromtimestamp(mtime).strftime("%m-%d %H:%M") if mtime else "--"
     # 直接替换 item，避免旧 item 的状态或绘制缓存导致切换后显示不刷新。
     _set_center_item(table, row, 2, time_text)
+    return mtime
 
 
 def _set_center_item(table, row, column, text, tooltip=""):

@@ -47,6 +47,7 @@ from .config_services.proxy_config_manager import ProxyConfigManager
 from .feature_policy import CAPABILITY_NETWORK_DOWNLOAD, FeaturePolicy
 from .update_services.update_settings_manager import UpdateSettingsManager
 from .settings_pages.folder_dialogs import ConfirmDialog, MessageDialog
+from .settings_pages.dialog_lifetime import temporary_dialog
 from .config_services.software_item_tree import (
     collect_errors,
     prepare_software_items_tree,
@@ -256,7 +257,8 @@ class SettingsWindow(FramelessDialog):
         返回值：无。
         副作用：只显示项目统一风格弹窗，不修改配置或界面状态。
         """
-        MessageDialog(title, message, self._visible_dialog_parent(parent)).exec()
+        with temporary_dialog(MessageDialog(title, message, self._visible_dialog_parent(parent))) as dialog:
+            dialog.exec()
 
     def _confirm_dialog(self, parent, title, message):
         """给配置导入导出服务使用的确认弹窗回调。
@@ -265,7 +267,8 @@ class SettingsWindow(FramelessDialog):
         返回值：用户点击确定返回 True，否则返回 False。
         副作用：只显示项目统一风格确认弹窗，不修改配置或界面状态。
         """
-        return ConfirmDialog(title, message, self._visible_dialog_parent(parent)).exec() == ConfirmDialog.Accepted
+        with temporary_dialog(ConfirmDialog(title, message, self._visible_dialog_parent(parent))) as dialog:
+            return dialog.exec() == ConfirmDialog.Accepted
 
     def _ask_shortcut_files_mode(self, parent):
         """给用户配置导入服务使用的常用文件导入方式弹窗回调。
@@ -277,51 +280,51 @@ class SettingsWindow(FramelessDialog):
         from .settings_pages.folder_dialogs import MessageDialog
 
         target = self._visible_dialog_parent(parent)
-        dialog = MessageDialog(
+        with temporary_dialog(MessageDialog(
             "常用文件导入方式",
             "常用文件列表需要选择导入方式：\n\n"
             "「合并」：同名项目替换内容，不同名项目保留并追加。\n"
             "「替换」：直接覆盖当前常用文件列表。",
             target,
-        )
-        merge_btn = QPushButton("合并")
-        merge_btn.setObjectName("settingsMergeButton")
-        replace_btn = QPushButton("替换")
-        replace_btn.setObjectName("settingsSecondaryButton")
-        cancel_btn = QPushButton("取消")
-        cancel_btn.setObjectName("settingsSecondaryButton")
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-        btn_layout.addWidget(merge_btn)
-        btn_layout.addWidget(replace_btn)
-        btn_layout.addWidget(cancel_btn)
+        )) as dialog:
+            merge_btn = QPushButton("合并")
+            merge_btn.setObjectName("settingsMergeButton")
+            replace_btn = QPushButton("替换")
+            replace_btn.setObjectName("settingsSecondaryButton")
+            cancel_btn = QPushButton("取消")
+            cancel_btn.setObjectName("settingsSecondaryButton")
+            btn_layout = QHBoxLayout()
+            btn_layout.addStretch()
+            btn_layout.addWidget(merge_btn)
+            btn_layout.addWidget(replace_btn)
+            btn_layout.addWidget(cancel_btn)
 
-        if hasattr(dialog, 'button_layout') and dialog.button_layout is not None:
-            while dialog.button_layout.count():
-                item = dialog.button_layout.takeAt(0)
-                if item.widget():
-                    item.widget().hide()
-            dialog.button_layout.addLayout(btn_layout)
+            if hasattr(dialog, 'button_layout') and dialog.button_layout is not None:
+                while dialog.button_layout.count():
+                    item = dialog.button_layout.takeAt(0)
+                    if item.widget():
+                        item.widget().hide()
+                dialog.button_layout.addLayout(btn_layout)
 
-        result = {"mode": None}
+            result = {"mode": None}
 
-        def on_replace():
-            result["mode"] = "replace"
-            dialog.accept()
+            def on_replace():
+                result["mode"] = "replace"
+                dialog.accept()
 
-        def on_merge():
-            result["mode"] = "merge"
-            dialog.accept()
+            def on_merge():
+                result["mode"] = "merge"
+                dialog.accept()
 
-        def on_cancel():
-            dialog.reject()
+            def on_cancel():
+                dialog.reject()
 
-        replace_btn.clicked.connect(on_replace)
-        merge_btn.clicked.connect(on_merge)
-        cancel_btn.clicked.connect(on_cancel)
+            replace_btn.clicked.connect(on_replace)
+            merge_btn.clicked.connect(on_merge)
+            cancel_btn.clicked.connect(on_cancel)
 
-        if dialog.exec():
-            return result["mode"]
+            if dialog.exec():
+                return result["mode"]
         return None
 
     def _visible_dialog_parent(self, parent):
@@ -966,7 +969,7 @@ class SettingsWindow(FramelessDialog):
             self._quick_settings_manager.save(result["config"])
         except OSError as error:
             transaction.rollback()
-            MessageDialog("导入失败", f"无法保存合并后的常用脚本列表：{error}", self).exec()
+            self._show_message_dialog(self, "导入失败", f"无法保存合并后的常用脚本列表：{error}")
             return
         self._track_import_resource_transaction(transaction)
         self._quick_settings_grid.set_items(self._quick_settings_manager.get_items())
@@ -984,7 +987,7 @@ class SettingsWindow(FramelessDialog):
                 self._quick_settings_manager.save(config)
             except (OSError, ValueError) as error:
                 transaction.rollback()
-                MessageDialog("导入失败", f"无法保存合并后的常用脚本预设：{error}", self).exec()
+                self._show_message_dialog(self, "导入失败", f"无法保存合并后的常用脚本预设：{error}")
                 return
             self._track_import_resource_transaction(transaction)
             self._quick_settings_grid.set_items(self._quick_settings_manager.get_items())
@@ -1011,7 +1014,7 @@ class SettingsWindow(FramelessDialog):
             self.shortcut_files_manager.save(result["config"])
         except (OSError, TypeError, ValueError) as error:
             result["resource_transaction"].rollback()
-            MessageDialog("导入失败", f"无法保存常用文件列表：{error}", self).exec()
+            self._show_message_dialog(self, "导入失败", f"无法保存常用文件列表：{error}")
             return
         self._track_import_resource_transaction(result["resource_transaction"])
         self._shortcut_files_open_group_id = ""
@@ -1027,7 +1030,7 @@ class SettingsWindow(FramelessDialog):
             self._command_items_manager.save(result["config"])
         except (OSError, TypeError, ValueError) as error:
             result["resource_transaction"].rollback()
-            MessageDialog("导入失败", f"常用命令列表包含无效条目：{error}", self).exec()
+            self._show_message_dialog(self, "导入失败", f"常用命令列表包含无效条目：{error}")
             return
         self._track_import_resource_transaction(result["resource_transaction"])
         self._command_items_grid.set_items(self._command_items_manager.get_items())
@@ -1045,7 +1048,7 @@ class SettingsWindow(FramelessDialog):
                 self._command_items_manager.save(config)
             except (OSError, ValueError) as error:
                 transaction.rollback()
-                MessageDialog("导入失败", f"无法保存合并后的常用命令预设：{error}", self).exec()
+                self._show_message_dialog(self, "导入失败", f"无法保存合并后的常用命令预设：{error}")
                 return
             self._track_import_resource_transaction(transaction)
             self._command_items_grid.set_items(self._command_items_manager.get_items())
@@ -1148,11 +1151,11 @@ class SettingsWindow(FramelessDialog):
         from modules.platform_services.windows_shortcuts import create_winbox_shortcut
         result = create_winbox_shortcut()
         if result["exists"]:
-            MessageDialog("提示", f"桌面已存在 WinBox 快捷方式：\n{result['path']}", self).exec()
+            self._show_message_dialog(self, "提示", f"桌面已存在 WinBox 快捷方式：\n{result['path']}")
         elif result["success"]:
-            MessageDialog("完成", f"已在桌面创建 WinBox 快捷方式：\n{result['path']}", self).exec()
+            self._show_message_dialog(self, "完成", f"已在桌面创建 WinBox 快捷方式：\n{result['path']}")
         else:
-            MessageDialog("失败", result["error"] or "创建快捷方式失败，请手动检查权限或路径。", self).exec()
+            self._show_message_dialog(self, "失败", result["error"] or "创建快捷方式失败，请手动检查权限或路径。")
 
     def _remove_startup_firewall_rules(self):
         """确认后在后台删除 WinBox 启动联网组件的持久防火墙规则。
@@ -1167,8 +1170,9 @@ class SettingsWindow(FramelessDialog):
             "删除后这些组件可能无法联网。重启 WinBox 并同意管理员授权后，启动审计会重新创建规则。\n"
             "不会删除更新软件或手动添加的防火墙规则。"
         )
-        dialog = ConfirmDialog("删除 WinBox 防火墙规则", message, self, yes_text="删除规则", no_text="取消")
-        if dialog.exec() != ConfirmDialog.Accepted:
+        with temporary_dialog(ConfirmDialog("删除 WinBox 防火墙规则", message, self, yes_text="删除规则", no_text="取消")) as dialog:
+            confirmed = dialog.exec() == ConfirmDialog.Accepted
+        if not confirmed:
             return
         self.remove_startup_firewall_rules_btn.setEnabled(False)
         self.remove_startup_firewall_rules_btn.setText("正在删除……")
@@ -1207,24 +1211,24 @@ class SettingsWindow(FramelessDialog):
         self.remove_startup_firewall_rules_btn.setEnabled(True)
         text = "\n".join(str(message) for message in messages if str(message).strip())
         if success:
-            MessageDialog("防火墙规则已处理", text or "未找到需要删除的 WinBox 防火墙规则。", self).exec()
+            self._show_message_dialog(self, "防火墙规则已处理", text or "未找到需要删除的 WinBox 防火墙规则。")
         else:
-            MessageDialog("删除防火墙规则失败", text or "请检查管理员权限和 Windows 防火墙策略。", self).exec()
+            self._show_message_dialog(self, "删除防火墙规则失败", text or "请检查管理员权限和 Windows 防火墙策略。")
 
     def show_software_script_in_explorer(self, item_data):
         # Windows 下用 explorer /select 精确选中获取下载链接脚本。
         # 其他系统先退化为打开脚本所在文件夹，避免把 Windows 专用行为散落到树控件里。
         script_text = str(item_data.get("script") or "").strip()
         if not script_text:
-            MessageDialog("提示", "这个下载项还没有设置获取下载链接脚本。请先编辑下载项并选择脚本。", self).exec()
+            self._show_message_dialog(self, "提示", "这个下载项还没有设置获取下载链接脚本。请先编辑下载项并选择脚本。")
             return
         script_path = self.software_items_manager.resolve_path(script_text)
         if not script_path.is_file():
-            MessageDialog(
+            self._show_message_dialog(
+                self,
                 "提示",
                 f"获取下载链接脚本不存在：\n{script_path}\n\n请检查脚本是否被移动、删除，或重新编辑下载项选择正确脚本。",
-                self,
-            ).exec()
+            )
             return
         if sys.platform.startswith("win"):
             subprocess.Popen(["explorer.exe", f"/select,{script_path}"])
@@ -1241,7 +1245,7 @@ class SettingsWindow(FramelessDialog):
         hotkey_enabled = self.launcher_hotkey_enabled.isChecked()
         hotkey_sequence = self.launcher_hotkey_edit.keySequence()
         if hotkey_enabled and (hotkey_sequence.count() != 1 or hotkey_sequence[0] == 0):
-            MessageDialog("无法保存快捷键", "快捷命令弹窗快捷键必须是一组非空组合键，例如 Alt+Shift+F。", self).exec()
+            self._show_message_dialog(self, "无法保存快捷键", "快捷命令弹窗快捷键必须是一组非空组合键，例如 Alt+Shift+F。")
             return
         if hotkey_enabled:
             self.config["launcher"]["hotkey"] = hotkey_sequence.toString(QKeySequence.PortableText)
@@ -1283,7 +1287,7 @@ class SettingsWindow(FramelessDialog):
                 dialog_text += "\n".join(f"• {err}" for err in visible_errors)
                 if len(errors) > len(visible_errors):
                     dialog_text += f"\n\n还有 {len(errors) - len(visible_errors)} 个问题未显示，请先修正上面的项目后再保存。"
-                MessageDialog("提示", dialog_text, self).exec()
+                self._show_message_dialog(self, "提示", dialog_text)
                 return
             prepared_software_items = prepare_software_items_tree(
                 current_software_items,
@@ -1296,7 +1300,7 @@ class SettingsWindow(FramelessDialog):
             try:
                 proxy_changed = bool(self._proxy_save_fn())
             except (OSError, ValueError) as error:
-                MessageDialog("无法保存代理", str(error), self).exec()
+                self._show_message_dialog(self, "无法保存代理", str(error))
                 return
         # 按 section 细分全局设置变更，避免无关 section 触发信号和刷新。
         ui_changed = self.config["ui"] != self._edit_snapshot["config"]["ui"]

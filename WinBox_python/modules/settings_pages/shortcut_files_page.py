@@ -1,5 +1,6 @@
 """快捷命令设置中的常用文件列表子页。"""
 
+from itertools import islice
 from pathlib import Path
 
 from PySide6.QtGui import QIcon
@@ -10,6 +11,7 @@ from modules.config_services.shortcut_files_manager import ShortcutFileItem, Sho
 from modules.dialog_theme import create_themed_menu, detect_light_theme
 from modules.platform_services.file_icon_provider import FileIconProvider
 from modules.common_widgets.common_dialogs import ConfirmDialog, MessageDialog
+from modules.settings_pages.dialog_lifetime import temporary_dialog
 from modules.settings_pages.folder_dialogs import TextInputDialog
 from modules.settings_pages.launcher_list_workspace import build_launcher_list_workspace
 from modules.settings_pages.shortcut_file_dialog import ShortcutFileDialog
@@ -114,7 +116,8 @@ def _add_external_paths(window, paths, target_id):
     for item in valid_items:
         manager.add_item(item, destination_group)
     if errors:
-        MessageDialog("部分资源未添加", "\n".join(errors[:3]), window).exec()
+        with temporary_dialog(MessageDialog("部分资源未添加", "\n".join(errors[:3]), window)) as dialog:
+            dialog.exec()
     _refresh_grid(window)
 
 
@@ -155,7 +158,8 @@ def _merge_items(window, source_id, target_id):
     try:
         window._shortcut_files_manager.create_group_from_items(source_id, target_id)
     except ValueError as error:
-        MessageDialog("无法建立分组", str(error), window).exec()
+        with temporary_dialog(MessageDialog("无法建立分组", str(error), window)) as dialog:
+            dialog.exec()
         return
     _refresh_grid(window)
 
@@ -165,7 +169,8 @@ def _move_item(window, item_id, group_id):
     try:
         window._shortcut_files_manager.move_item(item_id, group_id or None)
     except ValueError as error:
-        MessageDialog("无法移动项目", str(error), window).exec()
+        with temporary_dialog(MessageDialog("无法移动项目", str(error), window)) as dialog:
+            dialog.exec()
         return
     _refresh_grid(window)
 
@@ -182,9 +187,9 @@ def _edit_item(window, item_id):
     item = window._shortcut_files_manager.get_items().get(item_id)
     if item is None:
         return
-    dialog = ShortcutFileDialog(item.target_type, item, window)
-    dialog.saved.connect(lambda updated: _save_item(window, updated))
-    dialog.exec()
+    with temporary_dialog(ShortcutFileDialog(item.target_type, item, window)) as dialog:
+        dialog.saved.connect(lambda updated: _save_item(window, updated))
+        dialog.exec()
 
 
 def _save_item(window, item):
@@ -195,22 +200,23 @@ def _save_item(window, item):
 
 def _show_item_menu(window, item_id, global_pos):
     """显示普通项目的编辑、删除和移出分组菜单。"""
-    menu = create_themed_menu(window, detect_light_theme(window))
-    edit_action = menu.addAction("编辑")
-    delete_action = menu.addAction("删除")
-    root_action = None
-    if window._shortcut_files_open_group_id:
-        menu.addSeparator()
-        root_action = menu.addAction("移到根网格")
-    action = menu.exec(global_pos)
-    if action == edit_action:
-        _edit_item(window, item_id)
-    elif action == delete_action:
-        if ConfirmDialog("确认删除", "删除后只会移除 WinBox 中的常用文件项目，不会删除原始文件或文件夹。", window).exec() == ConfirmDialog.Accepted:
-            window._shortcut_files_manager.delete_item(item_id)
-            _refresh_grid(window)
-    elif action == root_action:
-        _move_item(window, item_id, "")
+    with temporary_dialog(create_themed_menu(window, detect_light_theme(window))) as menu:
+        edit_action = menu.addAction("编辑")
+        delete_action = menu.addAction("删除")
+        root_action = None
+        if window._shortcut_files_open_group_id:
+            menu.addSeparator()
+            root_action = menu.addAction("移到根网格")
+        action = menu.exec(global_pos)
+        if action == edit_action:
+            _edit_item(window, item_id)
+        elif action == delete_action:
+            with temporary_dialog(ConfirmDialog("确认删除", "删除后只会移除 WinBox 中的常用文件项目，不会删除原始文件或文件夹。", window)) as dialog:
+                if dialog.exec() == ConfirmDialog.Accepted:
+                    window._shortcut_files_manager.delete_item(item_id)
+                    _refresh_grid(window)
+        elif root_action is not None and action == root_action:
+            _move_item(window, item_id, "")
 
 
 def _show_group_menu(window, group_id, global_pos):
@@ -218,36 +224,37 @@ def _show_group_menu(window, group_id, global_pos):
     group = window._shortcut_files_manager.get_groups().get(group_id)
     if group is None:
         return
-    menu = create_themed_menu(window, detect_light_theme(window))
-    open_action = menu.addAction("打开分组")
-    rename_action = menu.addAction("重命名分组")
-    dissolve_action = menu.addAction("解散分组")
-    action = menu.exec(global_pos)
-    if action == open_action:
-        _open_group(window, group_id)
-    elif action == rename_action:
-        dialog = TextInputDialog("重命名分组", "分组名称只在 WinBox 中显示。", window, default=group.name)
-        if dialog.exec() == TextInputDialog.Accepted:
-            window._shortcut_files_manager.rename_group(group_id, dialog.result_text)
+    with temporary_dialog(create_themed_menu(window, detect_light_theme(window))) as menu:
+        open_action = menu.addAction("打开分组")
+        rename_action = menu.addAction("重命名分组")
+        dissolve_action = menu.addAction("解散分组")
+        action = menu.exec(global_pos)
+        if action == open_action:
+            _open_group(window, group_id)
+        elif action == rename_action:
+            with temporary_dialog(TextInputDialog("重命名分组", "分组名称只在 WinBox 中显示。", window, default=group.name)) as dialog:
+                if dialog.exec() == TextInputDialog.Accepted:
+                    window._shortcut_files_manager.rename_group(group_id, dialog.result_text)
+                    _refresh_grid(window)
+        elif action == dissolve_action:
+            window._shortcut_files_manager.dissolve_group(group_id)
             _refresh_grid(window)
-    elif action == dissolve_action:
-        window._shortcut_files_manager.dissolve_group(group_id)
-        _refresh_grid(window)
 
 
 def _refresh_grid(window):
     """根据当前根网格或分组构造节点字典，并请求公共网格重绘。"""
     manager = window._shortcut_files_manager
     config = manager.load()
-    items = manager.get_items()
-    groups = manager.get_groups()
+    items = manager.get_items(config)
+    groups = manager.get_groups(config)
     parent_group_id = window._shortcut_files_open_group_id
     order = groups[parent_group_id].item_ids if parent_group_id in groups else config["root_order"]
     nodes = []
     for node_id in order:
         if not parent_group_id and node_id in groups:
             group = groups[node_id]
-            icons = [_item_icon(window, items[item_id]) for item_id in group.item_ids if item_id in items]
+            valid_ids = (item_id for item_id in group.item_ids if item_id in items)
+            icons = [_item_icon(window, items[item_id]) for item_id in islice(valid_ids, 4)]
             nodes.append({"id": group.id, "kind": "group", "name": group.name, "preview_icons": icons, "tooltip": f"{group.name}\n包含 {len(group.item_ids)} 个项目"})
         elif node_id in items:
             item = items[node_id]

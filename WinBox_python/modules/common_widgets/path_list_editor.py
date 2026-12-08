@@ -174,7 +174,10 @@ class PathListEditor(QFrame):
         menu = create_themed_menu(self, detect_light_theme(self))
         menu.addAction("添加文件", self._add_files)
         menu.addAction("添加文件夹", self._add_directory)
-        menu.exec(self.add_button.mapToGlobal(self.add_button.rect().bottomLeft()))
+        try:
+            menu.exec(self.add_button.mapToGlobal(self.add_button.rect().bottomLeft()))
+        finally:
+            menu.deleteLater()
 
     def _add_files(self):
         # 文件选择允许一次选多个，适合批量添加配置文件或复制源文件。

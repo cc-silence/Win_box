@@ -89,8 +89,8 @@ class SystemCleanupPage(QFrame):
         if not self.controller.active:
             self.table.select_all(selected)
 
-    def _selection_changed(self, *_):
-        if self._updating:
+    def _selection_changed(self, item=None, column=0):
+        if self._updating or column != 0:
             return
         self._sync_buttons()
         if self.scanned:

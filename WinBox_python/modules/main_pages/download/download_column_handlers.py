@@ -56,13 +56,13 @@ class DownloadColumnHandler:
         x86 = arch_config.get("x86", False)
 
         if x64 and x86:
-            combo = CenteredComboBox(page.table)
+            combo = CenteredComboBox()
             combo.setMinimumWidth(0)
             combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             combo.setObjectName("downloadModeCombo")
             combo.addItems(["x64", "x86"])
             # 默认位数跟随当前系统，不再读取软件配置中的机器相关默认值。
-            default = preferred_download_architecture(arch_config)
+            default = row_data.get("current_arch") or preferred_download_architecture(arch_config)
             row_data["current_arch"] = default
             combo.blockSignals(True)
             combo.setCurrentIndex(0 if default == "x64" else 1)
@@ -153,7 +153,7 @@ class DownloadColumnHandler:
             page.table.setCellWidget(row, 5, label)
             return
 
-        combo = CenteredComboBox(page.table)
+        combo = CenteredComboBox()
         combo.setMinimumWidth(0)
         combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         combo.setObjectName("downloadModeCombo")
@@ -248,7 +248,7 @@ class DownloadColumnHandler:
         """创建与可切换下拉框文字位置一致的单项显示控件。"""
 
         page = self._page
-        label = ComboAlignedLabel(text, page.table)
+        label = ComboAlignedLabel(text)
         label.setMinimumWidth(0)
         label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         label.setObjectName("downloadStatusLabel")

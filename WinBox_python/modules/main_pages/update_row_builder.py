@@ -11,7 +11,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QTableWidgetItem
 
 from modules.main_pages.update_icon_helper import themed_update_software_icon
-from modules.main_pages.update_package_cell_factory import install_update_package_cells
 
 
 def append_update_row(page, row_data):
@@ -19,7 +18,7 @@ def append_update_row(page, row_data):
 
     参数：page 是 SoftwareUpdatePage 实例；row_data 是当前更新包行数据。
     返回值：无。
-    副作用：插入表格行，并安装软件名、更新包和状态列控件。
+    副作用：插入完整文本行并登记数据；操作控件由表格按视口创建。
     """
     table = page.tables.get(row_data.get("position_id"))
     if table is None:
@@ -38,6 +37,5 @@ def append_update_row(page, row_data):
         name_item.setToolTip(notes)
     table.setItem(row, 0, name_item)
 
-    install_update_package_cells(page, row_data)
-    page._install_status_cell(row_data)
     table.setRowHeight(row, page.scale_manager.px(48) if page.scale_manager else 48)
+    table.register_update_row(row_data)

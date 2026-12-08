@@ -102,6 +102,7 @@ class DownloadTests(unittest.TestCase):
         self.page._row_for_data=lambda row:0
         self.page.table=SimpleNamespace(setCellWidget=Mock())
         self.page._build_status_widget=Mock(return_value="widget")
+        self.page._row_builder=SimpleNamespace(refresh_status_widget=Mock())
         self.controller=ui.DownloadSignatureController(self.page)
 
     def tearDown(self):
@@ -130,7 +131,7 @@ class DownloadTests(unittest.TestCase):
         self.assertNotEqual(self.row["_download_signature"]["theme"],"done")
         self.assertIn("one.exe",self.row["_download_signature"]["detail"])
         self.assertIn("two.dll",self.row["_download_signature"]["detail"])
-        self.page.table.setCellWidget.assert_called()
+        self.page._row_builder.refresh_status_widget.assert_has_calls([unittest.mock.call(self.row),unittest.mock.call(self.row)])
 
     def test_cancel_and_late_result_do_not_overwrite_new_download(self):
         gate=Event()
@@ -159,7 +160,8 @@ class DownloadTests(unittest.TestCase):
     def test_state_change_clears_signature_and_cancels_job(self):
         row={"id":"fixture","status":STATUS_DONE,"_download_signature":{"text":"old"}}
         page=SimpleNamespace(_signature_controller=SimpleNamespace(cancel=Mock()),
-            _auto_action_coordinator=SimpleNamespace(stop=Mock()),_row_for_data=lambda row:None)
+            _auto_action_coordinator=SimpleNamespace(stop=Mock()),_row_for_data=lambda row:None,
+            _row_builder=SimpleNamespace(refresh_status_widget=Mock()))
         SoftwareDownloadPage._set_status(page,row,STATUS_DOWNLOADING)
         self.assertNotIn("_download_signature",row)
         page._signature_controller.cancel.assert_called_once_with("fixture")

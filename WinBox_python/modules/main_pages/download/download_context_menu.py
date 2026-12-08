@@ -121,7 +121,7 @@ class DownloadContextMenuHandler:
             menu.exec(page.table.viewport().mapToGlobal(pos))
             return
 
-        row_data = data if data.get("type") == "software" else None
+        row_data = page.row_by_id.get(data.get("id", "")) if data.get("type") == "software" else None
         if row_data is None:
             return
         self.add_single_actions(menu, row_data)
@@ -207,9 +207,11 @@ class DownloadContextMenuHandler:
         for index in page.table.selectionModel().selectedRows():
             item = page.table.item(index.row(), 0)
             data = item.data(Qt.UserRole) if item else None
-            if isinstance(data, dict) and data.get("type") == "software" and id(data) not in seen:
-                selected.append(data)
-                seen.add(id(data))
+            if isinstance(data, dict) and data.get("type") == "software":
+                row_data = page.row_by_id.get(data.get("id", ""))
+                if row_data is not None and row_data["id"] not in seen:
+                    selected.append(row_data)
+                    seen.add(row_data["id"])
         return selected
 
     def handle_cell_double_clicked(self, row, column):
@@ -222,4 +224,6 @@ class DownloadContextMenuHandler:
         if isinstance(data, dict) and data.get("type") == "category":
             page.toggle_category(data.get("category", ""))
         elif isinstance(data, dict) and data.get("type") == "software" and column == 0:
-            self.edit_download_item(data)
+            row_data = page.row_by_id.get(data.get("id", ""))
+            if row_data is not None:
+                self.edit_download_item(row_data)

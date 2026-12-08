@@ -1,9 +1,10 @@
 # 图标颜色反转工具
 # 亮色主题下将白色图标转为深灰色，暗色主题保持原样。
+from hashlib import sha256
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QPointF, QByteArray, QRectF, QFile, QIODevice
-from PySide6.QtGui import QImage, QIcon, QIconEngine, QPixmap, QPainter, QColor, QBrush, QPainterPath, QPen
+from PySide6.QtGui import QImage, QIcon, QIconEngine, QPixmap, QPixmapCache, QPainter, QColor, QBrush, QPainterPath, QPen
 from PySide6.QtSvg import QSvgRenderer
 
 # 缓存：{"light": {resource_path: QIcon}, "dark": {resource_path: QIcon}}
@@ -41,13 +42,15 @@ _SMALL_ICON_PATHS["icon_settings.png"] = _SMALL_ICON_PATHS["cil-settings.png"]
 
 
 class _VectorIconEngine(QIconEngine):
-    """按 Qt 请求的实际像素绘制小功能图标；不缓存每一帧或放大旧位图。"""
+    """按实际像素绘制小图标；相同尺寸复用 Qt 有容量上限的图像缓存。"""
 
     def __init__(self, svg, color=None):
         super().__init__()
         self._svg = svg
         self._color = color
         self._renderer = QSvgRenderer(QByteArray(svg))
+        color_key = color.name(QColor.HexArgb) if color is not None else "raw"
+        self._cache_prefix = f"winbox-vector:{sha256(svg).hexdigest()}:{color_key}:"
 
     def clone(self):
         return _VectorIconEngine(self._svg, self._color)
@@ -59,6 +62,11 @@ class _VectorIconEngine(QIconEngine):
         painter.drawPixmap(rect, pixmap)
 
     def pixmap(self, size, mode, state):
+        # 缓存按真实像素尺寸区分；主题颜色属于前缀，不会把旧尺寸放大或串用主题。
+        cache_key = f"{self._cache_prefix}{size.width()}x{size.height()}"
+        cached = QPixmapCache.find(cache_key)
+        if cached is not None:
+            return cached
         pixmap = QPixmap(size)
         pixmap.fill(Qt.transparent)
         painter = QPainter(pixmap)
@@ -67,6 +75,7 @@ class _VectorIconEngine(QIconEngine):
             painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
             painter.fillRect(pixmap.rect(), self._color)
         painter.end()
+        QPixmapCache.insert(cache_key, pixmap)
         return pixmap
 
 
@@ -153,11 +162,9 @@ def generate_dark_icon_file(resource_path: str, output_dir: str | Path) -> str:
     - resource_path: Qt 资源路径，如 ":/icons/images/icons/cil-cloud-download.png"
     - output_dir:   输出目录绝对路径
 
-    返回: 生成的文件绝对路径（字符串）
+    返回: 生成的文件绝对路径（字符串）；图片缺失或保存失败时返回原资源路径。
     """
     output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
     filename = Path(resource_path).name
     output_path = output_dir / filename
     if output_path.exists():
@@ -167,6 +174,7 @@ def generate_dark_icon_file(resource_path: str, output_dir: str | Path) -> str:
     if img.isNull():
         return resource_path
 
+    output_dir.mkdir(parents=True, exist_ok=True)
     result = QImage(img.size(), QImage.Format_ARGB32)
     result.fill(Qt.transparent)
 
@@ -177,8 +185,9 @@ def generate_dark_icon_file(resource_path: str, output_dir: str | Path) -> str:
     painter.fillRect(result.rect(), QBrush(QColor(85, 85, 85)))
     painter.end()
 
-    result.save(str(output_path), "PNG")
-    return str(output_path)
+    if result.save(str(output_path), "PNG"):
+        return str(output_path)
+    return resource_path
 
 
 def invert_icon_file(file_path: str) -> QIcon:

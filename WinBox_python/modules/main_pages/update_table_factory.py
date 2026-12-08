@@ -9,11 +9,12 @@
 
 from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidget
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView
 
 from modules.common_widgets.left_resize_header import LeftResizeHeaderView
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
 from modules.main_pages.base_page_styles import font_family, font_points
+from modules.main_pages.update_table_widget import UpdateTableWidget
 
 
 def create_update_table(page):
@@ -23,7 +24,7 @@ def create_update_table(page):
     返回值：QTableWidget。
     副作用：连接 customContextMenuRequested 到页面的更新上下文操作控制器。
     """
-    table = QTableWidget(page)
+    table = UpdateTableWidget(page)
     table.setObjectName("softwareUpdateTable")
     table.setAttribute(Qt.WA_StyledBackground, True)
     table.setColumnCount(4)

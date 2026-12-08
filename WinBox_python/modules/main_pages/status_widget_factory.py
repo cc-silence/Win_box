@@ -121,7 +121,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
 
     参数：
         row_data: 当前行的数据字典
-        table: 父级 QTableWidget
+        table: 安装目标 QTableWidget，调用方负责将返回容器放入单元格
         light_theme: 是否亮色主题
         scale_manager: 缩放管理器
         config_manager: ConfigManager 实例
@@ -145,7 +145,8 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
     """
     status = row_data.get("status", STATUS_NOT_CHECKED)
     software_id = row_data.get("id", "")
-    container = QFrame(table)
+    # 子控件组装期间不继承整页 QSS；安装进表格时统一应用当前主题，减少重复测量。
+    container = QFrame()
     container.setObjectName("downloadStatusCell")
     container.setMinimumWidth(0)
     container.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -206,7 +207,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
     if status == STATUS_EXISTING_FILE:
         if not row_data.get("_download_signature"):
             layout.addWidget(status_label("已存在文件", status, container, mini_sz))
-        open_dir_btn = SweepButton("打开下载目录", table)
+        open_dir_btn = SweepButton("打开下载目录", container)
         open_dir_btn.setObjectName("downloadStatusActionButton")
         open_dir_btn.setCursor(Qt.PointingHandCursor)
         open_dir_btn.setProperty("downloadStatus", status)
@@ -224,7 +225,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         label.setToolTip("直连下载没有成功。可直接重试，或临时切换为代理后重新下载。")
         layout.addWidget(label)
 
-        retry_btn = SweepButton("重试", table)
+        retry_btn = SweepButton("重试", container)
         retry_btn.setObjectName("downloadStatusActionButton")
         retry_btn.setCursor(Qt.PointingHandCursor)
         retry_btn.setProperty("downloadStatus", status)
@@ -239,7 +240,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         if not is_download_mode_allowed(row_data, "proxy"):
             return container
 
-        proxy_retry_btn = SweepButton("切换代理", table)
+        proxy_retry_btn = SweepButton("切换代理", container)
         proxy_retry_btn.setObjectName("downloadStatusActionButton")
         proxy_retry_btn.setCursor(Qt.PointingHandCursor)
         proxy_retry_btn.setProperty("downloadStatus", status)
@@ -260,7 +261,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         label.setToolTip("直连检测没有成功。可直接重试，或临时切换为代理后重新检测。")
         layout.addWidget(label)
 
-        retry_btn = SweepButton("重试", table)
+        retry_btn = SweepButton("重试", container)
         retry_btn.setObjectName("downloadStatusActionButton")
         retry_btn.setCursor(Qt.PointingHandCursor)
         retry_btn.setProperty("downloadStatus", status)
@@ -275,7 +276,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         if not is_download_mode_allowed(row_data, "proxy"):
             return container
 
-        proxy_retry_btn = SweepButton("切换代理", table)
+        proxy_retry_btn = SweepButton("切换代理", container)
         proxy_retry_btn.setObjectName("downloadStatusActionButton")
         proxy_retry_btn.setCursor(Qt.PointingHandCursor)
         proxy_retry_btn.setProperty("downloadStatus", status)
@@ -313,7 +314,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         label.setToolTip(tooltip)
         layout.addWidget(label)
 
-        retry_btn = SweepButton(retry_text, table)
+        retry_btn = SweepButton(retry_text, container)
         retry_btn.setObjectName("downloadStatusActionButton")
         retry_btn.setCursor(Qt.PointingHandCursor)
         retry_btn.setProperty("downloadStatus", status)
@@ -352,7 +353,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         auto_suppressed = bool(row_data.get("_auto_action_suppressed"))
         switch_btn = SweepButton(
             f"切换{detected_arch}" if auto_suppressed else f"切换{detected_arch} 10s",
-            table,
+            container,
         )
         switch_btn.setObjectName("downloadStatusActionButton")
         switch_btn.setCursor(Qt.PointingHandCursor)
@@ -371,7 +372,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         )
         layout.addWidget(switch_btn)
 
-        keep_btn = SweepButton(f"保持{current_arch}", table)
+        keep_btn = SweepButton(f"保持{current_arch}", container)
         keep_btn.setObjectName("downloadStatusActionButton")
         keep_btn.setCursor(Qt.PointingHandCursor)
         keep_btn.setProperty("downloadStatus", "manual_decision")
@@ -413,7 +414,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         )
         download_btn = SweepButton(
             "下载" if auto_suppressed or not enabled else "下载10s",
-            table,
+            container,
         )
         download_btn.setObjectName("downloadStatusActionButton")
         download_btn.setCursor(Qt.PointingHandCursor)
@@ -448,7 +449,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         return container
 
     if status == STATUS_DONE:
-        open_dir_btn = SweepButton("打开下载目录", table)
+        open_dir_btn = SweepButton("打开下载目录", container)
         open_dir_btn.setObjectName("downloadStatusActionButton")
         open_dir_btn.setCursor(Qt.PointingHandCursor)
         open_dir_btn.setProperty("downloadStatus", status)
@@ -462,7 +463,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
 
     if status == STATUS_NOT_CHECKED and row_data.get("completed_packages"):
         package_count = len(row_data["completed_packages"])
-        completed_btn = SweepButton("存在已完成文件", table)
+        completed_btn = SweepButton("存在已完成文件", container)
         # 这是可点击的打开目录操作，必须使用按钮样式，不能伪装成普通状态文字。
         completed_btn.setObjectName("downloadStatusActionButton")
         completed_btn.setCursor(Qt.PointingHandCursor)
@@ -477,7 +478,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         )
         layout.addWidget(completed_btn, 1)
 
-        check_btn = SweepButton("检测更新", table)
+        check_btn = SweepButton("检测更新", container)
         check_btn.setObjectName("downloadStatusActionButton")
         check_btn.setCursor(Qt.PointingHandCursor)
         check_btn.setProperty("downloadStatus", status)
@@ -497,7 +498,7 @@ def build_status_widget(row_data, table, light_theme, scale_manager, config_mana
         layout.addWidget(status_label("无需更新", status, container, mini_sz), 1)
         return container
 
-    btn = SweepButton(STATUS_TEXT.get(status, "未知状态"), table)
+    btn = SweepButton(STATUS_TEXT.get(status, "未知状态"), container)
     btn.setCursor(Qt.PointingHandCursor)
     btn.setProperty("downloadStatus", status)
     btn.setProperty("softwareId", software_id)

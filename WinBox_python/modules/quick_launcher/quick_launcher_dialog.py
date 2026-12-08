@@ -1,6 +1,7 @@
 """置顶快捷启动弹窗：常用命令和常用文件的只读入口。"""
 
 import ctypes
+from itertools import islice
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QEvent, QTimer, QPoint, QPropertyAnimation, QRect, QSize, Qt, Signal
@@ -231,8 +232,8 @@ class QuickLauncherDialog(FramelessDialog):
         """重新读取命令和常用文件配置，保留当前视口与搜索文本。"""
         self.command_items = self.command_manager.get_items()
         self.file_config = self.file_manager.load()
-        self.file_items = self.file_manager.get_items()
-        self.file_groups = self.file_manager.get_groups()
+        self.file_items = self.file_manager.get_items(self.file_config)
+        self.file_groups = self.file_manager.get_groups(self.file_config)
         if self.current_group_id and self.current_group_id not in self.file_groups:
             self.current_group_id = ""
         self._refresh_view()
@@ -268,18 +269,18 @@ class QuickLauncherDialog(FramelessDialog):
         if self._fading_out or not self.isVisible():
             return
         self._fading_out = True
-        self._fade_animation = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade_animation.setDuration(100)
+        if self._fade_animation is None:
+            self._fade_animation = QPropertyAnimation(self, b"windowOpacity", self)
+            self._fade_animation.setDuration(100)
+            self._fade_animation.setEndValue(0.0)
+            self._fade_animation.setEasingCurve(QEasingCurve.OutCubic)
+            self._fade_animation.finished.connect(self._finish_fade_out)
         self._fade_animation.setStartValue(self.windowOpacity())
-        self._fade_animation.setEndValue(0.0)
-        self._fade_animation.setEasingCurve(QEasingCurve.OutCubic)
-        self._fade_animation.finished.connect(self._finish_fade_out)
         self._fade_animation.start()
 
     def _finish_fade_out(self):
         """渐隐结束后执行真正的 hide 并恢复透明度，供下次显示使用。"""
         self._fading_out = False
-        self._fade_animation = None
         self.setWindowOpacity(1.0)
         self.hide()
 
@@ -287,7 +288,6 @@ class QuickLauncherDialog(FramelessDialog):
         """取消正在进行的渐隐动画，恢复完全不透明状态。"""
         if self._fade_animation is not None:
             self._fade_animation.stop()
-            self._fade_animation = None
         self._fading_out = False
 
     def reject(self):
@@ -308,13 +308,18 @@ class QuickLauncherDialog(FramelessDialog):
         dialog = self._group_dialog
         self._group_dialog = None
         self._opening_group_dialog = False
-        dialog.close_immediately()
-        self._closing_group_dialog = False
+        try:
+            dialog.close_immediately()
+        finally:
+            self._closing_group_dialog = False
 
     def _switch_view(self, index):
         self.current_view = "commands" if index == 0 else "files"
         self.current_group_id = ""
+        # clear() 本身会发出 textChanged，屏蔽后由下面统一刷新一次。
+        was_blocked = self.search_edit.blockSignals(True)
         self.search_edit.clear()
+        self.search_edit.blockSignals(was_blocked)
         self._refresh_view()
 
     def _back_to_file_root(self):
@@ -343,7 +348,7 @@ class QuickLauncherDialog(FramelessDialog):
                 "disabled": not available,
             })
         if self._group_dialog is not None:
-            self._group_dialog.close()
+            self._close_group_dialog_immediately()
         dialog = ShortcutFileGroupDialog(group.name, nodes, self)
         self._group_dialog = dialog
         self._opening_group_dialog = True
@@ -354,8 +359,9 @@ class QuickLauncherDialog(FramelessDialog):
 
     def _on_group_dialog_finished(self, _result):
         """组面板关闭后恢复主快捷窗口的正常外侧点击关闭行为。"""
-        self._opening_group_dialog = False
-        self._group_dialog = None
+        if self.sender() is self._group_dialog:
+            self._opening_group_dialog = False
+            self._group_dialog = None
 
     def _refresh_view(self):
         query = self.search_edit.text().strip().lower()
@@ -395,7 +401,8 @@ class QuickLauncherDialog(FramelessDialog):
         for node_id in order:
             if not query and not self.current_group_id and node_id in self.file_groups:
                 group = self.file_groups[node_id]
-                nodes.append({"id": group.id, "kind": "group", "name": group.name, "preview_icons": [self._file_icon(self.file_items[item_id]) for item_id in group.item_ids if item_id in self.file_items], "tooltip": f"{group.name}\n包含 {len(group.item_ids)} 个项目", "show_label": True, "draggable": False})
+                members = (self.file_items[item_id] for item_id in group.item_ids if item_id in self.file_items)
+                nodes.append({"id": group.id, "kind": "group", "name": group.name, "preview_icons": [self._file_icon(item) for item in islice(members, 4)], "tooltip": f"{group.name}\n包含 {len(group.item_ids)} 个项目", "show_label": True, "draggable": False})
                 continue
             item = self.file_items.get(node_id)
             if item is None:
@@ -437,9 +444,12 @@ class QuickLauncherDialog(FramelessDialog):
             return
         menu = QMenu(self)
         run_as_admin_action = menu.addAction("以管理员身份运行")
-        selected_action = menu.exec(global_pos)
-        if selected_action is run_as_admin_action:
-            self._activate_command_item(item, admin_override=True)
+        try:
+            selected_action = menu.exec(global_pos)
+            if selected_action is run_as_admin_action:
+                self._activate_command_item(item, admin_override=True)
+        finally:
+            menu.deleteLater()
 
     def _activate_command_item(self, item, admin_override=None):
         """隐藏快捷窗口后启动命令，并在需要时显示统一的失败提示。
@@ -451,7 +461,11 @@ class QuickLauncherDialog(FramelessDialog):
         self.hide()
         success, message = CommandExecutor.run(item, admin_override=admin_override)
         if not success:
-            MessageDialog("启动快捷命令失败", message, self).exec()
+            dialog = MessageDialog("启动快捷命令失败", message, self)
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
 
     def _activate_file_item(self, item_id):
         """隐藏快捷弹窗后打开一个常用文件或文件夹。"""
@@ -461,7 +475,11 @@ class QuickLauncherDialog(FramelessDialog):
         self.hide()
         success, message = ShortcutFileExecutor.open_item(item)
         if not success:
-            MessageDialog("打开常用文件失败", message, self).exec()
+            dialog = MessageDialog("打开常用文件失败", message, self)
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
 
     def focusOutEvent(self, event):
         """切换到其他应用时隐藏；打开组选择窗口期间保留主快捷窗口。"""
@@ -497,6 +515,9 @@ class QuickLauncherDialog(FramelessDialog):
 
     def eventFilter(self, watched, event):
         """监听应用级鼠标按下，恢复快捷窗口点击外侧自动隐藏。"""
+        if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+            if self._group_dialog is not None:
+                self._group_dialog._release_source_press()
         if self.isVisible() and event.type() == QEvent.MouseButtonPress:
             if QApplication.activeModalWidget() is not None:
                 return super().eventFilter(watched, event)
@@ -527,9 +548,10 @@ class QuickLauncherDialog(FramelessDialog):
 class ConnectedTileOverlay(QLabel):
     """关联动画期间承载卡片或面板截图的不可交互顶层视觉副本。"""
 
-    def __init__(self, pixmap, geometry):
+    def __init__(self, pixmap, geometry, owner):
         """用分组卡片截图和全局坐标创建短生命周期的视觉副本。"""
         super().__init__(None)
+        owner.destroyed.connect(self.deleteLater)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
@@ -551,6 +573,7 @@ class ShortcutFileGroupDialog(FramelessDialog):
     def __init__(self, title, nodes, parent):
         """创建圆角分组窗口和方形图标选择网格。"""
         super().__init__(title, parent, translucent_background=True)
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.setObjectName("shortcutFileGroupDialog")
         scale = UiScaleManager.for_widget(self)
         self.setMinimumSize(scale.px(460), scale.px(320))
@@ -563,6 +586,10 @@ class ShortcutFileGroupDialog(FramelessDialog):
         self._selected_item_id = ""
         self._returning_to_source = False
         self._transitioning = False
+        self._waiting_for_release = False
+        self._settle_timer = QTimer(self)
+        self._settle_timer.setSingleShot(True)
+        self._settle_timer.timeout.connect(self._settle_transition)
         self._transition_overlays = []
         self._source_tile = None
         self.close_btn.hide()
@@ -619,19 +646,20 @@ class ShortcutFileGroupDialog(FramelessDialog):
         self.show()
         # Phase 1：瞬间压缩 overlay — 源卡片截图缩小到80%，居中于原始位置。
         self._compressed_rect = self._centered_scaled_rect(self._source_rect, 0.80)
-        compress_overlay = ConnectedTileOverlay(self._source_pixmap, self._compressed_rect)
+        compress_overlay = ConnectedTileOverlay(self._source_pixmap, self._compressed_rect, self)
         compress_overlay.setWindowOpacity(1.0)
         compress_overlay.show()
         self._transition_overlays.append(compress_overlay)
-        # 轮询检测鼠标松开，松开后启动弹出。
-        self._poll_release()
-
-    def _poll_release(self):
-        """每16ms检测一次左键是否松开，松开后启动弹出动画。"""
-        if not (QGuiApplication.mouseButtons() & Qt.LeftButton):
+        # 松开事件由父快捷窗口已有的控件过滤器转发，无需每帧查询鼠标状态。
+        self._waiting_for_release = bool(QGuiApplication.mouseButtons() & Qt.LeftButton)
+        if not self._waiting_for_release:
             self._start_pop_out()
-            return
-        QTimer.singleShot(16, self._poll_release)
+
+    def _release_source_press(self):
+        """收到左键松开时只展开一次；关闭面板会取消等待。"""
+        if self._waiting_for_release:
+            self._waiting_for_release = False
+            self._start_pop_out()
 
     def _start_pop_out(self):
         """压缩结束后启动面板弹出动画：压缩截图淡出 + 面板内容从压缩位置弹出。"""
@@ -642,7 +670,7 @@ class ShortcutFileGroupDialog(FramelessDialog):
         self._transition_overlays.clear()
         # 压缩截图原位淡出（150ms），文字自然消失。
         for overlay in old_overlays:
-            fade_overlay = ConnectedTileOverlay(overlay.pixmap(), self._compressed_rect)
+            fade_overlay = ConnectedTileOverlay(overlay.pixmap(), self._compressed_rect, self)
             fade_overlay.setWindowOpacity(1.0)
             fade_overlay.show()
             self._transition_overlays.append(fade_overlay)
@@ -677,7 +705,7 @@ class ShortcutFileGroupDialog(FramelessDialog):
 
     def _animate_overlay(self, pixmap, start_rect, end_rect, start_opacity, end_opacity, duration, finished=None, geometry_easing=QEasingCurve.OutCubic, opacity_easing=QEasingCurve.OutCubic):
         """把一张视觉截图按给定坐标和透明度过渡，并在完成时调用回调。"""
-        overlay = ConnectedTileOverlay(pixmap, start_rect)
+        overlay = ConnectedTileOverlay(pixmap, start_rect, self)
         self._transition_overlays.append(overlay)
         overlay.setWindowOpacity(start_opacity)
         overlay.show()
@@ -701,6 +729,8 @@ class ShortcutFileGroupDialog(FramelessDialog):
 
     def _clear_transition_overlays(self):
         """停止并释放所有关联动画视觉副本，避免顶层透明窗口残留。"""
+        self._waiting_for_release = False
+        self._settle_timer.stop()
         for overlay in self._transition_overlays:
             if hasattr(overlay, "_geometry_animation"):
                 overlay._geometry_animation.stop()
@@ -719,7 +749,7 @@ class ShortcutFileGroupDialog(FramelessDialog):
         """
         self._clear_transition_overlays()
         self.setWindowOpacity(1.0)
-        QTimer.singleShot(200, self._settle_transition)
+        self._settle_timer.start(200)
 
     def _settle_transition(self):
         """冷却结束后解除过渡标记，允许正常的焦点关闭行为恢复。"""
@@ -744,6 +774,14 @@ class ShortcutFileGroupDialog(FramelessDialog):
         self.setWindowOpacity(1.0)
         self.reject()
 
+    def done(self, result):
+        """所有关闭入口统一释放截图、过渡窗口和延迟回调。"""
+        self._clear_transition_overlays()
+        self._restore_source_tile()
+        self._source_pixmap = QPixmap()
+        self._transitioning = False
+        super().done(result)
+
     def _begin_return_to_source(self):
         """关闭组面板时把面板截图缩回来源分组卡片，用 InCubic 加速产生"吸入"感。"""
         if self._returning_to_source:
@@ -766,9 +804,9 @@ class ShortcutFileGroupDialog(FramelessDialog):
         self._restore_source_tile()
         self.setWindowOpacity(1.0)
         self._transitioning = False
+        self.accept()
         if selected_item_id:
             self.item_activated.emit(selected_item_id)
-        self.accept()
 
     def _choose_item(self, item_id):
         """记录选择项目；关联动画结束后由父快捷窗口打开对应资源。"""

@@ -1,1 +1,0 @@
-scp文件夹需要放到etc/config目录下，hcxdumptool_v3.sh脚本才能正常运行。

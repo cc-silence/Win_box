@@ -60,6 +60,9 @@ class ResidentRuntime(QObject):
         self._main_window_factory = main_window_factory
         self.main_window = None
         self._exiting = False
+        self._exit_complete = False
+        self._exit_preparing = False
+        self._update_scan_exit_controller = None
         self._background_mode = False
         self._tray_resident_requested = False
         self.config_manager = ConfigManager(); self.config = self.config_manager.load()
@@ -358,6 +361,13 @@ class ResidentRuntime(QObject):
         if not confirm_main_window_leave(self.main_window):
             return
         self._exiting = True; self._timer.stop()
+        self._exit_preparing = True
+        update_page = getattr(self.main_window, 'software_update_page', None)
+        scan = getattr(update_page, 'package_scan', None)
+        if scan is not None:
+            self._update_scan_exit_controller = scan
+            scan.idle.connect(self._finish_exit, Qt.QueuedConnection)
+            scan.shutdown()
         if getattr(self, "app_updates", None) is not None:
             self.app_updates.stop()
         for feature in self._features: feature.stop()
@@ -368,10 +378,16 @@ class ResidentRuntime(QObject):
             self._log_export_service.cancel()
         if self._download_service is not None:
             self._download_service.stop()
+        self._exit_preparing = False
         self._finish_exit()
 
     def _finish_exit(self):
         """后台任务收尾后结束事件循环。"""
+        if not self._exiting or getattr(self, '_exit_complete', False) or getattr(self, '_exit_preparing', False):
+            return
+        scan = self._update_scan_exit_controller
+        if scan is not None and scan.active:
+            return
         if getattr(self, "app_updates", None) is not None and self.app_updates.active:
             self._app_update_exit_waiting = True
             return
@@ -382,6 +398,8 @@ class ResidentRuntime(QObject):
             return
         if self.cache_maintenance.active:
             return
+        self._exit_complete = True
+        self._update_scan_exit_controller = None
         self.tray_controller.close()
         if self.main_window: self.main_window.prepare_for_runtime_dispose(); self.main_window.deleteLater(); self.main_window = None
         QApplication.instance().quit()

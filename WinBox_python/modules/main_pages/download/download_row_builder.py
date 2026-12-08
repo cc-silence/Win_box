@@ -12,10 +12,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPalette
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QTableWidgetItem, QWidget, QSizePolicy
 
-from .download_status import STATUS_NOT_CHECKED
+from .download_status import (
+    STATUS_ARCH_MISMATCH, STATUS_MANUAL_DECISION, STATUS_NOT_CHECKED,
+    STATUS_READY_DOWNLOAD,
+)
 from .download_ui_helpers import SOFTWARE_ROW_HEIGHT
 from modules.icon_utils import invert_icon_file
 from modules.common_widgets.overflow_marquee_label import OverflowMarqueeLabel
+from modules.platform_services.system_architecture import preferred_download_architecture
 
 
 class DownloadRowBuilder:
@@ -73,7 +77,7 @@ class DownloadRowBuilder:
         page.category_rows[category_name] = row
 
     def add_software_row(self, entry):
-        """插入一个软件下载项行。"""
+        """插入行数据和轻量单元格，仅为展开分类创建展示控件。"""
         page = self._page
         node = entry["node"]
         row = page.table.rowCount()
@@ -89,37 +93,100 @@ class DownloadRowBuilder:
             "progress": 0,
             "progress_percent": 0.0,
             "download_speed": 0,
+            "current_arch": preferred_download_architecture(node.get("architectures")),
         }
+        # 隐藏状态必须先于文本写入，折叠分类只保留数据，不解码图标或构造下拉框。
+        page.table.setRowHidden(row, entry["category"] in page.collapsed_categories)
         name_item = QTableWidgetItem("")
         notes = str(node.get("notes", "") or "").strip()
         if notes:
             name_item.setToolTip(notes)
         self.set_row_item(row, 0, name_item, row_data)
-        page.table.setCellWidget(row, 0, self.software_name_widget(node))
         self.set_row_text(row, 1, page._current_version_text(node), row_data)
         self.set_row_text(row, 2, "--", row_data)
         self.set_row_text(row, 3, "--", row_data)
         if page.table.columnCount() > 7:
             self.set_row_text(row, 7, "--", row_data)
-        page._column_handler.install_arch_column(row, row_data)
+        self.set_row_item(row, 4, QTableWidgetItem(""), row_data)
         hidden_item = QTableWidgetItem()
         hidden_item.setForeground(QColor(0, 0, 0, 0))
         self.set_row_item(row, 5, hidden_item, row_data)
-        page._column_handler.install_download_mode_combo(row, row_data)
         status_item = QTableWidgetItem("")
         status_item.setForeground(QColor(0, 0, 0, 0))
         self.set_row_item(row, 6, status_item, row_data)
-        page.table.setCellWidget(row, 6, page._build_status_widget(row_data))
         page.table.setRowHeight(row, page.scale_manager.px(SOFTWARE_ROW_HEIGHT) if page.scale_manager else SOFTWARE_ROW_HEIGHT)
-        page.table.setRowHidden(row, entry["category"] in page.collapsed_categories)
         page.rows.append(row_data)
         if software_id:
             page.row_by_id[software_id] = row_data
+        self.ensure_row_widgets(row_data)
+
+    def is_row_presented(self, row_data):
+        """仅展开分类持有展示控件，任务数据始终保留在页面的行索引中。"""
+        return not self._page.table.isRowHidden(row_data["row"])
+
+    def ensure_row_widgets(self, row_data):
+        """分类展开时恢复展示控件，使用行数据中的版本、架构和下载方式。"""
+        page = self._page
+        row = row_data["row"]
+        if not self.is_row_presented(row_data):
+            return
+        height = page.scale_manager.px(SOFTWARE_ROW_HEIGHT) if page.scale_manager else SOFTWARE_ROW_HEIGHT
+        page.table.setRowHeight(row, height)
+        if page.table.cellWidget(row, 0) is None:
+            page.table.setCellWidget(row, 0, self.software_name_widget(row_data["node"]))
+        for column, text in row_data.get("_version_texts", {}).items():
+            self._set_version_label(row, column, text)
+        if page.table.cellWidget(row, 3) is None:
+            result = page._check_results.get(row_data.get("id", ""), {})
+            from .multi_file_selection import install_multi_file_cell, is_multi_file_result
+            if is_multi_file_result(result):
+                install_multi_file_cell(page, row_data, result)
+        if page.table.cellWidget(row, 4) is None:
+            page._column_handler.install_arch_column(row, row_data)
+        if page.table.cellWidget(row, 5) is None:
+            page._column_handler.install_download_mode_combo(row, row_data)
+        if page.table.cellWidget(row, 6) is None:
+            self.refresh_status_widget(row_data)
+
+    def release_row_widgets(self, row_data):
+        """收起分类时释放可重建的展示控件，保留任务数据和自动操作按钮。"""
+        row = row_data["row"]
+        for column in (0, 1, 2, 3, 4, 5):
+            self._remove_cell_widget(row, column)
+        # 自动操作的倒计时现由状态按钮承载，保留它可确保折叠不重启或取消倒计时。
+        if not self._needs_status_widget(row_data):
+            self._remove_cell_widget(row, 6)
+
+    def _needs_status_widget(self, row_data):
+        """判断状态是否正在承载自动下载或自动架构切换。"""
+        return row_data.get("status") in (
+            STATUS_READY_DOWNLOAD, STATUS_MANUAL_DECISION, STATUS_ARCH_MISMATCH,
+        )
+
+    def _remove_cell_widget(self, row, column):
+        """隐藏旧控件并交由表格延迟销毁，避免本次事件内继续显示旧内容。"""
+        table = self._page.table
+        widget = table.cellWidget(row, column)
+        if widget is not None:
+            widget.hide()
+            table.removeCellWidget(row, column)
+
+    def refresh_status_widget(self, row_data):
+        """按当前行状态刷新状态栏，隐藏行只为必须运行的自动操作创建控件。"""
+        page = self._page
+        row = page._row_for_data(row_data)
+        if row is None:
+            return
+        if not self.is_row_presented(row_data) and not self._needs_status_widget(row_data):
+            self._remove_cell_widget(row, 6)
+            return
+        page.table.setCellWidget(row, 6, page._build_status_widget(row_data))
 
     def software_name_widget(self, node):
         """创建软件名称列内容。"""
         page = self._page
-        widget = QWidget(page.table)
+        # 先组装完整结构再交给表格，避免每次设置子控件都重复套用整页样式。
+        widget = QWidget()
         widget.setAttribute(Qt.WA_StyledBackground, True)
         widget.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         layout = QHBoxLayout(widget)
@@ -164,16 +231,8 @@ class DownloadRowBuilder:
         return icon
 
     def rebuild_software_name_widgets(self):
-        """主题切换后重建所有软件行的名称列图标。"""
-        page = self._page
-        for row_data in page.rows:
-            if "node" not in row_data or "row" not in row_data:
-                continue
-            node = row_data["node"]
-            if node.get("type") != "software":
-                continue
-            name_widget = self.software_name_widget(node)
-            page.table.setCellWidget(row_data["row"], 0, name_widget)
+        """兼容旧入口，原位刷新已存在的名称控件，不创建隐藏行。"""
+        self.refresh_software_name_icons()
 
     def refresh_software_name_icons(self):
         """主题切换后只刷新软件行名称列的图标，不重建整个 cell widget。
@@ -208,7 +267,11 @@ class DownloadRowBuilder:
     def set_row_item(self, row, column, item, row_data):
         """为表格单元格写入 item，并绑定行数据。"""
         page = self._page
-        item.setData(Qt.UserRole, row_data)
+        # Qt 会复制字典；每格只存定位信息，运行状态统一保留在 page.row_by_id。
+        item.setData(Qt.UserRole, {
+            "type": row_data.get("type", "software"),
+            "id": row_data.get("id", ""),
+        })
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
         page.table.setItem(row, column, item)
 
@@ -223,6 +286,9 @@ class DownloadRowBuilder:
         """
         page = self._page
         display_text = str(text or "--")
+        if column == 3:
+            # 多文件重新检测成单文件时，旧入口和它拥有的弹窗都必须随之销毁。
+            self._remove_cell_widget(row, column)
         if column == 1:
             from .download_status import current_version_display
             display_text = current_version_display(text)
@@ -235,14 +301,20 @@ class DownloadRowBuilder:
             item.setTextAlignment(Qt.AlignCenter)
         self.set_row_item(row, column, item, row_data)
         if column in (1, 2):
-            version_label = page.table.cellWidget(row, column)
-            if not isinstance(version_label, OverflowMarqueeLabel):
-                version_label = OverflowMarqueeLabel(parent=page.table)
-                page.table.setCellWidget(row, column, version_label)
-            version_label.setFont(page.table.font())
-            version_label.setText(display_text)
-            # 版本列使用表格默认字体和默认前景色，不再单独放大或高亮。
-            version_label.setTextColor(page.table.palette().color(QPalette.Text))
+            row_data.setdefault("_version_texts", {})[column] = display_text
+            if self.is_row_presented(row_data):
+                self._set_version_label(row, column, display_text)
+
+    def _set_version_label(self, row, column, text):
+        """原位更新版本控件；分类重新展开时也使用相同字体和主题入口。"""
+        table = self._page.table
+        label = table.cellWidget(row, column)
+        if not isinstance(label, OverflowMarqueeLabel):
+            label = OverflowMarqueeLabel()
+            table.setCellWidget(row, column, label)
+        label.setFont(table.font())
+        label.setText(text)
+        label.setTextColor(table.palette().color(QPalette.Text))
 
     def _category_font(self):
         """返回分类行字体，确保设置中的字号变化能传递到主下载页。"""

@@ -21,6 +21,7 @@ from .settings_widgets import (
     create_tree_action_button,
 )
 from .software_item_dialog import SoftwareItemDialog
+from .dialog_lifetime import temporary_dialog
 from ..config_manager import BASE_DIR
 from ..dialog_theme import create_themed_menu
 from modules.common_widgets.auto_hide_scroll_bar import AutoHideScrollBar
@@ -274,10 +275,15 @@ class SoftwareItemsTree(QTreeWidget):
         self.settings_window.software_items_dirty = True
 
     def load_items(self, items):
-        self.clear()
-        for node in items:
-            self.addTopLevelItem(self._item_from_node(node))
-        self.expandAll()
+        """批量恢复软件树，构建期间暂停绘制，异常时也恢复原来的更新状态。"""
+        updates_enabled = self.updatesEnabled()
+        self.setUpdatesEnabled(False)
+        try:
+            self.clear()
+            self.addTopLevelItems([self._item_from_node(node) for node in items])
+            self.expandAll()
+        finally:
+            self.setUpdatesEnabled(updates_enabled)
 
     def export_items(self):
         return [self._node_from_item(self.topLevelItem(index)) for index in range(self.topLevelItemCount())]
@@ -287,10 +293,10 @@ class SoftwareItemsTree(QTreeWidget):
         if not self._can_add_child_folder(target_parent):
             self._show_depth_limit_message()
             return
-        dialog = FolderEditDialog("新建文件夹", parent=self)
-        if dialog.exec() != FolderEditDialog.Accepted:
-            return
-        result = dialog.result_data
+        with temporary_dialog(FolderEditDialog("新建文件夹", parent=self)) as dialog:
+            if dialog.exec() != FolderEditDialog.Accepted:
+                return
+            result = dialog.result_data
         node = {
             "type": "folder",
             "id": uuid4().hex,
@@ -313,10 +319,10 @@ class SoftwareItemsTree(QTreeWidget):
         target_parent = parent_item if self._is_folder(parent_item) else self.currentItem()
         if not self._is_folder(target_parent):
             target_parent = None
-        dialog = SoftwareItemDialog(self.settings_window.software_items_manager, parent=self)
-        if dialog.exec() != SoftwareItemDialog.Accepted:
-            return
-        node = dialog.result_data
+        with temporary_dialog(SoftwareItemDialog(self.settings_window.software_items_manager, parent=self)) as dialog:
+            if dialog.exec() != SoftwareItemDialog.Accepted:
+                return
+            node = dialog.result_data
         item = self._item_from_node(node)
         if target_parent:
             target_parent.addChild(item)
@@ -404,15 +410,15 @@ class SoftwareItemsTree(QTreeWidget):
         if not self._is_software(item):
             return
         data = dict(item.data(0, ITEM_DATA_ROLE))
-        dialog = SoftwareItemDialog(
+        with temporary_dialog(SoftwareItemDialog(
             self.settings_window.software_items_manager,
             data,
             self,
             host_mode=self.settings_window.feature_policy.host_mode,
-        )
-        if dialog.exec() != SoftwareItemDialog.Accepted:
-            return
-        node = dialog.result_data
+        )) as dialog:
+            if dialog.exec() != SoftwareItemDialog.Accepted:
+                return
+            node = dialog.result_data
         item.setText(0, self._display_text(node))
         item.setData(0, ITEM_DATA_ROLE, node)
         item.setData(0, ITEM_TYPE_ROLE, "software")
@@ -424,10 +430,10 @@ class SoftwareItemsTree(QTreeWidget):
         if not self._is_folder(item):
             return
         data = dict(item.data(0, ITEM_DATA_ROLE))
-        dialog = FolderEditDialog("编辑文件夹", data, self)
-        if dialog.exec() != FolderEditDialog.Accepted:
-            return
-        data.update(dialog.result_data)
+        with temporary_dialog(FolderEditDialog("编辑文件夹", data, self)) as dialog:
+            if dialog.exec() != FolderEditDialog.Accepted:
+                return
+            data.update(dialog.result_data)
         item.setText(0, data["name"])
         item.setIcon(0, self._icon_for_node(data, item.isExpanded()))
         item.setData(0, ITEM_DATA_ROLE, data)
@@ -491,7 +497,8 @@ class SoftwareItemsTree(QTreeWidget):
     def _item_from_node(self, node):
         item = QTreeWidgetItem()
         item.setText(0, self._display_text(node))
-        item.setData(0, ITEM_DATA_ROLE, dict(node))
+        # 子项由真正的树节点持有，不能在每层文件夹的数据里再次复制整棵子树。
+        item.setData(0, ITEM_DATA_ROLE, {key: value for key, value in node.items() if key != "children"})
         item.setData(0, ITEM_TYPE_ROLE, node.get("type"))
         item.setIcon(0, self._icon_for_node(node, expanded=False))
         item.setFlags(item.flags() | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled)

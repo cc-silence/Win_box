@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from ..config_manager import BASE_DIR, IMAGES_DIR, resolve_portable_path
 from modules.common_widgets.common_dialogs import ConfirmDialog, MessageDialog
 from modules.common_widgets.frameless_dialog import FramelessDialog
+from .dialog_lifetime import temporary_dialog
 from .settings_widgets import (
     create_dialog_ok_cancel_buttons,
     create_hint_label,
@@ -133,18 +134,21 @@ class IconPickerDialog(FramelessDialog):
         try:
             selected_path.relative_to(images_root)
         except ValueError:
-            MessageDialog(
+            with temporary_dialog(MessageDialog(
                 "图标位置不正确",
                 "文件夹图标只能选择 WinBox_python/images 目录内的文件。\n"
                 "请先把图标放入 images 或其子目录后再选择。",
                 self,
-            ).exec()
+            )) as dialog:
+                dialog.exec()
             return
         if not selected_path.is_file():
-            MessageDialog("图标不可用", "选择的图标文件不存在或不可读取，请重新选择。", self).exec()
+            with temporary_dialog(MessageDialog("图标不可用", "选择的图标文件不存在或不可读取，请重新选择。", self)) as dialog:
+                dialog.exec()
             return
         if selected_path.suffix.lower() not in ICON_SUFFIXES:
-            MessageDialog("图标格式不支持", "文件夹图标必须是 PNG、JPG、ICO 或 SVG 文件。", self).exec()
+            with temporary_dialog(MessageDialog("图标格式不支持", "文件夹图标必须是 PNG、JPG、ICO 或 SVG 文件。", self)) as dialog:
+                dialog.exec()
             return
         self.selected_icon = str(selected_path)
         self.accept()
@@ -232,10 +236,10 @@ class FolderEditDialog(FramelessDialog):
         self._refresh_icon_preview()
 
     def _choose_icon(self):
-        picker = IconPickerDialog(self.icon_path, self)
-        if picker.exec() == IconPickerDialog.Accepted:
-            self.icon_path = picker.selected_icon
-            self._refresh_icon_preview()
+        with temporary_dialog(IconPickerDialog(self.icon_path, self)) as picker:
+            if picker.exec() == IconPickerDialog.Accepted:
+                self.icon_path = picker.selected_icon
+                self._refresh_icon_preview()
 
     def _choose_external_icon(self):
         """从 images 根目录选择用户自己的文件夹图标。
@@ -256,18 +260,21 @@ class FolderEditDialog(FramelessDialog):
         try:
             selected_path.relative_to(images_root)
         except ValueError:
-            MessageDialog(
+            with temporary_dialog(MessageDialog(
                 "图标位置不正确",
                 "文件夹图标只能选择 WinBox_python/images 目录内的文件。\n"
                 "请先把图标放入 images 或其子目录后再选择。",
                 self,
-            ).exec()
+            )) as dialog:
+                dialog.exec()
             return
         if not selected_path.is_file():
-            MessageDialog("图标不可用", "选择的图标文件不存在或不可读取，请重新选择。", self).exec()
+            with temporary_dialog(MessageDialog("图标不可用", "选择的图标文件不存在或不可读取，请重新选择。", self)) as dialog:
+                dialog.exec()
             return
         if selected_path.suffix.lower() not in ICON_SUFFIXES:
-            MessageDialog("图标格式不支持", "文件夹图标必须是 PNG、JPG、ICO 或 SVG 文件。", self).exec()
+            with temporary_dialog(MessageDialog("图标格式不支持", "文件夹图标必须是 PNG、JPG、ICO 或 SVG 文件。", self)) as dialog:
+                dialog.exec()
             return
         self.icon_path = str(selected_path)
         self._refresh_icon_preview()

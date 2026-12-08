@@ -54,6 +54,7 @@ class CleanupTree(QTreeWidget):
         if set(self.items) != set(specs):
             raise ValueError('Cleanup groups must cover the entire catalog')
         self.expandAll()
+        self._editable = True
 
     def _make_group(self, item):
         item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
@@ -68,11 +69,15 @@ class CleanupTree(QTreeWidget):
 
     def set_editable(self, editable):
         """任务执行期间保留滚动和折叠，仅关闭勾选修改。"""
+        editable = bool(editable)
+        if self._editable == editable:
+            return
         previous=self.blockSignals(True)
         try:
             for item in [self.root,*self.groups,*self.items.values()]:
                 flags=item.flags()
                 item.setFlags(flags | Qt.ItemIsUserCheckable if editable else flags & ~Qt.ItemIsUserCheckable)
+            self._editable = editable
         finally:
             self.blockSignals(previous)
 

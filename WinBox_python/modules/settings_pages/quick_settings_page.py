@@ -36,6 +36,7 @@ from modules.quick_settings.quick_settings_resource_service import (
     QuickSettingsResourceService,
 )
 from modules.settings_pages.dialog_form_helpers import create_dialog_path_input, form_row, path_row
+from modules.settings_pages.dialog_lifetime import temporary_dialog
 from modules.settings_pages.quick_settings_resource_picker import QuickSettingsResourcePicker
 from modules.settings_pages.quick_settings_separator_dialog import QuickSettingsSeparatorDialog
 from modules.settings_pages.quick_settings_confirmation_editor import QuickSettingsConfirmationEditor
@@ -50,6 +51,7 @@ from modules.settings_pages.settings_widgets import (
     setup_name_input,
 )
 from modules.settings_pages.launcher_list_workspace import build_launcher_list_workspace
+from modules.settings_pages.launcher_settings_layout import LauncherSettingsLayout
 from modules.ui_scale_manager import UiScaleManager
 
 
@@ -305,12 +307,9 @@ class QuickSettingsEditDialog(FramelessDialog):
 
     def _edit_confirmation_message(self):
         """只在子窗口确定后更新草稿，取消时保留原文。"""
-        dialog = QuickSettingsConfirmationEditor(self.confirmation_message, self)
-        try:
+        with temporary_dialog(QuickSettingsConfirmationEditor(self.confirmation_message, self)) as dialog:
             if dialog.exec() == dialog.Accepted:
                 self.confirmation_message = dialog.message()
-        finally:
-            dialog.deleteLater()
 
     def _load_item(self, item: QuickSettingsItem):
         """加载现有项目到表单。
@@ -337,16 +336,19 @@ class QuickSettingsEditDialog(FramelessDialog):
         # 校验必填字段
         name = self.name_edit.text().strip()
         if not name:
-            MessageDialog("错误", "名称不能为空", self).exec()
+            with temporary_dialog(MessageDialog("错误", "名称不能为空", self)) as dialog:
+                dialog.exec()
             return
 
         target_path = self.target_edit.text().strip()
         if not target_path:
-            MessageDialog("错误", "目标路径不能为空", self).exec()
+            with temporary_dialog(MessageDialog("错误", "目标路径不能为空", self)) as dialog:
+                dialog.exec()
             return
 
         if self.confirmation_check.isChecked() and not self.confirmation_message.strip():
-            MessageDialog("无法保存", "已开启运行前确认，请先点击“编辑确认信息”填写内容。", self).exec()
+            with temporary_dialog(MessageDialog("无法保存", "已开启运行前确认，请先点击“编辑确认信息”填写内容。", self)) as dialog:
+                dialog.exec()
             return
 
         # 构建项目
@@ -359,7 +361,8 @@ class QuickSettingsEditDialog(FramelessDialog):
             target_path = QuickSettingsResourceService.prepare_target_path(target_path, target_type)
             working_dir = QuickSettingsResourceService.prepare_working_dir(self.workdir_edit.text())
         except ValueError as error:
-            MessageDialog("无法保存快捷设置", str(error), self).exec()
+            with temporary_dialog(MessageDialog("无法保存快捷设置", str(error), self)) as dialog:
+                dialog.exec()
             return
 
         item = QuickSettingsItem(
@@ -520,6 +523,8 @@ class QuickSettingsGridWidget(QWidget):
             "label_height": 32,
         }
         self._columns = 1
+        self._items_revision = 0
+        self._card_layout = LauncherSettingsLayout(self, QuickSettingsGridItem)
         self._scroll_viewport = None
         self._refresh_pending = False
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -570,7 +575,8 @@ class QuickSettingsGridWidget(QWidget):
         调用限制：不能在这里立即重建网格。页面刚加入堆栈时会连续收到尺寸事件，
         立即构建会让所有图标反色和卡片布局重复执行两次。
         """
-        self._items = items
+        self._items = list(items)
+        self._items_revision += 1
         self._queue_grid_refresh()
 
     def _queue_grid_refresh(self):
@@ -595,9 +601,8 @@ class QuickSettingsGridWidget(QWidget):
     def resizeEvent(self, event):
         """根据网格可用宽度重新计算列数，窗口缩放时保持卡片自然排列。"""
         columns = self._column_count(self.width())
-        if columns != self._columns:
-            self._columns = columns
-            self._queue_grid_refresh()
+        self._columns = columns
+        self._queue_grid_refresh()
         super().resizeEvent(event)
 
     def eventFilter(self, watched, event):
@@ -700,80 +705,8 @@ class QuickSettingsGridWidget(QWidget):
         return None
 
     def _refresh_grid(self):
-        """刷新网格显示"""
-        # 清除所有控件
-        while self._grid_layout.count():
-            item = self._grid_layout.takeAt(0)
-            widget = item.widget()
-            if widget:
-                widget.deleteLater()
-
-        # 分隔符独占一行。每组先排列全部快捷设置，最后才放一个加号入口。
-        columns = self._columns
-        row = 0
-        col = 0
-
-        def add_group_button(separator_id):
-            nonlocal row, col
-            group_add_btn = self._create_add_button(
-                "在此分组添加快捷设置" if separator_id else "添加未分类快捷设置",
-                lambda checked=False, group_id=separator_id: self.add_requested.emit(group_id),
-            )
-            self._grid_layout.addWidget(group_add_btn, row, col)
-            if columns == 1 or col + 1 >= columns:
-                row += 1
-                col = 0
-            else:
-                col += 1
-
-        def add_action_card(action_item):
-            """将一个快捷设置卡片排入当前分组的下一格。"""
-            nonlocal row, col
-            card = QuickSettingsGridItem(action_item, self, self.metrics)
-            card.clicked.connect(self.item_clicked)
-            card.double_clicked.connect(self.item_double_clicked)
-            card.context_requested.connect(self.context_requested)
-            self._grid_layout.addWidget(card, row, col)
-            col += 1
-            if col >= columns:
-                row += 1
-                col = 0
-
-        def finish_group(actions, separator_id, show_empty_group_button=False):
-            """排完当前分组的按钮后，在末尾添加该分组唯一的加号。"""
-            for action_item in actions:
-                add_action_card(action_item)
-            if actions or show_empty_group_button:
-                add_group_button(separator_id)
-
-        current_actions = []
-        current_separator_id = None
-        has_separator = False
-        for item in self._items:
-            if item.is_separator:
-                # 第一个分隔符上方是未分类分组；只有已有按钮时才显示它的加号。
-                finish_group(current_actions, current_separator_id, current_separator_id is not None)
-                if col:
-                    row += 1
-                    col = 0
-                card = QuickSettingsGridItem(item, self)
-                card.clicked.connect(self.item_clicked)
-                card.double_clicked.connect(self.item_double_clicked)
-                card.context_requested.connect(self.context_requested)
-                # 分隔符是分组边界，必须铺满整个网格视口，不能只跟随当前按钮列数。
-                card.setFixedWidth(max(1, self.width()))
-                self._grid_layout.addWidget(card, row, 0, 1, columns)
-                row += 1
-                has_separator = True
-                current_separator_id = item.id
-                current_actions = []
-            else:
-                current_actions.append(item)
-
-        # 最后一个分隔符下方的分组，即使暂时没有快捷设置，也保留一个加号。
-        finish_group(current_actions, current_separator_id, has_separator or not self._items)
-        # 显式保留内容高度，保证底部分组加号不会被滚动视口直接裁掉。
-        self.setMinimumHeight(self._grid_layout.sizeHint().height())
+        """复用内容控件完成排列；具体生命周期由独立布局控制器维护。"""
+        self._card_layout.refresh()
 
     def _create_add_button(self, tooltip, callback):
         """创建网格中的加号空白格，并绑定对应分组的添加回调。"""
@@ -843,45 +776,45 @@ def restore_quick_settings(window, snapshot):
 
 def _show_quick_settings_context_menu(window, item_id, global_pos):
     """显示设置页卡片菜单，并委托现有编辑、删除、排序函数执行操作。"""
-    menu = create_themed_menu(window, detect_light_theme(window))
     item = next((item for item in window._quick_settings_manager.get_items() if item.id == item_id), None)
     if item is None:
         return
-    edit_action = menu.addAction("重命名" if item.is_separator else "编辑")
-    delete_action = menu.addAction("删除")
-    menu.addSeparator()
-    export_action = None
-    if not item.is_separator:
-        export_action = menu.addAction("导出该常用脚本预设")
+    with temporary_dialog(create_themed_menu(window, detect_light_theme(window))) as menu:
+        edit_action = menu.addAction("重命名" if item.is_separator else "编辑")
+        delete_action = menu.addAction("删除")
         menu.addSeparator()
-    move_up_action = menu.addAction("上移")
-    move_down_action = menu.addAction("下移")
-    action = menu.exec(global_pos)
-    if action == edit_action:
-        _edit_quick_settings_item(window, item_id)
-    elif action == delete_action:
-        _delete_quick_settings_item(window, item_id)
-    elif action == export_action:
-        window._export_quick_setting_item(item.to_dict())
-    elif action == move_up_action:
-        _move_quick_settings_item(window, item_id, -1)
-    elif action == move_down_action:
-        _move_quick_settings_item(window, item_id, 1)
+        export_action = None
+        if not item.is_separator:
+            export_action = menu.addAction("导出该常用脚本预设")
+            menu.addSeparator()
+        move_up_action = menu.addAction("上移")
+        move_down_action = menu.addAction("下移")
+        action = menu.exec(global_pos)
+        if action == edit_action:
+            _edit_quick_settings_item(window, item_id)
+        elif action == delete_action:
+            _delete_quick_settings_item(window, item_id)
+        elif export_action is not None and action == export_action:
+            window._export_quick_setting_item(item.to_dict())
+        elif action == move_up_action:
+            _move_quick_settings_item(window, item_id, -1)
+        elif action == move_down_action:
+            _move_quick_settings_item(window, item_id, 1)
 
 
 def _add_quick_settings_item(window, separator_id=None):
     """添加新的快捷设置项目；有分组 ID 时追加到对应分隔符下方。"""
-    dialog = QuickSettingsEditDialog(window)
-    dialog.saved.connect(lambda item: _on_item_added(window, item, separator_id))
-    dialog.exec()
+    with temporary_dialog(QuickSettingsEditDialog(window)) as dialog:
+        dialog.saved.connect(lambda item: _on_item_added(window, item, separator_id))
+        dialog.exec()
     _restore_parent_window(window)
 
 
 def _add_quick_settings_separator(window):
     """打开分隔符输入弹窗，并把确认结果追加到列表末尾。"""
-    dialog = QuickSettingsSeparatorDialog(window)
-    dialog.saved.connect(lambda name: _on_separator_added(window, name))
-    dialog.exec()
+    with temporary_dialog(QuickSettingsSeparatorDialog(window)) as dialog:
+        dialog.saved.connect(lambda name: _on_separator_added(window, name))
+        dialog.exec()
     _restore_parent_window(window)
 
 
@@ -912,14 +845,14 @@ def _edit_quick_settings_item(window, item_id: str):
     if not item:
         return
     if item.is_separator:
-        dialog = QuickSettingsSeparatorDialog(window, item.name)
-        dialog.saved.connect(lambda name: _on_separator_updated(window, item, name))
-        dialog.exec()
+        with temporary_dialog(QuickSettingsSeparatorDialog(window, item.name)) as dialog:
+            dialog.saved.connect(lambda name: _on_separator_updated(window, item, name))
+            dialog.exec()
         _restore_parent_window(window)
         return
-    dialog = QuickSettingsEditDialog(window, item)
-    dialog.saved.connect(lambda updated_item: _on_item_updated(window, updated_item))
-    dialog.exec()
+    with temporary_dialog(QuickSettingsEditDialog(window, item)) as dialog:
+        dialog.saved.connect(lambda updated_item: _on_item_updated(window, updated_item))
+        dialog.exec()
     _restore_parent_window(window)
 
 
@@ -983,7 +916,7 @@ def _delete_quick_settings_item(window, item_id: str):
     if item is None:
         return
     message = "确定要删除这个分隔符吗？" if item.is_separator else "确定要删除这个快捷设置吗？"
-    result = ConfirmDialog("确认删除", message, window)
-    if result.exec() == ConfirmDialog.Accepted:
-        manager.delete_item(item_id)
-        _load_quick_settings_data(window)
+    with temporary_dialog(ConfirmDialog("确认删除", message, window)) as dialog:
+        if dialog.exec() == ConfirmDialog.Accepted:
+            manager.delete_item(item_id)
+            _load_quick_settings_data(window)

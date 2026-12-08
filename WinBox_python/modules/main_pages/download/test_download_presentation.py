@@ -82,7 +82,7 @@ class PresentationTests(unittest.TestCase):
                 table.ensurePolished()
                 page=SimpleNamespace(table=table)
                 builder=DownloadRowBuilder(page)
-                builder.set_row_text(0,1,"153.5.0",{})
+                builder.set_row_text(0,1,"153.5.0",{"row":0})
                 label=table.cellWidget(0,1)
                 label.ensurePolished()
                 self.assertEqual(label.font().pointSizeF(),table.font().pointSizeF())
@@ -164,18 +164,19 @@ class PresentationTests(unittest.TestCase):
         page=SimpleNamespace(rows=[row],package_scanner=scanner,table=table,download_manager=manager,
             _row_for_data=lambda row:0,_append_info=Mock(),
             _build_status_widget=Mock(return_value="widget"))
+        page._row_builder=SimpleNamespace(refresh_status_widget=Mock())
         SoftwareDownloadPage._refresh_completed_package_states(page)
-        page._build_status_widget.assert_not_called()
+        page._row_builder.refresh_status_widget.assert_not_called()
         scanner.scan_completed_packages.return_value={"fixture":[Path("package.zip")]}
         SoftwareDownloadPage._refresh_completed_package_states(page)
         SoftwareDownloadPage._refresh_completed_package_states(page)
-        self.assertEqual(page._build_status_widget.call_count,1)
+        self.assertEqual(page._row_builder.refresh_status_widget.call_count,1)
         scanner.scan_completed_packages.return_value={}
         SoftwareDownloadPage._refresh_completed_package_states(page)
-        self.assertEqual(page._build_status_widget.call_count,2)
+        self.assertEqual(page._row_builder.refresh_status_widget.call_count,2)
         row["status"]=STATUS_DOWNLOADING
         scanner.scan_completed_packages.return_value={"fixture":[Path("other.zip")]}
         SoftwareDownloadPage._refresh_completed_package_states(page)
-        self.assertEqual(page._build_status_widget.call_count,2)
+        self.assertEqual(page._row_builder.refresh_status_widget.call_count,2)
 
 if __name__=="__main__":unittest.main()

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, QThread, Signal, Slot
 from PySide6.QtWidgets import QApplication, QFrame, QTableWidget, QPushButton
 
 from modules.main_pages.software_update_page import SoftwareUpdatePage
@@ -19,6 +19,7 @@ from modules.main_pages.update_queue_controller import UpdateQueueController
 from modules.main_pages.update_preflight_controller import UpdatePreflightController
 from modules.main_pages.update_status_widget_factory import install_update_status_cell
 from modules.main_pages.update_thread_runner import start_update_worker
+from modules.main_pages.update_package_scan_worker import UpdatePackageScanResult
 
 
 class QueuePage(SoftwareUpdatePage):
@@ -217,16 +218,21 @@ class QueueTests(unittest.TestCase):
     def test_rescan_keeps_queued_and_running_status_across_tabs(self):
         self.enqueue(5)
         records = [SimpleNamespace(software_id=str(sid)) for sid in range(5)]
-        self.page.scanner = SimpleNamespace(scan=lambda: records)
         self.page.position_items = [{'id': 'position'}]
-        self.page.update_settings_manager = SimpleNamespace(default_position_id=lambda: 'position')
+        self.page.current_position_id = 'position'
+        self.page.tab_position_ids = ['position']
+        self.page.tables = {}
+        self.page._select_position = Mock()
         for name in ('_rebuild_tabs', '_append_incomplete_download_warnings', '_append_unverified_windows_package_warnings', '_append_record_scan_notes', '_append_row'):
             setattr(self.page, name, Mock())
         def scan_rows(record, *args):
             row = {'id': record.software_id, 'status': 'ready'}
             return {'rows': [row], 'all_row': dict(row), 'primary_row': row}
-        with patch('modules.main_pages.software_update_page.build_update_scan_rows', side_effect=scan_rows):
-            SoftwareUpdatePage.scan_packages(self.page)
+        with patch('modules.main_pages.software_update_page.build_update_scan_rows', side_effect=scan_rows), \
+                patch('logging.Logger.exception') as errors:
+            SoftwareUpdatePage._apply_package_scan(self.page, UpdatePackageScanResult(
+                records, 'position', [], [], [], []))
+        errors.assert_not_called()
         self.assertEqual([row['status'] for row in self.page.rows if row['id'] == '3'], ['queued', 'queued'])
         self.assertEqual(self.page.row_by_id['0']['status'], 'checking_processes')
         self.assertEqual(len(self.page.started), 3)
@@ -298,6 +304,71 @@ class QueueTests(unittest.TestCase):
             deadline = monotonic() + 4
             while self.page._threads and monotonic() < deadline:
                 self.tick()
+
+    def test_preflight_result_waits_for_thread_cleanup_before_delivering(self):
+        for closing in (False, True):
+            with self.subTest(closing=closing):
+                controller = UpdatePreflightController(self.page)
+                release = Event()
+                settled = []
+                class Worker(QObject):
+                    scan_finished = Signal(str, object)
+                    finished = Signal(str, bool, object)
+
+                    def __init__(self, software_id, *args, **kwargs):
+                        super().__init__()
+                        self.sid = software_id
+
+                    @Slot()
+                    def run(self):
+                        if closing:
+                            self.finished.emit(self.sid, True, {})
+                        else:
+                            self.scan_finished.emit(self.sid, {})
+                        release.wait(3)
+                        settled.append(self.sid)
+
+                def deliver(sid, *args):
+                    self.assertEqual(QThread.currentThread(), self.app.thread())
+                    self.assertIn(sid, settled)
+                    self.assertNotIn(sid, self.page._preflight_threads)
+                    controller._pending_process_preflights.pop(sid, None)
+                    self.page._set_rows_status(sid, 'ready')
+
+                controller._on_process_plan_scanned = Mock(side_effect=deliver)
+                controller._on_process_close_finished = Mock(side_effect=deliver)
+                def begin(row):
+                    if closing:
+                        controller._start_process_close_worker(row, Path('fixture.zip'), {}, 'extract_copy', Mock(), '', {'all_pids': []})
+                    else:
+                        controller._start_process_plan_scan(row, Path('fixture.zip'), {}, 'extract_copy', Mock(), '')
+                self.page.on_begin = begin
+                self.page.started.clear()
+                try:
+                    with patch('modules.main_pages.update_preflight_controller.UpdateProcessPreflightWorker', Worker):
+                        self.enqueue(5)
+                        deadline = monotonic() + 2
+                        while len(controller._worker_results) < 3 and monotonic() < deadline:
+                            self.tick()
+                        self.assertEqual(len(controller._worker_results), 3)
+                        self.assertEqual(self.page.started, ['0', '1', '2'])
+                        self.assertEqual(len(self.page._preflight_threads), 3)
+                        controller._on_process_plan_scanned.assert_not_called()
+                        controller._on_process_close_finished.assert_not_called()
+                        release.set()
+                        deadline = monotonic() + 3
+                        while self.page.has_background_activity() and monotonic() < deadline:
+                            self.tick()
+                        self.assertFalse(self.page.has_background_activity())
+                        self.assertEqual(self.page.started, ['0', '1', '2', '3', '4'])
+                        self.assertFalse(controller._worker_results)
+                        self.assertFalse(controller._pending_process_preflights)
+                        self.assertFalse(self.page._preflight_workers)
+                finally:
+                    release.set()
+                    deadline = monotonic() + 4
+                    while self.page._preflight_threads and monotonic() < deadline:
+                        self.tick()
 
 
 if __name__ == '__main__':

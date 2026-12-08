@@ -129,6 +129,7 @@ class ChromeScalingTests(unittest.TestCase):
 
     def test_download_icon_container_and_row_resize_together(self):
         from modules.main_pages.download.download_row_builder import DownloadRowBuilder
+        from modules.main_pages.download.download_ui_helpers import SOFTWARE_ROW_HEIGHT
         from modules.main_pages.base_page_styles import light_base_page_stylesheet
         root = QWidget()
         root.resize(900, 350)
@@ -153,7 +154,7 @@ class ChromeScalingTests(unittest.TestCase):
             label = cell.findChild(QLabel, "downloadSoftwareIcon")
             self.assertEqual(label.size(), QSize(scale.px(26), scale.px(26)))
             self.assertTrue(cell.rect().contains(label.geometry()))
-            self.assertEqual(table.rowHeight(0), scale.px(54))
+            self.assertEqual(table.rowHeight(0), scale.px(SOFTWARE_ROW_HEIGHT))
             image = label.grab().toImage()
             self.assertEqual(color_bounds(image, QColor("#2389bc").rgb())[2:], (image.width(), image.height()))
         root.close()

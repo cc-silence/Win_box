@@ -86,5 +86,7 @@ class IconSizeSelector(QWidget):
             self.slider.blockSignals(True)
             self.slider.setValue(normalized)
             self.slider.blockSignals(False)
+        if self.current_size == normalized:
+            return
         self.current_size = normalized
         self.selected.emit(normalized)

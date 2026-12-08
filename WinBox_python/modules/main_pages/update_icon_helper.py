@@ -7,6 +7,8 @@
 调用限制：这里只处理更新页表格展示图标，不处理侧边栏、标题栏或 QSS background-image 图标。
 """
 
+from functools import lru_cache
+
 from PySide6.QtGui import QIcon
 
 
@@ -42,6 +44,11 @@ def _software_icon(node, software_manager):
         if icon_path and icon_path.exists():
             return QIcon(str(icon_path))
     script_type = node.get("script_type", "")
-    if script_type == "bat":
-        return QIcon(":/icons/images/icons/cil-terminal.png")
-    return QIcon(":/icons/images/icons/cil-cloud-download.png")
+    return _builtin_software_icon(script_type == "bat")
+
+
+@lru_cache(maxsize=2)
+def _builtin_software_icon(is_batch):
+    """复用两种原始内置图标，保持像素和配色；用户文件不进入长期缓存。"""
+    name = "cil-terminal.png" if is_batch else "cil-cloud-download.png"
+    return QIcon(":/icons/images/icons/" + name)

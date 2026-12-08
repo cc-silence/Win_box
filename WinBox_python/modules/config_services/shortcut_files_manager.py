@@ -163,10 +163,14 @@ class ShortcutFilesManager:
                 changed = True
         return changed
 
-    def get_items(self):
-        """返回 ID 到项目模型的映射，忽略损坏项目。"""
+    def get_items(self, config=None):
+        """返回 ID 到项目模型的映射，忽略损坏项目。
+
+        ``config`` 用于调用方复用同一份已读取快照；省略时保持原行为，每次从磁盘读取。
+        """
         result = {}
-        for data in self.load()["items"]:
+        source = self.load() if config is None else config
+        for data in source.get("items", []):
             try:
                 item = ShortcutFileItem.from_dict(data)
             except ValueError:
@@ -174,10 +178,14 @@ class ShortcutFilesManager:
             result[item.id] = item
         return result
 
-    def get_groups(self):
-        """返回 ID 到分组模型的映射，忽略损坏分组。"""
+    def get_groups(self, config=None):
+        """返回 ID 到分组模型的映射，忽略损坏分组。
+
+        ``config`` 用于调用方复用同一份已读取快照；省略时保持原行为，每次从磁盘读取。
+        """
         result = {}
-        for data in self.load()["groups"]:
+        source = self.load() if config is None else config
+        for data in source.get("groups", []):
             try:
                 group = ShortcutFileGroup.from_dict(data)
             except ValueError:

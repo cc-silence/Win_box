@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 
@@ -18,16 +19,18 @@ from .update_context_actions import UpdateContextActions
 from .update_confirmations import confirm_windows_restart
 from modules.update_services import UpdatePackageScanner
 from modules.update_services.update_settings_manager import UpdateSettingsManager
+from modules.update_services.update_scan_input import capture_update_scan_input
 from modules.update_services.update_workspace import ensure_update_workspace
 from .info_panel import InfoPanel
 from .main_page_workspace import create_main_page_workspace
 from .update_icon_helper import themed_update_software_icon
+from .update_log_tail import last_nonempty_log_line
 from .update_page_styles import UpdatePageStyleManager
+from .update_package_scan_controller import UpdatePackageScanController
 from .update_preflight_controller import UpdatePreflightController
 from .update_queue_controller import UpdateQueueController
 from .update_row_builder import append_update_row
 from .update_scan_rows import build_update_scan_rows
-from .update_status_widget_factory import install_update_status_cell
 from .update_tabs import rebuild_update_tabs
 from .update_thread_runner import start_update_worker
 from .update_table_layout import UpdateTableLayoutManager
@@ -98,15 +101,20 @@ class SoftwareUpdatePage(QFrame):
         self._update_monitor_timer.setInterval(1000)
         self._update_monitor_timer.timeout.connect(self._poll_update_progress)
         self._build_ui()
+        self.package_scan = UpdatePackageScanController(self._prepare_package_scan, self)
+        self.package_scan.resultReady.connect(self._apply_package_scan)
+        self.package_scan.failed.connect(self._on_package_scan_failed)
+        self.package_scan.activityChanged.connect(self._on_package_scan_activity)
         self._initial_scan_pending = True
-        # 先切换到更新页骨架，再扫描目录并创建大量表格控件，避免首次点击导航时阻塞。
+        # 首帧后仅准备配置快照；目录扫描在线程中完成，表格只接收有效结果。
         QTimer.singleShot(0, self._run_initial_scan)
 
     def _run_initial_scan(self):
         """在更新页首次显示后执行一次初始更新包扫描。
 
         参数：无。返回值：无。
-        副作用：读取下载目录、重建位置标签和更新表格；不会执行更新或修改用户文件。
+        副作用：主线程准备配置（可能迁移旧配置），后台读取目录，完成后更新表格。
+        不执行软件更新或改动安装包。
         调用限制：由构造函数单次排队；若用户已手动触发扫描则直接跳过，避免重复扫描。
         """
         if self._initial_scan_pending:
@@ -219,18 +227,55 @@ class SoftwareUpdatePage(QFrame):
                 QTimer.singleShot(0, fit_to_viewport)
 
     def scan_packages(self):
+        """请求后台扫描；连续刷新合并为最新一轮，等待期间保留现有列表。"""
         self._initial_scan_pending = False
+        self.package_scan.request()
+
+    def _prepare_package_scan(self):
+        """主线程加载和迁移配置，后台仅取得深拷贝后的普通数据。"""
+        return capture_update_scan_input(self.download_manager, self.software_manager, self.update_settings_manager)
+
+    @Slot(str)
+    def _on_package_scan_failed(self, message):
+        self._append_info(message, level='error')
+
+    @Slot()
+    def _on_package_scan_activity(self):
+        if self.runtime is not None:
+            self.runtime.notify_activity_changed()
+
+    @Slot(object)
+    def _apply_package_scan(self, result):
+        """只在主线程用有效结果换表；沿用当前主题、模式、选包和任务状态。"""
+        updates_enabled = self.updatesEnabled()
+        self.setUpdatesEnabled(False)
+        try:
+            self._populate_package_scan(result)
+        except Exception as exc:
+            # 换表不是事务操作；渲染中途失败不能声称保留了整张旧表。
+            logging.getLogger('winbox.update').exception('Rendering update package scan failed')
+            self._append_info(f'显示更新包列表失败：{exc}。列表可能不完整，请重新检测。', level='error')
+        finally:
+            self.setUpdatesEnabled(updates_enabled)
+
+    def _populate_package_scan(self, result):
+        previous_rows = self.row_by_id
+        previous_position = self.current_position_id
         self._rebuild_tabs()
         self.rows = []
         self.row_by_id = {}
-        records = self.scanner.scan()
-        for item in self.scanner.invalid_download_locations:
+        records = result.records
+        for item in result.invalid_download_locations:
             self._append_info(f"{item['name']}：下载位置无效：{item['error']}", level="error")
         valid_positions = {item.get("id") for item in self.position_items}
-        default_position = self.update_settings_manager.default_position_id()
-        self._append_incomplete_download_warnings()
-        self._append_unverified_windows_package_warnings()
+        default_position = result.default_position
+        self._append_incomplete_download_warnings(result)
+        self._append_unverified_windows_package_warnings(result)
         for record in records:
+            previous = previous_rows.get(record.software_id, {})
+            previous_package = previous.get('package_path', '')
+            if previous_package and Path(previous_package) in record.packages:
+                record.package_path = Path(previous_package)
             scan_rows = build_update_scan_rows(
                 record,
                 valid_positions,
@@ -239,6 +284,9 @@ class SoftwareUpdatePage(QFrame):
                 STATUS_NO_PLAN,
             )
             task_status = self._update_queue.status(record.software_id)
+            if (not task_status and previous_package and Path(previous_package) == record.package_path
+                    and previous.get('status') in {STATUS_SUCCESS, STATUS_FAILED, 'external_started'}):
+                task_status = previous['status']
             if task_status:
                 for data in [*scan_rows['rows'], scan_rows['all_row'], scan_rows['primary_row']]:
                     data['status'] = task_status
@@ -251,6 +299,10 @@ class SoftwareUpdatePage(QFrame):
             self.rows.append(all_row)
             self._append_row(all_row)
             self._append_record_scan_notes(record)
+        if previous_position in self.tab_position_ids:
+            self._select_position(previous_position)
+        for table in self.tables.values():
+            table.refresh_visible_cells()
         self._append_info(f"检测完成：发现 {len(records)} 个有更新包的软件。")
 
     def _append_record_scan_notes(self, record):
@@ -265,23 +317,23 @@ class SoftwareUpdatePage(QFrame):
         if record.renamed_dir:
             self._append_info(f"{record.name}：软件名包含 Windows 不允许的目录字符，实际目录为 {record.directory.name}", level="warning")
 
-    def _append_incomplete_download_warnings(self):
+    def _append_incomplete_download_warnings(self, result):
         """显示因 aria2 未完成下载而跳过的软件目录提示。
 
-        参数：无。
+        参数：result 是本次有效扫描结果。
         返回值：无。
         副作用：只向右侧信息面板追加 warning 文本，不修改扫描结果或配置。
         """
-        for skipped in getattr(self.scanner, "skipped_incomplete_downloads", []):
+        for skipped in result.skipped_incomplete_downloads:
             self._append_info(
                 f"{skipped.get('name')}：检测到未完成下载（目录内存在 .aria2 文件），已跳过更新包扫描。",
                 level="warning",
             )
 
-    def _append_unverified_windows_package_warnings(self):
+    def _append_unverified_windows_package_warnings(self, result):
         """\u5206\u522b\u63d0\u793a\u5916\u90e8\u8865\u4e01\u5019\u9009\u548c\u786e\u8ba4\u5355\u65e0\u6548\u7684\u62e6\u622a\u539f\u56e0\u3002"""
 
-        for external in getattr(self.scanner, "external_windows_packages", []):
+        for external in result.external_windows_packages:
             self._append_info(
                 f"{external.get('name', 'Windows')}\uff1a\u53d1\u73b0\u5916\u90e8\u4e0b\u8f7d\u7684\u6708\u5ea6\u8865\u4e01 {external['package'].name}\uff0c"
                 "\u5df2\u52a0\u5165\u66f4\u65b0\u5217\u8868\uff1b\u5b89\u88c5\u524d\u4f1a\u6821\u9a8c\u7248\u672c\u3001\u67b6\u6784\u548c\u6587\u4ef6\u5b8c\u6574\u6027\uff0c"
@@ -289,7 +341,7 @@ class SoftwareUpdatePage(QFrame):
                 level="info",
             )
 
-        for skipped in getattr(self.scanner, "skipped_unverified_windows_packages", []):
+        for skipped in result.skipped_unverified_windows_packages:
             package = skipped.get("package")
             filename = package.name if isinstance(package, Path) else "补丁包"
             self._append_info(
@@ -305,7 +357,7 @@ class SoftwareUpdatePage(QFrame):
 
     def _install_status_cell(self, row_data):
         """委托状态列工厂安装更新按钮/标签，避免页面类继续承载控件细节。"""
-        install_update_status_cell(self, row_data)
+        row_data['table'].refresh_update_status(row_data)
 
     def _fresh_software_node(self, software_id):
         """从 software_items.json 重新读取指定软件的节点数据。
@@ -490,8 +542,9 @@ class SoftwareUpdatePage(QFrame):
         self._update_queue.finish(software_id)
 
     def has_background_activity(self):
-        """等待、预检和更新均阻止页面或窗口被自动释放。"""
-        return bool(self._update_queue.busy or self._threads or self._preflight_threads)
+        """目录扫描、等待、预检和更新均阻止页面或窗口被自动释放。"""
+        scan = getattr(self, 'package_scan', None)
+        return bool((scan is not None and scan.active) or self._update_queue.busy or self._threads or self._preflight_threads)
 
     def cancel_queued_update(self, row_data):
         """取消尚未开始的更新，恢复所有标签中的按钮。"""
@@ -555,11 +608,7 @@ class SoftwareUpdatePage(QFrame):
         latest = ""
         try:
             if self._update_log_path is not None and self._update_log_path.is_file():
-                lines = [line.strip() for line in self._update_log_path.read_text(
-                    encoding="utf-8", errors="replace"
-                ).splitlines() if line.strip()]
-                if lines:
-                    latest = lines[-1]
+                latest = last_nonempty_log_line(self._update_log_path)
         except OSError:
             latest = "正在等待提权安装脚本启动..."
         now = time.monotonic()

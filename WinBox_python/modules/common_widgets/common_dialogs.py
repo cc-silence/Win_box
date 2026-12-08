@@ -187,4 +187,5 @@ def exec_confirm_with_countdown(dialog, seconds=10, button=None, timeout_action=
         return dialog.exec()
     finally:
         timer.stop()
+        timer.deleteLater()
         target_button.setText(base)

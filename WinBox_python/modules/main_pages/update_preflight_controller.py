@@ -9,9 +9,9 @@
 
 import time
 import logging
-from functools import wraps
+from functools import partial, wraps
 
-from PySide6.QtCore import QObject, QThread, Slot
+from PySide6.QtCore import QObject, QThread, Qt, Slot
 
 from modules.main_pages.update_confirmations import (
     confirm_firewall_rules,
@@ -51,6 +51,30 @@ class UpdatePreflightController(QObject):
         super().__init__(page)
         self._page = page
         self._pending_process_preflights = {}
+        self._worker_results = {}
+
+    @Slot(str, object)
+    def _save_scan_result(self, software_id, result):
+        """只暂存扫描结果，线程真实退出后再确认和释放名额。"""
+        self._worker_results[software_id] = (self._on_process_plan_scanned, (result,))
+
+    @Slot(str, bool, object)
+    def _save_close_result(self, software_id, success, result):
+        """只暂存关闭结果，避免结果信号早于 worker 收尾时释放页面。"""
+        self._worker_results[software_id] = (self._on_process_close_finished, (success, result))
+
+    def _on_thread_finished(self, software_id):
+        """在主线程释放预检资源，再交付结果；不等待、不轮询后台。"""
+        page = self._page
+        page._preflight_workers.pop(software_id, None)
+        page._preflight_threads.pop(software_id, None)
+        result = self._worker_results.pop(software_id, None)
+        if result is None:
+            self._pending_process_preflights.pop(software_id, None)
+            page._on_update_finished(software_id, False, "更新预检线程已退出，但未返回结果，请查看日志。")
+            return
+        callback, arguments = result
+        callback(software_id, *arguments)
 
     def begin(self, row_data, package_path, update_config, strategy, continuation):
         """启动本次更新预检，并在通过后调用 continuation。
@@ -102,9 +126,10 @@ class UpdatePreflightController(QObject):
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.scan_finished.connect(self._on_process_plan_scanned)
+        worker.scan_finished.connect(self._save_scan_result)
         worker.scan_finished.connect(thread.quit)
         worker.scan_finished.connect(worker.deleteLater)
+        thread.finished.connect(partial(self._on_thread_finished, software_id), Qt.QueuedConnection)
         thread.finished.connect(thread.deleteLater)
 
         self._pending_process_preflights[software_id] = (
@@ -204,9 +229,10 @@ class UpdatePreflightController(QObject):
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.finished.connect(self._on_process_close_finished)
+        worker.finished.connect(self._save_close_result)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(partial(self._on_thread_finished, software_id), Qt.QueuedConnection)
         thread.finished.connect(thread.deleteLater)
 
         self._pending_process_preflights[software_id] = (

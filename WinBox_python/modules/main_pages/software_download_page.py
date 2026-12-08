@@ -424,9 +424,7 @@ class SoftwareDownloadPage(QFrame):
         row_data["status"] = status
         if progress is not None:
             row_data["progress"] = progress
-        row = self._row_for_data(row_data)
-        if row is not None:
-            self.table.setCellWidget(row, 6, self._build_status_widget(row_data))
+        self._row_builder.refresh_status_widget(row_data)
 
     def _refresh_completed_package_states(self):
         """扫描默认下载状态的软件目录，并记录是否存在完整安装包。
@@ -455,9 +453,7 @@ class SoftwareDownloadPage(QFrame):
             if previous_packages == packages:
                 continue
             if row_data.get("status") == STATUS_NOT_CHECKED:
-                row = self._row_for_data(row_data)
-                if row is not None:
-                    self.table.setCellWidget(row, 6, self._build_status_widget(row_data))
+                self._row_builder.refresh_status_widget(row_data)
 
     def toggle_category(self, category):
         # 分类行采用可折叠分组交互：分类行始终显示，下面的软件行按分类隐藏或显示。
@@ -478,20 +474,27 @@ class SoftwareDownloadPage(QFrame):
                 data["expanded"] = expanded
                 item.setData(Qt.UserRole, data)
                 item.setIcon(self._row_builder.category_icon(data.get("folder_node"), expanded))
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 0)
-            data = item.data(Qt.UserRole) if item else {}
-            if isinstance(data, dict) and data.get("type") == "software" and data.get("category") == category:
-                self.table.setRowHidden(row, not expanded)
+        updates_enabled = self.table.updatesEnabled()
+        self.table.setUpdatesEnabled(False)
+        try:
+            for row_data in self.rows:
+                if row_data.get("category") != category:
+                    continue
+                self.table.setRowHidden(row_data["row"], not expanded)
+                if expanded:
+                    self._row_builder.ensure_row_widgets(row_data)
+                else:
+                    self._row_builder.release_row_widgets(row_data)
+        finally:
+            self.table.setUpdatesEnabled(updates_enabled)
 
     def _row_for_data(self, row_data):
-        target_id = row_data.get("id", "")
-        target_type = row_data.get("type", "")
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, 0)
-            data = item.data(Qt.UserRole) if item else None
-            if isinstance(data, dict) and data.get("id") == target_id and data.get("type") == target_type:
-                return row
+        """直接定位当前行，拒绝列表刷新后仍到达的旧行回调。"""
+        if self.row_by_id.get(row_data.get("id", "")) is not row_data:
+            return None
+        row = row_data.get("row")
+        if isinstance(row, int) and 0 <= row < self.table.rowCount():
+            return row
         return None
 
     # ── 版本检测（委托给协调器） ──────────────────────────

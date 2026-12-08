@@ -84,7 +84,11 @@ class QuickSettingsButton(GroupedLauncherTile):
                 return
             success, message = QuickSettingsExecutor.run(self.item)
             if not success:
-                MessageDialog("启动常用脚本失败", message, self.window()).exec()
+                dialog = MessageDialog("启动常用脚本失败", message, self.window())
+                try:
+                    dialog.exec()
+                finally:
+                    dialog.deleteLater()
         finally:
             self._launch_pending = False
 
@@ -130,6 +134,7 @@ class QuickSettingsMainPage(QWidget):
         self._sidebar_resizing = False
         self._layout_refresh_pending = False
         self._rendered_layout_key = None
+        self._rendered_separators = ()
         self._setup_ui()
         self._refresh_grid()
 
@@ -216,7 +221,13 @@ class QuickSettingsMainPage(QWidget):
         scale = self.scale_manager or UiScaleManager()
         columns = self._columns_for_size(config)
         layout_key = (columns, self._icon_size, scale.global_scale, scale.font_family)
+        margins = self.grid_layout.contentsMargins()
+        separator_width = max(1, self.grid_scroll.viewport().width() - margins.left() - margins.right())
         if not force and self._rendered_layout_key == layout_key:
+            # 同一列数内改变窗口宽度时，分组横线也必须铺满当前视口。
+            for separator in self._rendered_separators:
+                if separator.width() != separator_width:
+                    separator.setFixedWidth(separator_width)
             self._layout_refresh_pending = False
             return
         reuse = (not force and self._rendered_layout_key is not None
@@ -239,18 +250,16 @@ class QuickSettingsMainPage(QWidget):
         self.grid_layout.setVerticalSpacing(scale.px(config["spacing"]))
         row = 0
         col = 0
+        separators = []
         for index, item in enumerate(items):
             if item.is_separator:
                 if col:
                     row += 1
                     col = 0
                 separator = reusable_widgets[index] if reuse else QuickSettingsSeparator(item, self.grid_widget)
-                margins = self.grid_layout.contentsMargins()
                 # 分隔符是页面分组边界，始终按完整视口宽度显示，不受快捷按钮列数影响。
-                separator.setFixedWidth(max(
-                    1,
-                    self.grid_scroll.viewport().width() - margins.left() - margins.right(),
-                ))
+                separator.setFixedWidth(separator_width)
+                separators.append(separator)
                 self.grid_layout.addWidget(separator, row, 0, 1, columns)
                 row += 1
                 continue
@@ -262,6 +271,7 @@ class QuickSettingsMainPage(QWidget):
                 row += 1
                 col = 0
         self._rendered_items = items
+        self._rendered_separators = tuple(separators)
         self._rendered_layout_key = layout_key
         self._layout_refresh_pending = False
 

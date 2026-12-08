@@ -10,6 +10,7 @@ from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import QTextBrowser
 
 from modules.common_widgets.frameless_dialog import FramelessDialog
+from modules.settings_pages.dialog_lifetime import temporary_dialog
 from modules.settings_pages.script_help_content import get_help_html
 from .settings_widgets import create_settings_button
 
@@ -46,30 +47,30 @@ def show_script_help_dialog(parent):
     返回值：无。
     副作用：会创建 FramelessDialog 并阻塞到用户关闭弹窗。
     """
-    dialog = FramelessDialog("脚本开发帮助文档", parent)
-    dialog.set_scaled_size((600, 400), (780, 560))
+    with temporary_dialog(FramelessDialog("脚本开发帮助文档", parent)) as dialog:
+        dialog.set_scaled_size((600, 400), (780, 560))
 
-    browser = ScriptHelpBrowser(dialog.window_frame)
-    browser.setObjectName("scriptHelpBrowser")
-    browser.setOpenExternalLinks(True)
-    browser.setReadOnly(True)
-    browser.setLineWrapMode(QTextBrowser.WidgetWidth)
-    text_option = QTextOption()
-    text_option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-    browser.document().setDefaultTextOption(text_option)
-    browser.setHtml(get_help_html())
-    browser.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-    browser.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        browser = ScriptHelpBrowser(dialog.window_frame)
+        browser.setObjectName("scriptHelpBrowser")
+        browser.setOpenExternalLinks(True)
+        browser.setReadOnly(True)
+        browser.setLineWrapMode(QTextBrowser.WidgetWidth)
+        text_option = QTextOption()
+        text_option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        browser.document().setDefaultTextOption(text_option)
+        browser.setHtml(get_help_html())
+        browser.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        browser.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
-    dialog.content_layout.setContentsMargins(0, 0, 0, 0)
-    dialog.content_layout.setSpacing(0)
-    dialog.content_layout.addWidget(browser)
+        dialog.content_layout.setContentsMargins(0, 0, 0, 0)
+        dialog.content_layout.setSpacing(0)
+        dialog.content_layout.addWidget(browser)
 
-    close_btn = create_settings_button("关闭", dialog.window_frame, "secondary")
-    close_btn.setMinimumHeight(30)
-    close_btn.setFixedWidth(80)
-    close_btn.clicked.connect(dialog.close)
-    dialog.button_layout.addWidget(close_btn)
+        close_btn = create_settings_button("关闭", dialog.window_frame, "secondary")
+        close_btn.setMinimumHeight(30)
+        close_btn.setFixedWidth(80)
+        close_btn.clicked.connect(dialog.close)
+        dialog.button_layout.addWidget(close_btn)
 
-    dialog.close_btn.clicked.connect(dialog.close)
-    dialog.exec()
+        dialog.close_btn.clicked.connect(dialog.close)
+        dialog.exec()

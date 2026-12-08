@@ -65,9 +65,11 @@ class MultiFileSelectionPopup(QWidget):
 
         # 弹窗会被单元格长期持有。主题切换后再次展开前必须读取下载页当前主题，不能使用
         # 创建时缓存的颜色，否则会出现主界面已变暗、选择器仍是亮色的混合状态。
-        page = self.parentWidget()
-        if page is not None and hasattr(page, "light_theme"):
-            self.set_light_theme(page.light_theme)
+        owner = self.parentWidget()
+        while owner is not None and not hasattr(owner, "light_theme"):
+            owner = owner.parentWidget()
+        if owner is not None:
+            self.set_light_theme(owner.light_theme)
         self.adjustSize()
         self.move(anchor.mapToGlobal(QPoint(0, anchor.height())))
         self.show()
@@ -123,13 +125,16 @@ def install_multi_file_cell(page, row_data, result):
     row = page._row_for_data(row_data)
     if row is None:
         return
+    if not page._row_builder.is_row_presented(row_data):
+        # 折叠行只保留检测结果和选择索引，展开分类时恢复这个入口。
+        return
     # 文件名列在检测前使用 QTableWidgetItem("--") 占位。cell widget 背景为透明时仍会透出
     # 该底层文本，造成下拉入口下面出现多余的 "--"，安装控件前必须清空它。
     item = page.table.item(row, 3)
     if item is not None:
         item.setText("")
         item.setToolTip("")
-    container = QWidget(page.table)
+    container = QWidget()
     layout = QHBoxLayout(container)
     layout.setContentsMargins(4, 2, 4, 2)
     layout.setSpacing(4)
@@ -154,16 +159,7 @@ def install_multi_file_cell(page, row_data, result):
     arrow_btn.setFixedWidth(22)
     arrow_btn.setCursor(Qt.PointingHandCursor)
 
-    popup = MultiFileSelectionPopup(
-        downloads,
-        row_data.get("_selected_multi_download_indexes", set()),
-        page.light_theme,
-        completed_filenames=row_data.get("_multi_completed_filenames", set()),
-        parent=page,
-    )
-
-    def show_popup(event=None, target_popup=popup, anchor=container):
-        target_popup.show_below(anchor)
+    container.multi_file_selection_popup = None
 
     def save_selection(indexes, rd=row_data, label=name_label, items=downloads):
         rd["_selected_multi_download_indexes"] = set(indexes)
@@ -174,17 +170,29 @@ def install_multi_file_cell(page, row_data, result):
         refresh_download_size(page, rd, result=result)
         page.table.setRowHeight(row, max(page.table.rowHeight(row), 54))
 
+    def show_popup(event=None):
+        """首次点击才创建复选列表，弹窗随所属单元格一起释放。"""
+        popup = container.multi_file_selection_popup
+        if popup is None:
+            popup = MultiFileSelectionPopup(
+                downloads,
+                row_data.get("_selected_multi_download_indexes", set()),
+                page.light_theme,
+                completed_filenames=row_data.get("_multi_completed_filenames", set()),
+                parent=container,
+            )
+            popup.selectionChanged.connect(save_selection)
+            container.multi_file_selection_popup = popup
+        popup.show_below(container)
+
     name_label.mousePressEvent = show_popup
     arrow_btn.clicked.connect(show_popup)
-    popup.selectionChanged.connect(save_selection)
     layout.addWidget(name_label, 1)
     layout.addWidget(arrow_btn)
     page.table.setCellWidget(row, 3, container)
     refresh_download_size(page, row_data, result=result)
     # 允许两行入口文案完整显示；固定最小行高避免主题、字体或选择数量变化时布局跳动。
     page.table.setRowHeight(row, max(page.table.rowHeight(row), 54))
-    # Qt.Popup 没有父级引用时可能在 cell widget 重建后被提前回收，显式由容器持有。
-    container.multi_file_selection_popup = popup
 
 
 class MultiFileSelectionDialog(FramelessDialog):
